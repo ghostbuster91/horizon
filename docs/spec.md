@@ -186,6 +186,11 @@ through `symbol`.
 
 ### Schema sketch
 
+The DDL that implements this section is `modules/db/src/main/resources/db/migration`, and
+it is more precise than the sketch below in a few places — key choices, the four
+coordinates of an enclosing range, and the constraints that make the invariants of §7
+executable. Where the two differ the migration says why in a comment.
+
 ```sql
 repo(id, ghe_org, ghe_name, clone_url, default_branch, visibility,
      UNIQUE(ghe_org, ghe_name))
@@ -209,7 +214,7 @@ definition(symbol_id, snapshot_id, document_id, sl, sc, el, ec,
 symbol_document(symbol_id, symbol_key, document_id, snapshot_id, repo_id,
                 ref_count, has_definition)
 
-symbol_relationship(from_symbol_id, to_symbol_id, flags)  -- 4 bools packed
+symbol_relationship(snapshot_id, from_symbol_id, to_symbol_id, flags)  -- 4 bools packed
 
 package(id, name, version, UNIQUE(name, version))  -- manager is always 'maven'
 package_provided_by(package_id, snapshot_id)
@@ -229,6 +234,10 @@ Notes on the sketch:
 - `kind` distinguishes the two storage profiles below. A `release` snapshot populates
   `symbol`, `definition`, and `package_provided_by` **only** — no `symbol_document`
   postings, no occurrence blobs.
+- `symbol_relationship` is keyed by **snapshot**, unlike `symbol`. Relationships arrive
+  per document, so without it the edges of every commit ever indexed would accumulate with
+  nothing able to remove them, and the hierarchies of two versions of one library would
+  blend together.
 
 Indexes that matter: `symbol_document(symbol_key, repo_id)`,
 `symbol_document(document_id)`, `definition(symbol_id)`, `symbol(symbol_key)`, and a
@@ -552,6 +561,12 @@ Two requirements survive this, and the first becomes *more* important rather tha
    what to onboard next, rankable by consumer count. This is strictly better than
    auditing build files, because it only ever names a repo whose absence is actually
    costing someone a link.
+
+   Two exclusions keep the list actionable: only `ready` snapshots count on either side,
+   so the list agrees with what navigation can actually reach, and the **JDK is omitted**.
+   It is consumed by everything and provided by nothing by construction, so it would
+   otherwise sit permanently at the top of a queue whose whole purpose is to be worked
+   through.
 
 `sentinel_ratio` is retained per snapshot, but as a **classification** signal (leaf
 versus publishing) rather than a health alarm. It earns its keep in exactly one

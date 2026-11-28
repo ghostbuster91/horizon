@@ -15,7 +15,7 @@ ThisBuild / scalacOptions ++= Seq(
 lazy val munit = "org.scalameta" %% "munit" % "1.3.6" % Test
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex)
+  .aggregate(scip, scipIndex, db)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -51,6 +51,34 @@ lazy val scipIndex = (project in file("modules/scip-index"))
     libraryDependencies ++= Seq(
       "org.scip-code"       % "scip-java-bindings" % "0.10.0",
       "com.google.protobuf" % "protobuf-java"      % "4.34.2",
+      munit
+    )
+  )
+
+// The Postgres schema: the migrations, and nothing that runs queries.
+//
+// No pool, no query library, no effect type — those belong to the api and worker modules,
+// and the DDL does not depend on which way they go. Flyway needs its postgres plugin as a
+// separate artifact since Flyway 10, and the JDBC driver at runtime to do anything at all.
+//
+// The tests boot a real Postgres 16 from the nix devShell (see flake.nix): the schema is
+// the thing under test, so there is nothing useful to mock. `modules/scip` is a test
+// dependency because the digests that go into `symbol` are produced there, and the column
+// width is only meaningful if the producer agrees with it.
+lazy val db = (project in file("modules/db"))
+  .dependsOn(scip % "test->compile")
+  .settings(
+    name := "horizon-db",
+    // The test JVM must be able to exit, because that is what stops the Postgres cluster
+    // the harness boots. Unforked, tests run inside the long-lived sbt server, whose JVM
+    // never exits — so the shutdown hook never fires and every `sbt test` leaves a
+    // database server running. (TestPostgres also sweeps clusters abandoned by a hard
+    // kill, but relying on that for the normal path would mean a server per test run.)
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "org.flywaydb"   % "flyway-core"                % "13.13.0",
+      "org.flywaydb"   % "flyway-database-postgresql" % "13.13.0",
+      "org.postgresql" % "postgresql"                 % "42.7.15",
       munit
     )
   )

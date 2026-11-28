@@ -17,7 +17,12 @@
         let pkgs = import nixpkgs { inherit system; };
         in {
           default = pkgs.mkShell {
-            packages = [ pkgs.sbt pkgs.temurin-bin-21 ];
+            # postgresql is here for the schema tests, which boot a throwaway cluster with
+            # initdb/pg_ctl rather than mocking the database — the schema *is* the thing
+            # under test (see modules/db). Pinned to 16, the minimum docs/spec.md §3
+            # commits to, so a migration that quietly needs 17 fails here rather than in
+            # production.
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 ];
             shellHook = ''
               echo "horizon dev shell — 'sbt test'"
             '';

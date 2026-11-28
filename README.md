@@ -30,19 +30,25 @@ end to end yet.
 |---|---|
 | `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and the two hash keys of [spec §2](docs/spec.md#2-domain-model) |
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip` — one document at a time, never the whole file *(notes §1, §6)* |
+| `modules/db` | The Postgres schema: migrations for the symbol graph, the ingest control plane, and the two retention rules as views *(spec §3, §7)* |
 
 [spec §8](docs/spec.md#8-verification-plan) item 4, the stream layout, is verified by a
 test against a committed real index rather than taken on trust.
 
-Next: the Postgres schema and the ingest worker that joins the two modules — intern
-symbols, write definitions and postings, re-encode occurrence blobs *(spec §3, §4)*.
+Next: the ingest worker that joins the three modules — intern symbols, write definitions
+and postings, re-encode occurrence blobs against a per-document symbol dictionary
+*(spec §4)*.
 
 ## Building
 
 ```sh
-nix develop          # sbt + JDK 21
+nix develop          # sbt + JDK 21 + PostgreSQL 16
 sbt test
 ```
+
+The devShell is not optional: the schema tests boot a throwaway Postgres cluster with
+`initdb`, and they fail rather than skip when it is missing. If sbt was already running
+when you changed the flake, restart it — the server keeps the environment it started with.
 
 ## Documents
 

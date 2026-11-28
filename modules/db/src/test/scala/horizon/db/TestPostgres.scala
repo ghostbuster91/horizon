@@ -1,0 +1,261 @@
+package horizon.db
+
+import org.postgresql.ds.PGSimpleDataSource
+
+import java.net.ServerSocket
+import java.nio.file.{Files, Path}
+import java.sql.{Connection, SQLException}
+import java.util.Comparator
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+/** A throwaway Postgres cluster for the schema tests.
+  *
+  * The schema is the thing under test, so there is nothing useful to mock: every property
+  * these tests assert — a unique index over `lower(…)`, hash partition routing, what a
+  * cascade reaches, what a view computes — is behaviour of a real server or it is nothing.
+  * So the harness runs `initdb` and `pg_ctl` against a temporary directory and throws the
+  * cluster away afterwards.
+  *
+  * The binaries come from the nix devShell (`flake.nix` pins Postgres 16, the minimum spec
+  * §3 commits to). Their absence is a **failure**, not a skipped test: a schema suite that
+  * silently passes because it never ran is worse than no suite at all.
+  *
+  * One cluster per JVM, one database per suite. Durability is off throughout — this data
+  * exists for milliseconds, and a crash means re-running the tests.
+  *
+  * Lifetime is why `modules/db` forks its test JVM (see build.sbt). The sbt server is a
+  * long-lived JVM, so without forking the shutdown hook below never runs and every
+  * `sbt test` leaves a database server behind.
+  */
+object TestPostgres:
+
+  /** A database owned by the calling suite.
+    *
+    * Connections come from the driver's own [[DataSource]] rather than `DriverManager`.
+    * Under sbt's layered test classloaders `DriverManager`'s service lookup only finds the
+    * driver once something else has loaded it, so a suite that connected from its
+    * constructor failed while one that connected inside a test body passed — purely on
+    * ordering. A [[DataSource]] has no such dependence on load order.
+    */
+  final class Database(
+      val jdbcUrl: String,
+      val user: String,
+      val password: String,
+      val dataSource: DataSource
+  ):
+    def connection(): Connection = dataSource.getConnection()
+
+    def withConnection[A](use: Connection => A): A = Using.resource(connection())(use)
+
+  /** Creates a fresh database and applies every migration to it.
+    *
+    * `name` ends up in the database name, so a failure can be traced to the suite that
+    * produced it.
+    */
+  def migrated(name: String): Database =
+    val database = create(name)
+    val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
+    require(summary.applied > 0, s"no migrations were applied to $name")
+    database
+
+  /** Creates a fresh, empty database — for tests of migration itself. */
+  def create(name: String): Database =
+    val database = s"${name.toLowerCase}_${counter.incrementAndGet()}"
+    cluster.withAdminConnection: connection =>
+      Using.resource(connection.createStatement()): statement =>
+        val _ = statement.execute(s"CREATE DATABASE $database")
+    Database(
+      s"jdbc:postgresql://127.0.0.1:${cluster.port}/$database",
+      Cluster.Role,
+      "",
+      Cluster.dataSource(cluster.port, database)
+    )
+
+  private val counter = AtomicInteger(0)
+
+  private lazy val cluster: Cluster =
+    // Flyway logs a dozen INFO lines per migration through JUL, once per database, which
+    // buries the actual test failures. Warnings still come through.
+    java.util.logging.Logger.getLogger("org.flywaydb").setLevel(java.util.logging.Level.WARNING)
+    Cluster.start()
+
+private final class Cluster(instanceDir: Path, val port: Int):
+
+  def withAdminConnection[A](use: Connection => A): A =
+    Using.resource(Cluster.dataSource(port, "postgres").getConnection())(use)
+
+  def stop(): Unit =
+    // `immediate` rather than a clean shutdown: there is nothing here worth flushing, and
+    // a test run should not wait on a checkpoint.
+    Cluster.quietly(Cluster.stopCommand(instanceDir))
+    Cluster.deleteRecursively(instanceDir)
+
+private object Cluster:
+
+  /** The cluster superuser. Not `postgres`, so that a misconfigured test cannot reach a
+    * real local cluster by accident.
+    */
+  val Role = "horizon_test"
+
+  /** Holds the pid of the JVM that started a cluster, so a later run can tell an abandoned
+    * instance from one a parallel run is still using.
+    */
+  private val OwnerMarker = "owner.pid"
+
+  def dataSource(port: Int, database: String): DataSource =
+    val source = PGSimpleDataSource()
+    source.setServerNames(Array("127.0.0.1"))
+    source.setPortNumbers(Array(port))
+    source.setDatabaseName(database)
+    source.setUser(Role)
+    source
+
+  def start(): Cluster =
+    val root = targetDirectory()
+    sweepAbandoned(root)
+
+    val instanceDir = Files.createTempDirectory(root, "postgres-")
+    val dataDir     = instanceDir.resolve("data")
+    val log         = instanceDir.resolve("server.log")
+    val port        = freePort()
+    val _           = Files.writeString(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
+
+    execute(
+      Seq(
+        binary("initdb"),
+        "-D", dataDir.toString,
+        "-U", Role,
+        "--auth=trust",
+        // Everything here is thrown away; fsyncing it during initdb is pure latency.
+        "--no-sync",
+        "--encoding=UTF8",
+        // C collation keeps text ordering deterministic across machines, so a test that
+        // asserts an ORDER BY cannot pass on one developer's laptop and fail on another's.
+        "--locale=C"
+      )
+    )
+
+    try
+      execute(
+        Seq(
+          binary("pg_ctl"),
+          "-D", dataDir.toString,
+          "-l", log.toString,
+          "-o", s"-p $port -h 127.0.0.1 -c listen_addresses=127.0.0.1 " +
+            // TCP only. Two reasons, both found the hard way: a nixpkgs server defaults
+            // its socket directory to /run/postgresql, which does not exist for an
+            // unprivileged user, and a unix socket path is capped at ~107 bytes, so one
+            // under a deep checkout path fails on someone else's machine and not on
+            // yours. JDBC speaks TCP regardless.
+            "-c unix_socket_directories= " +
+            "-c fsync=off -c full_page_writes=off -c synchronous_commit=off",
+          // Wait for the server to accept connections, so the first test does not race it.
+          "-w",
+          "start"
+        )
+      )
+    catch
+      case failure: IllegalStateException =>
+        // pg_ctl says "Examine the log output" and then does not show it, which is no help
+        // at all in CI where the directory is gone by the time anyone looks.
+        val detail = if Files.exists(log) then Files.readString(log) else "(no server log)"
+        throw IllegalStateException(s"${failure.getMessage}\n--- server log ---\n$detail", failure)
+
+    val cluster = Cluster(instanceDir, port)
+    Runtime.getRuntime.addShutdownHook(Thread(() => cluster.stop()))
+    cluster
+
+  def stopCommand(instanceDir: Path): Seq[String] =
+    Seq(binary("pg_ctl"), "-D", instanceDir.resolve("data").toString, "-m", "immediate", "stop")
+
+  /** Stops and removes instances whose owning JVM is gone.
+    *
+    * `pg_ctl start` daemonizes, so a hard-killed test JVM leaves a server running with
+    * nobody to stop it. The owner pid is what distinguishes that from a cluster a parallel
+    * `sbt test` is still using, which must be left alone.
+    */
+  private def sweepAbandoned(root: Path): Unit =
+    Using.resource(Files.list(root)): entries =>
+      entries.iterator.asScala
+        .filter(Files.isDirectory(_))
+        .filter(instance => !isOwnerAlive(instance))
+        .foreach: abandoned =>
+          quietly(stopCommand(abandoned))
+          deleteRecursively(abandoned)
+
+  private def isOwnerAlive(instance: Path): Boolean =
+    val marker = instance.resolve(OwnerMarker)
+    Files.exists(marker) &&
+      Files.readString(marker).trim.toLongOption.exists(pid => ProcessHandle.of(pid).isPresent)
+
+  /** Under `target/`, so it is gitignored, obvious, and removed by `sbt clean`. */
+  private def targetDirectory(): Path =
+    Files.createDirectories(Path.of("target", "test-postgres"))
+
+  /** Resolved from PATH rather than hard-coded, because the nix store path differs per
+    * machine and per flake update.
+    */
+  def binary(name: String): String =
+    Option(System.getenv("PATH"))
+      .getOrElse("")
+      .split(java.io.File.pathSeparatorChar)
+      .iterator
+      .map(Path.of(_).resolve(name))
+      .find(Files.isExecutable)
+      .map(_.toString)
+      .getOrElse(
+        throw IllegalStateException(
+          s"`$name` is not on PATH. The schema tests need PostgreSQL 16 — run them inside " +
+            "`nix develop` (see flake.nix), which is what the README tells you to do. If " +
+            "sbt was already running when you added it, restart it: the server keeps the " +
+            "environment it started with."
+        )
+      )
+
+  /** There is a window between closing the socket and Postgres binding the port. Accepted:
+    * the alternative is a unix socket, which the JDBC driver cannot speak without a native
+    * dependency.
+    */
+  private def freePort(): Int =
+    Using.resource(ServerSocket(0))(_.getLocalPort)
+
+  def execute(command: Seq[String]): Unit =
+    val process = ProcessBuilder(command*).redirectErrorStream(true).start()
+    val output  = String(process.getInputStream.readAllBytes())
+    val status  = process.waitFor()
+    if status != 0 then
+      throw IllegalStateException(
+        s"${command.headOption.getOrElse("command")} failed with status $status:\n$output"
+      )
+
+  /** For teardown, where a failure means the thing we wanted gone was already gone. */
+  def quietly(command: Seq[String]): Unit =
+    try execute(command)
+    catch case _: IllegalStateException => ()
+
+  def deleteRecursively(path: Path): Unit =
+    if Files.exists(path) then
+      Using.resource(Files.walk(path)): walk =>
+        walk.sorted(Comparator.reverseOrder()).iterator.asScala.foreach: entry =>
+          val _ = Files.deleteIfExists(entry)
+
+/** SQLSTATE codes the schema tests assert on.
+  *
+  * Asserting the code rather than the message keeps a test about the *constraint* and not
+  * about Postgres's wording, which changes between versions.
+  */
+object SqlState:
+  val UniqueViolation     = "23505"
+  val ForeignKeyViolation = "23503"
+  val CheckViolation      = "23514"
+  val NotNullViolation    = "23502"
+
+  /** Runs `block` and returns the SQLSTATE of the constraint violation it raised. */
+  def violationOf(block: => Any): String =
+    try
+      val _ = block
+      throw AssertionError("expected a constraint violation, but the statement succeeded")
+    catch case e: SQLException => e.getSQLState
