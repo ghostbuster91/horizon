@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(1, summary.applied)
-    expect.same(Some("1"), summary.schemaVersion)
+    expect.same(2, summary.applied)
+    expect.same(Some("2"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,15 +28,15 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(1, first.applied)
+    expect.same(2, first.applied)
     expect.same(0, second.applied)
-    expect.same(Some("1"), second.schemaVersion)
+    expect.same(Some("2"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    expect.same(1, Migrations.run(database.dataSource).applied)
+    expect.same(2, Migrations.run(database.dataSource).applied)
     expect.same(0, Migrations.run(database.dataSource).applied)
   }
 
@@ -54,19 +54,24 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     }
     expect.same(
       Vector(
+        "app_user",
         "definition",
         "document",
         "index_upload",
         "ingest_job",
+        "oauth_attempt",
         "package",
         "package_consumed_by",
         "package_provided_by",
         "repo",
+        "session",
         "snapshot",
         "snapshot_warning",
         "symbol",
         "symbol_document",
-        "symbol_relationship"
+        "symbol_relationship",
+        "upload_token",
+        "upload_token_repo"
       ),
       tables
     )

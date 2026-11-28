@@ -1,0 +1,18 @@
+package horizon.auth
+
+/** This module's own surrogate ids, following `horizon.db.Ids`'s pattern: each is its own
+  * opaque type bound to `Long` rather than fully abstract, for the same reason as there —
+  * Skunk's `*:` codec composition is a match type that cannot reduce over a fully abstract
+  * type.
+  */
+opaque type UserId <: Long = Long
+object UserId {
+  def apply(value: Long): UserId         = value
+  extension (id: UserId) def value: Long = id
+}
+
+opaque type UploadTokenId <: Long = Long
+object UploadTokenId {
+  def apply(value: Long): UploadTokenId         = value
+  extension (id: UploadTokenId) def value: Long = id
+}
