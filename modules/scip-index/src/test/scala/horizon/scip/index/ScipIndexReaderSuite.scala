@@ -204,30 +204,29 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     expect(document("minimized/Methods.java").text.exists(_.contains("class Methods")))
   }
 
-  pureTest("documents are pulled one at a time, not materialized up front") {
+  test("documents are pulled one at a time, not materialized up front") {
     // The guarantee that makes a hundreds-of-megabyte index ingestible (notes §1, §10):
-    // a reader that needed the whole stream could not return a document from a prefix of
-    // it. Truncating mid-stream must therefore still yield documents, and then fail
-    // loudly rather than report a short index as complete.
+    // a reader that needed the whole stream could not emit a document from a prefix of it.
+    // Truncating mid-stream must therefore still yield documents, and then fail loudly
+    // rather than report a short index as complete.
     val bytes  = Fixtures.bytes("java-common.index.scip")
     val prefix = bytes.take(bytes.length / 2)
-    val reader = ScipIndexReader.open(ByteArrayInputStream(prefix)) match {
-      case Right(reader) => reader
-      case Left(error)   => unexpected(s"metadata should still be readable: ${error.message}")
-    }
 
-    var read  = 0
-    var error = Option.empty[ScipIndexError]
-    while error.isEmpty && read < 26 do
-      reader.nextDocument() match {
-        case Right(Some(_)) => read += 1
-        case Right(None)    => unexpected("truncated stream reported a clean end of input")
-        case Left(failure)  => error = Some(failure)
+    ScipIndexReader
+      .open(ByteArrayInputStream(prefix))
+      .flatMap(_.documents.attempt.compile.toVector)
+      .map { results =>
+        val read  = results.count(_.isRight)
+        val error = results.lastOption.flatMap(_.left.toOption)
+        expect.all(
+          read > 0,
+          read < 26,
+          error.exists {
+            case ScipIndexException(ScipIndexError.Malformed(_)) => true
+            case _                                               => false
+          }
+        )
       }
-
-    expect(read > 0)
-    expect(read < 26)
-    expect(error.exists(_.isInstanceOf[ScipIndexError.Malformed]))
   }
 }
 
@@ -242,9 +241,15 @@ object Fixtures {
     in
   }
 
-  def readAll(name: String): ScipIndex =
-    Using.resource(stream(name))(ScipIndexReader.readAll) match {
-      case Right(index) => index
-      case Left(error)  => throw AssertionError(s"$name did not parse: ${error.message}")
-    }
+  /** Runs the reader to completion.
+    *
+    * `unsafeRunSync` because this is a fixture: the suites that use it compare numbers
+    * derived from the index against what the code under test produced, and threading `IO`
+    * through those derivations would say nothing about the thing being tested. The reader
+    * itself is exercised as an effect by the suite above.
+    */
+  def readAll(name: String): ScipIndex = {
+    import cats.effect.unsafe.implicits.global
+    Using.resource(stream(name))(ScipIndexReader.readAll(_).unsafeRunSync())
+  }
 }

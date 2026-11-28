@@ -5,10 +5,12 @@ import java.io.InputStream
 import scala.annotation.{nowarn, tailrec}
 import scala.jdk.CollectionConverters.*
 
+import cats.effect.{IO, Ref}
 import com.google.protobuf.{CodedInputStream, InvalidProtocolBufferException, WireFormat}
+import fs2.Stream
 import org.scip_code.scip as wire
 
-/** Reads an aggregated `index.scip` one document at a time.
+/** Reads an aggregated `index.scip` as a stream of documents.
   *
   * `index.scip` is **not one protobuf message**. The aggregator writes a metadata-only
   * `Index`, then one `Index` per `Document`, each serialized independently and
@@ -18,97 +20,84 @@ import org.scip_code.scip as wire
   * walks the **top-level fields** itself and parses one sub-message at a time: peak memory
   * scales with the largest document (~13 KB in a real index), not with the file.
   *
-  * Shape of the API: [[ScipIndexReader.open]] consumes the leading metadata and only then
-  * hands back a reader, so there is no way to hold a reader whose snapshot identity is
-  * unknown — and no ordering rule for a caller to get wrong. Documents are then pulled
-  * with [[nextDocument]].
+  * The documents arrive as an `fs2.Stream`, which is what reading a file should look like
+  * and what removes the two pieces of state an earlier pull-cursor version needed: a
+  * caller cannot read past the end, and a parse failure terminates the stream instead of
+  * being latched so that later calls repeat it. The one piece of mutable state left is
+  * protobuf's own decoder, which is a Java object with a position; it is created inside
+  * [[open]], never escapes, and every read of it happens in `IO.blocking`.
   *
   * Document order is **nondeterministic**: shards are aggregated in parallel (notes §1).
   * Nothing downstream may depend on it.
-  *
-  * Not thread-safe — it is a cursor over a stream. Ingest processes one index per job.
   */
-final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames) {
-
-  private var failure = Option.empty[ScipIndexError]
-
-  /** The next document, or [[None]] at end of stream.
-    *
-    * A failure is **terminal**: every later call repeats it. After a parse error the
-    * cursor sits somewhere inside a message, and bytes read from there can still happen
-    * to decode — so a caller that kept going could collect plausible garbage out of a
-    * corrupt index. Making the error stick means the only reachable outcomes are "all of
-    * the documents" and "a named failure", which are the two spec §4 actually handles.
-    */
-  def nextDocument(): Either[ScipIndexError, Option[ScipDocument]] =
-    failure match {
-      case Some(error) => Left(error)
-      case None        =>
-        val result = frames
-          .next()
-          .flatMap {
-            case Frame.Document(document) => ScipWire.document(document).map(Some(_))
-            case Frame.End                => Right(None)
-            case Frame.Metadata(_)        => Left(ScipIndexError.MultipleMetadata)
-          }
-        result match {
-          case Left(error) =>
-            failure = Some(error)
-            Left(error)
-          case document => document
-        }
-    }
-
-  /** How many `external_symbols` entries went past — always 0 for our indexer (notes §2).
-    *
-    * The field is skipped rather than parsed, because the entire premise of Horizon is
-    * that it is empty and the join has to be done by us (spec §1). Counting it costs
-    * nothing and turns "notes §2 has gone stale" into something ingest can log, which is
-    * better than a silent behaviour change in a dependency we do not control.
-    */
-  def externalSymbolCount: Int = frames.externalSymbolCount
-}
-
 object ScipIndexReader {
 
-  /** Reads the leading metadata-only `Index` and returns a cursor over the documents.
+  /** Reads the leading metadata-only `Index`, then hands back the documents as a stream.
+    *
+    * Metadata first, and in `IO` rather than in the stream, because it is the snapshot's
+    * identity (spec §4): there is no useful way to process documents without it, and a
+    * stream of "metadata, then documents" would make every consumer re-derive that.
     *
     * Does not close `in`; the caller owns it.
     */
-  def open(in: InputStream): Either[ScipIndexError, ScipIndexReader] = {
-    val frames = Frames(CodedInputStream.newInstance(in))
-    frames
-      .next()
-      .flatMap {
-        case Frame.Metadata(metadata) =>
-          Right(new ScipIndexReader(ScipWire.metadata(metadata), frames))
-        case Frame.Document(_) => Left(ScipIndexError.NotAnAggregatedIndex)
-        case Frame.End         => Left(ScipIndexError.EmptyIndex)
-      }
-  }
+  def open(in: InputStream): IO[ScipIndexSource] =
+    for {
+      external <- Ref.of[IO, Int](0)
+      frames   <- IO.blocking(Frames(CodedInputStream.newInstance(in), external))
+      first    <- frames.next
+      metadata <- first match {
+                    case Frame.Metadata(metadata) => IO.pure(ScipWire.metadata(metadata))
+                    case Frame.Document(_)        => fail(ScipIndexError.NotAnAggregatedIndex)
+                    case Frame.End                => fail(ScipIndexError.EmptyIndex)
+                  }
+    } yield ScipIndexSource(metadata, documents(frames), external.get)
 
   /** Reads the whole index into memory.
     *
-    * For tests and small indexes. Ingest must use [[open]] and [[ScipIndexReader.nextDocument]]
-    * — the point of the streaming walk is defeated by holding every document at once.
+    * For tests and small indexes. Ingest consumes [[ScipIndexSource.documents]] directly —
+    * the point of the streaming walk is defeated by holding every document at once.
     */
-  def readAll(in: InputStream): Either[ScipIndexError, ScipIndex] =
-    open(in).flatMap { reader =>
-      drain(reader, Vector.empty)
-        .map(documents => ScipIndex(reader.metadata, documents, reader.externalSymbolCount))
+  def readAll(in: InputStream): IO[ScipIndex] =
+    open(in).flatMap { source =>
+      for {
+        documents <- source.documents.compile.toVector
+        external  <- source.externalSymbolCount
+      } yield ScipIndex(source.metadata, documents, external)
     }
 
-  @tailrec
-  private def drain(
-      reader: ScipIndexReader,
-      collected: Vector[ScipDocument]
-  ): Either[ScipIndexError, Vector[ScipDocument]] =
-    reader.nextDocument() match {
-      case Right(Some(document)) => drain(reader, collected :+ document)
-      case Right(None)           => Right(collected)
-      case Left(error)           => Left(error)
+  private def documents(frames: Frames): Stream[IO, ScipDocument] =
+    Stream.repeatEval(frames.next.flatMap(document)).unNoneTerminate
+
+  private def document(frame: Frame): IO[Option[ScipDocument]] =
+    frame match {
+      case Frame.Document(document) =>
+        IO.fromEither(ScipWire.document(document).left.map(ScipIndexException(_))).map(Some(_))
+      case Frame.End         => IO.none
+      case Frame.Metadata(_) => fail(ScipIndexError.MultipleMetadata)
     }
+
+  private def fail[A](error: ScipIndexError): IO[A] = IO.raiseError(ScipIndexException(error))
 }
+
+/** An opened index: the snapshot's identity, and its documents.
+  *
+  * [[externalSymbolCount]] is an `IO` because it is only meaningful once the stream has
+  * been drained — it counts what went past, and nothing has gone past yet when this value
+  * is handed over.
+  */
+final case class ScipIndexSource(
+    metadata: ScipMetadata,
+    documents: Stream[IO, ScipDocument],
+    externalSymbolCount: IO[Int]
+)
+
+/** Carries a [[ScipIndexError]] through `IO` and through a stream.
+  *
+  * The errors stay a sealed enum rather than becoming exception types: ingest matches on
+  * them to decide what to record (spec §4), and that is a decision over a closed set.
+  */
+final case class ScipIndexException(error: ScipIndexError)
+    extends RuntimeException(error.message, null, false, false)
 
 /** One top-level field of the message stream. */
 private enum Frame {
@@ -120,25 +109,39 @@ private enum Frame {
 /** The top-level walk over the concatenated `Index` messages (notes §1).
   *
   * Only the framing is read by hand. The messages themselves go through the generated
-  * classes, so the one thing this loop has to know about the schema is which top-level
+  * classes, so the one thing this walk has to know about the schema is which top-level
   * field is which.
   */
-private final class Frames(source: CodedInputStream) {
-  private var external = 0
+private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
 
-  def externalSymbolCount: Int = external
-
-  def next(): Either[ScipIndexError, Frame] = ScipWire.catching(scan())
+  /** The next message, with every `external_symbols` entry in between counted.
+    *
+    * `IO.blocking` because the decoder reads from the underlying stream, which for an
+    * ingest job is a file or an object-store download.
+    */
+  def next: IO[Frame] =
+    IO.blocking(scan(0))
+      .adaptError { case failure: InvalidProtocolBufferException =>
+        // `InvalidProtocolBufferException` says the bytes are wrong, which no retry will
+        // fix; truncation arrives this way too. An `IOException` from the underlying
+        // stream says the *fetch* failed, which a retry may well fix, so it propagates
+        // untouched (see ScipIndexError).
+        ScipIndexException(ScipIndexError.Malformed(failure.getMessage))
+      }
+      .flatMap { (frame, skipped) =>
+        if (skipped == 0) IO.pure(frame) else external.update(_ + skipped).as(frame)
+      }
 
   /** Skips whatever is not a message we read, and stops at the first one that is.
     *
-    * Recursive rather than a loop with two mutable cursors: the only thing that changes
-    * between steps is the decoder's own position, which belongs to the decoder.
+    * The count of skipped `external_symbols` rides along as an accumulator rather than
+    * updating anything: the recursion then has no state outside its own arguments and the
+    * decoder's position.
     */
   @tailrec
-  private def scan(): Frame = {
+  private def scan(skipped: Int): (Frame, Int) = {
     val tag = source.readTag()
-    if (tag == 0) Frame.End
+    if (tag == 0) (Frame.End, skipped)
     else {
       val frame =
         WireFormat.getTagFieldNumber(tag) match {
@@ -146,14 +149,12 @@ private final class Frames(source: CodedInputStream) {
             Some(Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray())))
           case Frames.DocumentsField =>
             Some(Frame.Document(wire.Document.parseFrom(source.readByteArray())))
-          case Frames.ExternalSymbolsField =>
-            external += 1
-            val _ = source.skipField(tag)
-            None
-          // An unknown top-level field is skipped rather than refused: the schema is
-          // versioned by someone else, and refusing to ingest an index because it grew a
-          // field we have no use for would be the worst possible failure mode.
           case _ =>
+            // Skipped: `external_symbols`, which is never populated (notes §2) and is
+            // counted so that a change in that would be visible rather than silent; and
+            // any unknown field, because the schema is versioned by someone else and
+            // refusing an index that grew a field we have no use for would be the worst
+            // possible failure mode.
             val _ = source.skipField(tag)
             None
         }
@@ -165,9 +166,11 @@ private final class Frames(source: CodedInputStream) {
       // where no `pushLimit` is active.
       source.resetSizeCounter()
 
+      val external = WireFormat.getTagFieldNumber(tag) == Frames.ExternalSymbolsField
+
       frame match {
-        case Some(found) => found
-        case None        => scan()
+        case Some(found) => (found, skipped)
+        case None        => scan(if (external) skipped + 1 else skipped)
       }
     }
   }
@@ -179,29 +182,7 @@ private object Frames {
   private[index] val DocumentsField: Int       = 2
   private[index] val ExternalSymbolsField: Int = 3
 }
-
-/** Wire → domain, and the only place in Horizon that sees a generated protobuf class.
-  *
-  * The generated classes come from the fork's own published schema
-  * (`org.scip-code:scip-java-bindings`) rather than a vendored proto or hand-written field
-  * numbers: the typed ranges and `Signature` are fork extensions (notes §6, §14), so
-  * matching them by hand would be a guess checkable only against the bytes we happen to
-  * have, and an indexer schema change would arrive as silent misreads instead of a
-  * version bump. Mapping at this boundary buys two things: nothing downstream depends on
-  * protobuf, and the fields we deliberately drop (notes §3) are dropped exactly once.
-  */
 private object ScipWire {
-
-  /** Turns protobuf's parse failures into values, and leaves transport failures alone.
-    *
-    * `InvalidProtocolBufferException` says the bytes are wrong, which no retry will fix;
-    * truncation arrives this way too. An `IOException` from the underlying stream says
-    * the *fetch* failed, which a retry may well fix, so it propagates untouched
-    * (see [[ScipIndexError]]).
-    */
-  def catching[A](read: => A): Either[ScipIndexError, A] =
-    try Right(read)
-    catch case e: InvalidProtocolBufferException => Left(ScipIndexError.Malformed(e.getMessage))
 
   def metadata(m: wire.Metadata): ScipMetadata =
     ScipMetadata(

@@ -81,74 +81,68 @@ object WireFormsSuite extends SimpleIOSuite {
     )
   }
 
-  pureTest("documents keep their position in the stream when one fails") {
+  pureTest("the documents before a failure still come out, and name the one that failed") {
     // The failing document is the third, and the error must not be reported as if the
     // first one were broken.
-    val reader = open(
+    val drained = drain(
       metadata,
       documentOf("A.java", packedRange(Seq(0, 0, 1))),
       documentOf("B.java", packedRange(Seq(1, 0, 1))),
       documentOf("C.java", wire.Occurrence.newBuilder.setSymbol("local 0").build)
     )
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(Right(Some("B.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(
-      Some(
-        "C.java: occurrence 0 of `local 0` has no readable range (no typed range and no packed range)"
-      ),
-      reader.nextDocument().left.toOption.map(_.message)
-    )
+    expect.same(Vector("A.java", "B.java"), drained.paths) and
+      expect.same(
+        Some(
+          "C.java: occurrence 0 of `local 0` has no readable range (no typed range and no packed range)"
+        ),
+        drained.error.map(_.message)
+      )
   }
 
-  pureTest("a failure is terminal rather than something a caller can read past") {
-    // After a parse error the cursor is somewhere inside a message, and bytes from there
-    // can still decode into something — so "keep calling and skip the bad one" would
-    // collect plausible garbage. The error has to stick.
-    val reader = open(
+  pureTest("a failure ends the stream rather than being skipped over") {
+    // After a parse error the decoder sits somewhere inside a message, and bytes from
+    // there can still decode into something — so a reader that carried on past the error
+    // would hand out plausible garbage. B.java is well-formed and must still not appear.
+    val drained = drain(
       metadata,
       documentOf("A.java", wire.Occurrence.newBuilder.setSymbol("local 0").build),
       documentOf("B.java", packedRange(Seq(1, 0, 1)))
     )
-    val first = reader.nextDocument()
-    expect(first.isLeft)
-    expect.same(first, reader.nextDocument())
-    expect.same(first, reader.nextDocument())
+    expect.same(Vector.empty, drained.paths) and expect(drained.error.isDefined)
   }
 
   pureTest("a second Metadata message means two indexes were concatenated") {
-    val reader = open(metadata, documentOf("A.java", packedRange(Seq(0, 0, 1))), metadata)
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(Some(ScipIndexError.MultipleMetadata), reader.nextDocument().left.toOption)
+    val drained = drain(metadata, documentOf("A.java", packedRange(Seq(0, 0, 1))), metadata)
+    expect.same(Vector("A.java"), drained.paths) and
+      expect.same(Some(ScipIndexError.MultipleMetadata), drained.error)
   }
 
-  pureTest("an index with no messages at all is named as such") {
-    expect.same(
-      Some(ScipIndexError.EmptyIndex),
-      ScipIndexReader.open(ByteArrayInputStream(Array.empty)).left.toOption
-    )
+  test("an index with no messages at all is named as such") {
+    ScipIndexReader
+      .open(ByteArrayInputStream(Array.empty))
+      .attempt
+      .map(opened => expect.same(Left(ScipIndexException(ScipIndexError.EmptyIndex)), opened))
   }
 
   pureTest("a metadata-only index is valid and simply has no documents") {
     // `scip-java aggregate --allow-empty-index` produces exactly this.
-    expect.same(Right(None), open(metadata).nextDocument())
+    expect.same(Drained(Vector.empty, None), drain(metadata))
   }
 
-  pureTest("end of stream keeps reporting end of stream") {
-    val reader = open(metadata, documentOf("A.java", packedRange(Seq(0, 0, 1))))
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(Right(None), reader.nextDocument())
-    expect.same(Right(None), reader.nextDocument())
-  }
-
-  pureTest("external_symbols are counted rather than parsed (notes §2)") {
+  test("external_symbols are counted rather than parsed (notes §2)") {
     val populated = wire.Index.newBuilder
       .addExternalSymbols(
         wire.SymbolInformation.newBuilder.setSymbol("scip-java maven jdk 21 java/lang/String#")
       )
       .build
-    val reader = open(metadata, populated, documentOf("A.java", packedRange(Seq(0, 0, 1))))
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(1, reader.externalSymbolCount)
+    ScipIndexReader
+      .open(streamOf(metadata, populated, documentOf("A.java", packedRange(Seq(0, 0, 1)))))
+      .flatMap { source =>
+        for {
+          documents <- source.documents.compile.toVector
+          external  <- source.externalSymbolCount
+        } yield expect.all(documents.map(_.relativePath) == Vector("A.java"), external == 1)
+      }
   }
 
   pureTest("an unknown top-level field is skipped, not refused") {
@@ -161,8 +155,10 @@ object WireFormsSuite extends SimpleIOSuite {
           .build
       )
       .build
-    val reader = open(metadata, future, documentOf("A.java", packedRange(Seq(0, 0, 1))))
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
+    expect.same(
+      Vector("A.java"),
+      drain(metadata, future, documentOf("A.java", packedRange(Seq(0, 0, 1)))).paths
+    )
   }
 
   pureTest("garbage in the middle of the stream is a parse failure, not a short read") {
@@ -170,12 +166,9 @@ object WireFormsSuite extends SimpleIOSuite {
     metadata.writeTo(bytes)
     documentOf("A.java", packedRange(Seq(0, 0, 1))).writeTo(bytes)
     bytes.write(Array[Byte](0x12, 0x7f, 0x01)) // field 2, length 127, one byte of payload
-    val reader = ScipIndexReader.open(ByteArrayInputStream(bytes.toByteArray)) match {
-      case Right(reader) => reader
-      case Left(error)   => unexpected(error.message)
-    }
-    expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect(reader.nextDocument().left.toOption.exists(_.isInstanceOf[ScipIndexError.Malformed]))
+    val drained = drainStream(ByteArrayInputStream(bytes.toByteArray))
+    expect.same(Vector("A.java"), drained.paths) and
+      expect(drained.error.exists(_.isInstanceOf[ScipIndexError.Malformed]))
   }
 
   pureTest("proto3's absent-or-empty strings become None") {
@@ -262,22 +255,47 @@ object WireFormsSuite extends SimpleIOSuite {
     ByteArrayInputStream(bytes.toByteArray)
   }
 
-  private def open(indexes: wire.Index*): ScipIndexReader =
-    ScipIndexReader.open(streamOf(indexes*)) match {
-      case Right(reader) => reader
-      case Left(error)   => unexpected(s"open failed: ${error.message}")
+  /** Everything a drained stream can tell these tests: the documents that made it out,
+    * and the error that ended it, if one did.
+    *
+    * Synchronous, like the fixtures: these suites are about what the reader makes of
+    * particular bytes, and threading `IO` through assertions about bytes would say
+    * nothing about the reader. The streaming behaviour itself is asserted as an effect in
+    * `ScipIndexReaderSuite`.
+    */
+  private def drain(indexes: wire.Index*): Drained = drainStream(streamOf(indexes*))
+
+  private def drainStream(source: InputStream): Drained = {
+    import cats.effect.unsafe.implicits.global
+    ScipIndexReader
+      .open(source)
+      .flatMap(_.documents.attempt.compile.toVector)
+      .map { results =>
+        Drained(
+          documents = results.flatMap(_.toOption),
+          error = results.lastOption.flatMap(_.left.toOption).map(asError)
+        )
+      }
+      .handleError(failure => Drained(Vector.empty, Some(asError(failure))))
+      .unsafeRunSync()
+  }
+
+  private def asError(failure: Throwable): ScipIndexError =
+    failure match {
+      case ScipIndexException(error) => error
+      case other                     => unexpected(s"not a reader error: $other")
     }
 
   private def read(indexes: wire.Index*): ScipDocument =
-    open(indexes*).nextDocument() match {
-      case Right(Some(document)) => document
-      case Right(None)           => unexpected("no document in the stream")
-      case Left(error)           => unexpected(s"read failed: ${error.message}")
-    }
+    drain(indexes*).documents.headOption.getOrElse(unexpected("no document in the stream"))
 
   private def readError(indexes: wire.Index*): ScipIndexError =
-    open(indexes*).nextDocument() match {
-      case Left(error) => error
-      case Right(ok)   => unexpected(s"expected a failure, got $ok")
-    }
+    drain(indexes*).error.getOrElse(unexpected("expected a failure, got a clean stream"))
+
+  private final case class Drained(
+      documents: Vector[ScipDocument],
+      error: Option[ScipIndexError]
+  ) {
+    def paths: Vector[String] = documents.map(_.relativePath)
+  }
 }

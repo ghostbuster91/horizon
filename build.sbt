@@ -40,6 +40,11 @@ lazy val scodecBits = "org.scodec" %% "scodec-bits" % "1.2.5"
 lazy val scodecCore = "org.scodec" %% "scodec-core" % "2.3.3"
 
 // cats-effect and Skunk, chosen for the query layer; see modules/db.
+// fs2 for the index reader: reading a file is a stream, and the stream is what removes the
+// cursor state a pull-based reader needs. cats-effect comes with it.
+lazy val fs2Version: String        = "3.16.0"
+lazy val catsEffectVersion: String = "3.7.1"
+
 lazy val skunkVersion = "1.0.0"
 
 lazy val root = (project in file("."))
@@ -77,6 +82,8 @@ lazy val scipIndex = (project in file("modules/scip-index"))
     name := "horizon-scip-index",
     javacOptions ++= Seq("--release", "21"),
     libraryDependencies ++= Seq(
+      "org.typelevel"      %% "cats-effect"        % catsEffectVersion,
+      "co.fs2"             %% "fs2-core"           % fs2Version,
       "org.scip-code"       % "scip-java-bindings" % "0.10.0",
       "com.google.protobuf" % "protobuf-java"      % "4.34.2",
       weaver

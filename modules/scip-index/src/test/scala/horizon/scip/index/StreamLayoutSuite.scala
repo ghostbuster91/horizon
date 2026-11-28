@@ -22,11 +22,7 @@ object StreamLayoutSuite extends SimpleIOSuite {
 
   private val whole: wire.Index = wire.Index.parseFrom(bytes)
 
-  private val streamed: ScipIndex =
-    ScipIndexReader.readAll(ByteArrayInputStream(bytes)) match {
-      case Right(index) => index
-      case Left(error)  => unexpected(s"streaming parse failed: ${error.message}")
-    }
+  private val streamed: ScipIndex = Fixtures.readAll("java-common.index.scip")
 
   pureTest("the file is one metadata message followed by one message per document") {
     // Protobuf's repeated-field merge semantics hide this: the concatenation parses as a
@@ -113,18 +109,22 @@ object StreamLayoutSuite extends SimpleIOSuite {
       .flatMap(_.getOccurrencesList.asScala)
       .count(o => o.getRangeCount > 0 || o.getEnclosingRangeCount > 0)
 
-  pureTest("a per-file shard is refused, not ingested (notes §15)") {
+  test("a per-file shard is refused, not ingested (notes §15)") {
     // A shard is an Index with one Document and no Metadata. Without project_root its
     // paths cannot be made repo-relative, and its symbols are bare unqualified
     // descriptors — so ingesting one would produce a snapshot whose symbols join against
     // nothing and whose paths point nowhere.
     val shard = Fixtures.bytes("Methods.java.shard.scip")
-    expect.same(false, wire.Index.parseFrom(shard).hasMetadata)
-    expect.same(1, wire.Index.parseFrom(shard).getDocumentsCount)
-    expect.same(
-      Some(ScipIndexError.NotAnAggregatedIndex),
-      ScipIndexReader.open(ByteArrayInputStream(shard)).left.toOption
-    )
+    ScipIndexReader
+      .open(ByteArrayInputStream(shard))
+      .attempt
+      .map { opened =>
+        expect.all(
+          !wire.Index.parseFrom(shard).hasMetadata,
+          wire.Index.parseFrom(shard).getDocumentsCount == 1,
+          opened == Left(ScipIndexException(ScipIndexError.NotAnAggregatedIndex))
+        )
+      }
   }
 
   pureTest("a shard's symbols are unqualified, which is why refusing it is the right call") {
