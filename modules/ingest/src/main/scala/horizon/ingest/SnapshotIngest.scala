@@ -6,6 +6,7 @@ import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.git.GitSnapshot
+import horizon.objects.{ObjectKeys, ObjectStore}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
@@ -149,10 +150,10 @@ final class SnapshotIngest private (
     else
       objects
         .put(
-          SnapshotIngest.blobKey(snapshot, document.relativePath),
+          ObjectKeys.occurrenceBlob(snapshot.value, document.relativePath),
           OccurrenceBlob.encode(contents)
         )
-        .map(Some(_))
+        .map(uri => Some(uri.render))
 
   /** Package attribution (spec §4): provided from the coordinates of symbols this snapshot
     * *defines*, consumed from the ones it only *references*.
@@ -186,12 +187,6 @@ object SnapshotIngest {
     */
   def instance(sessions: Resource[IO, Session[IO]], objects: ObjectStore[IO]): SnapshotIngest =
     new SnapshotIngest(sessions, objects)
-
-  /** Blob keys are derived, not stored: a snapshot's blobs can be listed and deleted by
-    * prefix when retention drops it, without reading the `document` rows first.
-    */
-  def blobKey(snapshot: SnapshotId, path: String): String =
-    s"snapshots/${snapshot.value}/occurrences/$path.hzob"
 }
 
 /** Running totals, combined with [[cats.Monoid]] as documents stream past.

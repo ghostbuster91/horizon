@@ -138,7 +138,8 @@ the file.
 
 ## 3. Storage
 
-**PostgreSQL 16+ as the source of truth; S3/MinIO for bulky per-document payloads.**
+**PostgreSQL 16+ as the source of truth; S3-compatible object storage for bulky
+per-document payloads.**
 
 ### Why not a graph database
 
@@ -284,8 +285,23 @@ retention for its releases.
 
 ### Supporting stores
 
-- **Object storage (MinIO / S3)** — occurrence blobs; plus the raw uploaded
-  `index.scip`, retained 30 days for reingest and debugging.
+- **Object storage, S3-compatible** — occurrence blobs; plus the raw uploaded
+  `index.scip`, retained 30 days for reingest and debugging and indefinitely for
+  releases (§7). Implemented in `modules/object-store` with the AWS SDK v2, so AWS and a
+  self-hosted store differ only by an endpoint and path-style addressing.
+
+  This originally said MinIO. **Do not deploy MinIO**: nixpkgs marks it insecure —
+  unfixed CVEs, abandoned upstream — and points at Garage or SeaweedFS instead. The
+  tests run against **Garage**, which is also the recommendation: one binary, local
+  disks, no object-storage cluster to operate, and it implements the two things we rely
+  on beyond get and put — presigned PUT and prefix lifecycle expiration.
+
+  The 30-day expiry is a **bucket lifecycle rule**, applied at startup by
+  `Buckets.provision`, because it is the one retention rule here that is purely a
+  function of age. Every other one — which snapshots to keep, when a release becomes
+  droppable — is a question about rows and stays ours. The rule selects raw uploads by
+  prefix, so the expiring and permanent ones live under different prefixes: a rule whose
+  prefix stops matching the keys does not fail, it just never fires.
 - **Bare git mirrors on local disk**, read with **JGit** (`org.eclipse.jgit`): pure
   JVM, no subprocess, reads blobs at an arbitrary commit directly. Required, not
   optional, because indexes carry no source text *(notes §4)*. This is the only
@@ -503,6 +519,13 @@ query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + pro
 CLI: `horizon upload --index index.scip --commit $SHA`. The hundreds-of-megabyte index
 goes straight to object storage over the presigned URL; GraphQL only performs the
 handshake. Job status is polled, not subscribed.
+
+`sizeBytes` is declared in the mutation but is deliberately **not** part of the URL's
+signature: pinning the content length would make the URL fail for a client whose
+estimate was a byte out, while the check that matters — the bytes that arrived are the
+size that was declared — is one `stat` at finalize time, and catches a truncated upload
+as well. The signature covers `host` and nothing else, which is what lets
+`curl --upload-file` work with no further ceremony (tested in `modules/object-store`).
 
 ### Operational rules — not optional
 

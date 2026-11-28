@@ -48,7 +48,7 @@ lazy val catsEffectVersion: String = "3.7.1"
 lazy val skunkVersion = "1.0.0"
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob, git, ingest)
+  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -167,18 +167,52 @@ lazy val occurrenceBlob = (project in file("modules/occurrence-blob"))
     )
   )
 
+// Object storage: occurrence blobs and the raw uploaded indexes (spec §3).
+//
+// The AWS SDK v2, and nothing else: every self-hosted store worth running speaks S3, so
+// one client covers AWS, Garage and SeaweedFS, and the only settings that change are the
+// endpoint and path-style addressing. Its *synchronous* client, driven from `IO.blocking`
+// like JGit and Flyway are — the async one would add Netty and a reactive-streams bridge
+// in exchange for parallelism the blocking pool already gives us.
+//
+// The tests run against a real Garage, booted from the nix devShell exactly as the schema
+// tests boot Postgres. Spec §3 said MinIO; nixpkgs now refuses to build it, marked
+// insecure with unfixed CVEs and abandoned upstream. That is also why there is no
+// in-process S3 mock here: the two things most likely to be wrong are SigV4 presigning
+// and how a non-AWS server answers, and a mock has an opinion on neither.
+lazy val objectStore = (project in file("modules/object-store"))
+  .settings(
+    name := "horizon-object-store",
+    // Same reason as modules/db: the Garage process is stopped by a shutdown hook, and in
+    // the unforked sbt server JVM that hook never runs.
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "software.amazon.awssdk" % "s3"          % "2.59.8",
+      "org.typelevel"         %% "cats-effect" % catsEffectVersion,
+      // fs2-io for `readInputStream`: a raw index is hundreds of megabytes and must never
+      // become a ByteVector.
+      "co.fs2" %% "fs2-io" % fs2Version,
+      scodecBits,
+      weaver
+    )
+  )
+
 // Ingest: an aggregated index becomes a snapshot (spec §4).
 //
-// Where the four preceding modules meet — symbol keys, the streaming reader, the blob
-// format and the schema. Git mirrors and object storage arrive as interfaces, so the write
-// path is testable against a real database before either exists.
+// Where the preceding modules meet — symbol keys, the streaming reader, the blob format,
+// the git mirrors, object storage and the schema.
+//
+// The `test->test` edge on object-store is for the in-memory `ObjectStore`: ingest's own
+// tests assert what the write path *records*, which does not need a bucket, and keeping
+// that double next to the interface it implements is what stops the two drifting.
 lazy val ingest = (project in file("modules/ingest"))
   .dependsOn(
     scip,
     scipIndex % "compile->compile;test->test",
     occurrenceBlob,
     git,
-    db % "compile->compile;test->test"
+    objectStore % "compile->compile;test->test",
+    db          % "compile->compile;test->test"
   )
   .settings(
     name := "horizon-ingest",

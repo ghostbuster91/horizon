@@ -22,7 +22,16 @@
             # under test (see modules/db). Pinned to 16, the minimum docs/spec.md §3
             # commits to, so a migration that quietly needs 17 fails here rather than in
             # production.
-            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 ];
+            #
+            # garage is the S3 server the object-store tests run against (see
+            # modules/object-store). docs/spec.md §3 originally said MinIO; nixpkgs now
+            # marks minio insecure — unfixed CVEs, abandoned upstream — and points at
+            # Garage as a replacement, so that is what we test against and what the spec
+            # now recommends self-hosting.
+            #
+            # `garage_2`, not `garage`: the unversioned attribute is still 1.3.1, which
+            # nixpkgs marks EOL and therefore refuses to build.
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 ];
             shellHook = ''
               echo "horizon dev shell — 'sbt test'"
             '';

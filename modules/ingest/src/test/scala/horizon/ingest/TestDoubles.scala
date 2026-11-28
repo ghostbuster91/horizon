@@ -1,49 +1,35 @@
 package horizon.ingest
 
-import cats.effect.{IO, Ref}
+import cats.effect.IO
+import cats.syntax.all.*
 import scodec.bits.ByteVector
 
 import horizon.git.{GitBlob, GitSnapshot}
+import horizon.objects.{ObjectStore, ObjectStoreException, ObjectUri}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 
-/** An [[ObjectStore]] in a `Ref`.
+/** Reads a stored blob back as occurrences, from the URI a `document` row names.
   *
-  * The real one is MinIO or S3 (spec §3). What these tests need from it is only that the
-  * write path records a URI that resolves to the bytes it wrote, which is also the only
-  * promise ingest relies on.
+  * So a test can assert what ingest actually persisted rather than what it meant to. The
+  * extension lives here rather than on the store because decoding is this module's
+  * business: `modules/object-store` deals in bytes and has never heard of an occurrence.
   */
-final class InMemoryObjectStore(state: Ref[IO, Map[String, ByteVector]]) extends ObjectStore[IO] {
+extension (objects: ObjectStore[IO]) {
 
-  override def put(key: String, bytes: ByteVector): IO[String] =
-    state.update(_.updated(key, bytes)).as(s"memory://$key")
-
-  override def get(uri: String): IO[ByteVector] =
-    state.get.flatMap { stored =>
-      IO.fromOption(stored.get(uri.stripPrefix("memory://")))(
-        RuntimeException(s"no object at $uri")
-      )
-    }
-
-  def keys: IO[Vector[String]] = state.get.map(_.keys.toVector.sorted)
-
-  /** Decodes a stored blob, so a test can assert what ingest actually persisted rather
-    * than what it meant to.
-    */
   def blobAt(uri: String): IO[OccurrenceBlobContents] =
-    get(uri).flatMap { bytes =>
-      IO.fromEither(OccurrenceBlob.decode(bytes).left.map(error => RuntimeException(error.message)))
-    }
-}
-
-object InMemoryObjectStore {
-  def create: IO[InMemoryObjectStore] =
-    Ref.of[IO, Map[String, ByteVector]](Map.empty).map(InMemoryObjectStore(_))
+    for {
+      parsed <- IO.fromEither(ObjectUri.parse(uri).leftMap(ObjectStoreException(_)))
+      bytes  <- objects.get(parsed)
+      blob   <- IO.fromEither(
+                OccurrenceBlob.decode(bytes).left.map(error => RuntimeException(error.message))
+              )
+    } yield blob
 }
 
 /** A git mirror that has every path, with a sha derived from the path.
   *
   * Enough for the write path: ingest only asks whether the file exists and what its blob
-  * sha is. JGit against a real bare mirror comes with the rest of spec §4.
+  * sha is. JGit against a real bare mirror is tested in `modules/git`.
   */
 object GitHasEverything extends GitSnapshot[IO] {
 

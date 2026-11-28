@@ -33,6 +33,7 @@ end to end yet.
 | `modules/db` | The Postgres schema: migrations for the symbol graph, the ingest control plane, and the two retention rules as views *(spec §3, §7)* |
 | `modules/occurrence-blob` | Horizon's own persisted format for a document's occurrences — per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3, tier 2)* |
 | `modules/git` | Bare git mirrors read with JGit: where file contents come from, since indexes carry none *(spec §3, notes §4)* |
+| `modules/object-store` | Occurrence blobs and raw uploads over any S3 API, including the presigned PUT that CI uploads through *(spec §3, §6)* |
 | `modules/ingest` | An aggregated index becomes a snapshot: intern symbols, write definitions and postings, blobs to object storage, atomic flip to `ready` *(spec §4)* |
 
 [spec §8](docs/spec.md#8-verification-plan) items 3 and 4 — the storage claims and the
@@ -40,21 +41,24 @@ stream layout — are verified by tests against a committed real index rather th
 trust. The measured figures, including where they only weakly support the claim, are in
 [notes §10](docs/scip-notes.md).
 
-Next: object storage for the occurrence blobs and the raw uploads, then the job queue and
-the GraphQL control plane that CI uploads through *(spec §4, §6)*. `ObjectStore` is an
-interface with an in-memory implementation for now, which is why ingest is testable
-end to end without a bucket.
+Next: the ingest job queue — a Postgres table consumed with `SELECT … FOR UPDATE SKIP
+LOCKED` — and the GraphQL control plane CI uploads through *(spec §4, §6)*. Object storage
+is done: `modules/object-store` runs against a real S3 server in its tests, and ingest
+keeps using an in-memory `ObjectStore` for its own suites because what they assert is what
+the write path *records*, which needs no bucket.
 
 ## Building
 
 ```sh
-nix develop          # sbt + JDK 21 + PostgreSQL 16
+nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage
 sbt test
 ```
 
 The devShell is not optional: the schema tests boot a throwaway Postgres cluster with
-`initdb`, and they fail rather than skip when it is missing. If sbt was already running
-when you changed the flake, restart it — the server keeps the environment it started with.
+`initdb` and the object-store tests boot a throwaway Garage, and both fail rather than skip
+when the binary is missing. If sbt was already running when you changed the flake, restart
+it — the server keeps the environment it started with, which is exactly how the Garage
+tests failed the first time they ran.
 
 ## Documents
 
@@ -68,7 +72,8 @@ when you changed the flake, restart it — the server keeps the environment it s
 - **Scala 3 (JVM)**, sbt build
 - **GraphQL** API (Caliban), with bulk index uploads going to object storage via
   presigned PUT rather than through GraphQL
-- **PostgreSQL** for the symbol graph, **S3/MinIO** for per-document occurrence blobs
+- **PostgreSQL** for the symbol graph, **S3-compatible object storage** (Garage, or AWS)
+  for per-document occurrence blobs and the raw uploads
 - **Bare git mirrors** read with JGit for file contents (SCIP indexes carry no source
   text by default)
 - **GHE OAuth** for humans, **GHE Actions OIDC** for CI uploads, authorization
