@@ -107,13 +107,24 @@ object ScipSymbol {
       (scheme, afterScheme)   <- readField(text, 0, "scheme")
       (manager, afterManager) <- readField(text, afterScheme, "manager")
       (name, afterName)       <- readField(text, afterManager, "package name")
+      _                       <- nonEmpty(text, "package name", name)
       (version, afterVersion) <- readField(text, afterName, "package version")
+      _                       <- nonEmpty(text, "package version", version)
       descriptors             <- Either.cond(
                        afterVersion < text.length,
                        text.substring(afterVersion),
                        ScipSymbolError.EmptyDescriptors(text)
                      )
     } yield Global(text, scheme, manager, name, version, descriptors)
+
+  /** `readField` happily returns an empty string for two adjacent spaces — "the field
+    * ends where it started" is a valid read, not a parse failure — so emptiness has to be
+    * checked separately. Only `name` and `version` call this: they are the fields
+    * [[PackageCoordinates]] classifies, and nothing downstream can do anything sound with
+    * an empty one. `.` (the sentinel) is a real, non-empty string, so it passes through.
+    */
+  private def nonEmpty(text: String, field: String, value: String): Either[ScipSymbolError, Unit] =
+    Either.cond(value.nonEmpty, (), ScipSymbolError.EmptyField(text, field))
 
   /** Reads one space-delimited coordinate field, honouring the backtick quoting that
     * `Package.scipTypedEncoding` applies when a name or version contains a space.

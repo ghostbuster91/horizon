@@ -137,7 +137,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // does. If this test breaks, bump OccurrenceBlob.FormatVersion and plan a re-ingest —
     // blobs already in object storage were written by the old framing.
     val body = OccurrenceBlob.body(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same("304211bb1a97c97399d782087481c74e", Digest128.sha256(body).toHex)
+    expect.same("d0199a675321395b49c1d2e079e546cf", Digest128.sha256(body).toHex)
   }
 
   pureTest("the header is readable without decompressing anything") {

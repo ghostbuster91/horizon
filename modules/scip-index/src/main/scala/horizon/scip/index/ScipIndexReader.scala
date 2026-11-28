@@ -46,9 +46,10 @@ object ScipIndexReader {
       frames   <- IO.blocking(Frames(CodedInputStream.newInstance(in), external))
       first    <- frames.next
       metadata <- first match {
-                    case Frame.Metadata(metadata) => IO.pure(ScipWire.metadata(metadata))
-                    case Frame.Document(_)        => fail(ScipIndexError.NotAnAggregatedIndex)
-                    case Frame.End                => fail(ScipIndexError.EmptyIndex)
+                    case Frame.Metadata(metadata) =>
+                      IO.fromEither(ScipWire.metadata(metadata).left.map(ScipIndexException(_)))
+                    case Frame.Document(_) => fail(ScipIndexError.NotAnAggregatedIndex)
+                    case Frame.End         => fail(ScipIndexError.EmptyIndex)
                   }
     } yield ScipIndexSource(metadata, documents(frames), external.get)
 
@@ -143,8 +144,20 @@ private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
     val tag = source.readTag()
     if (tag == 0) (Frame.End, skipped)
     else {
-      val frame =
-        WireFormat.getTagFieldNumber(tag) match {
+      val fieldNumber = WireFormat.getTagFieldNumber(tag)
+      val wireType    = WireFormat.getTagWireType(tag)
+      val frame       =
+        fieldNumber match {
+          // `readByteArray` below assumes the tag introduced a length-delimited
+          // sub-message; a tag claiming field 1 or 2 with any other wire type is not that
+          // sub-message; it is corruption (or a field number collision with a schema this
+          // reader does not know), and reading on as if it were would desync every field
+          // after it rather than fail where the actual problem is.
+          case Frames.MetadataField | Frames.DocumentsField
+              if wireType != WireFormat.WIRETYPE_LENGTH_DELIMITED =>
+            throw InvalidProtocolBufferException.InvalidWireTypeException(
+              s"field $fieldNumber: expected a length-delimited message, got wire type $wireType"
+            )
           case Frames.MetadataField =>
             Some(Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray())))
           case Frames.DocumentsField =>
@@ -166,7 +179,7 @@ private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
       // where no `pushLimit` is active.
       source.resetSizeCounter()
 
-      val external = WireFormat.getTagFieldNumber(tag) == Frames.ExternalSymbolsField
+      val external = fieldNumber == Frames.ExternalSymbolsField
 
       frame match {
         case Some(found) => (found, skipped)
@@ -184,8 +197,15 @@ private object Frames {
 }
 private object ScipWire {
 
-  def metadata(m: wire.Metadata): ScipMetadata =
-    ScipMetadata(
+  def metadata(m: wire.Metadata): Either[ScipIndexError, ScipMetadata] =
+    for {
+      _ <- Either.cond(m.getProjectRoot.nonEmpty, (), ScipIndexError.EmptyMetadata("project_root"))
+      _ <- Either.cond(
+             m.getToolInfo.getName.nonEmpty,
+             (),
+             ScipIndexError.EmptyMetadata("tool_info.name")
+           )
+    } yield ScipMetadata(
       projectRoot = m.getProjectRoot,
       tool = ToolInfo(m.getToolInfo.getName, m.getToolInfo.getVersion)
     )
@@ -228,17 +248,34 @@ private object ScipWire {
     def fail(detail: String) =
       Left(ScipIndexError.UnreadableRange(path, at, o.getSymbol, detail))
 
-    range(o) match {
+    range(o).flatMap(validated) match {
       case Left(detail)   => fail(detail)
       case Right(None)    => fail("no typed range and no packed range")
       case Right(Some(r)) =>
-        enclosingRange(o) match {
+        enclosingRange(o).flatMap(validated) match {
           case Left(detail)    => fail(s"enclosing range: $detail")
           case Right(nullable) =>
             Right(ScipOccurrence(r, o.getSymbol, o.getSymbolRoles, nullable))
         }
     }
   }
+
+  /** A range the wire let through but that cannot describe any real span of text — a
+    * negative position, or an end strictly before its own start — is exactly as unusable
+    * for navigation as one this reader could not decode at all, so it is rejected the same
+    * way rather than handed downstream to misrender a viewport or crash a line-slicer that
+    * assumes `startLine <= endLine`.
+    */
+  private def validated(range: Option[ScipRange]): Either[String, Option[ScipRange]] =
+    range.fold[Either[String, Option[ScipRange]]](Right(None)) { r =>
+      if (r.startLine < 0 || r.startCharacter < 0 || r.endLine < 0 || r.endCharacter < 0)
+        Left(s"negative position in $r")
+      else if (
+        r.endLine < r.startLine || (r.endLine == r.startLine && r.endCharacter < r.startCharacter)
+      )
+        Left(s"end precedes start in $r")
+      else Right(Some(r))
+    }
 
   /** Our fork writes one of the two typed `oneof`s and never the packed field; its own
     * reader throws on an untyped occurrence (notes §6).

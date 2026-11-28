@@ -157,15 +157,30 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     }
   }
 
-  pureTest("a posting with no references is meaningless") {
+  pureTest("a posting with no references is a definition-only file, not a contradiction") {
+    // `ref_count` counts references, and the occurrence that defines a symbol is not a
+    // reference to it (see the column comment): a file that only defines the symbol, with
+    // no caller anywhere in it, legitimately has zero. `has_definition` is what records
+    // that the definition itself exists.
     withRows { rows =>
       val repo     = rows.repo("acme", "refcount")
       val snapshot = rows.snapshot(repo)
       val document = rows.document(snapshot, "A.java")
       val symbol   = rows.symbol("scip-java maven jdk 21 java/lang/String#", repo)
+      rows.posting(symbol, document, snapshot, repo, refCount = 0, hasDefinition = true)
+      expect(true)
+    }
+  }
+
+  pureTest("a posting cannot claim a negative number of references") {
+    withRows { rows =>
+      val repo     = rows.repo("acme", "refcount-negative")
+      val snapshot = rows.snapshot(repo)
+      val document = rows.document(snapshot, "A.java")
+      val symbol   = rows.symbol("scip-java maven jdk 21 java/lang/Object#", repo)
       expect.same(
         SqlState.CheckViolation,
-        SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0))
+        SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = -1))
       )
     }
   }

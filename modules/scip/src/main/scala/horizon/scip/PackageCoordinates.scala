@@ -56,7 +56,11 @@ object PackageCoordinates {
     if name == SentinelName then Unknown
     else if name == "jdk" then Jdk(version)
     else
-      name.split('/') match {
+      // -1: a negative limit keeps trailing empty strings. `"maven/g/a/".split("/")` with
+      // the default limit drops the trailing empty and returns exactly `["maven","g","a"]`
+      // — the same three elements as a well-formed coordinate — so a name with a stray
+      // trailing slash would silently pass as Maven instead of falling through to Other.
+      name.split("/", -1) match {
         // groupId and artifactId are themselves slash-free by Maven's own rules, so an
         // exact three-way split is the whole check — no escaping to undo.
         case Array("maven", group, artifact) if group.nonEmpty && artifact.nonEmpty =>

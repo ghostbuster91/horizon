@@ -40,14 +40,16 @@ object OccurrenceBlob {
   /** `HZOB` — Horizon occurrence blob. */
   val Magic: ByteVector = ByteVector.encodeAscii("HZOB").fold(throw _, identity)
 
-  /** Version 2 is the scodec framing; version 1 was a hand-rolled protobuf-varint one.
+  /** Version 3 sorts `locals` by symbol before encoding, for deterministic bytes
+    * regardless of indexer iteration order (ones 2 and earlier wrote them in whatever
+    * order `document.symbols` happened to list them). Version 2 is the scodec framing;
+    * version 1 was a hand-rolled protobuf-varint one.
     *
-    * The bump follows the rule this file states rather than arguing an exception to it,
-    * even though no version-1 blob has ever outlived a test run — the alternative is two
-    * framings that both answer to version 1, which is exactly the ambiguity the byte is
-    * here to prevent.
+    * The bump follows the rule this file states rather than arguing an exception to it:
+    * two framings that both answer to the same version number is exactly the ambiguity
+    * the byte is here to prevent.
     */
-  val FormatVersion: Byte = 2
+  val FormatVersion: Byte = 3
 
   /** Stored uncompressed when compression does not pay — which happens, because a
     * two-occurrence file's zstd frame is larger than its payload.
@@ -369,7 +371,11 @@ private object WireBody {
     WireBody(
       symbols = dictionary.symbols,
       occurrences = wireOccurrences,
-      locals = contents.localSymbols.map { local =>
+      // Sorted, like `occurrences` above: `document.symbols` is whatever order the
+      // indexer emitted, and that order is not pinned by anything — leaving it as-is
+      // would make this document's bytes depend on indexer iteration order instead of
+      // only on its contents.
+      locals = contents.localSymbols.sortBy(_.symbol).map { local =>
         WireLocal(
           symbolRef = dictionary.ref(local.symbol),
           kindNum = local.kindNum,

@@ -1,6 +1,6 @@
 package horizon.objects
 
-import java.io.InputStream
+import java.io.{IOException, InputStream}
 import java.time.Duration
 
 import scala.concurrent.duration.FiniteDuration
@@ -50,15 +50,18 @@ final class S3ObjectStore private (
   override def get(uri: ObjectUri): IO[ByteVector] =
     IO.blocking {
       val response = client.getObject(getRequest(uri))
+      // readAllBytes keeps reading after the response headers came back clean, so a
+      // connection drop mid-body surfaces here as a plain IOException, not an SdkException
+      // — both have to become the same Unavailable for a caller to requeue on either.
       try ByteVector.view(response.readAllBytes())
       finally response.close()
-    }.adaptError(failing(ObjectStoreError.NotFound(uri.render)))
+    }.adaptError(failing(uri))
 
   override def read(uri: ObjectUri): Stream[IO, Byte] =
     fs2.io.readInputStream(
       IO.blocking(client.getObject(getRequest(uri)))
         .widen[InputStream]
-        .adaptError(failing(ObjectStoreError.NotFound(uri.render))),
+        .adaptError(failing(uri)),
       S3ObjectStore.ReadChunkSize,
       closeAfterUse = true
     )
@@ -161,16 +164,29 @@ final class S3ObjectStore private (
     case _                    => false
   }
 
-  private def failing(notFound: ObjectStoreError): PartialFunction[Throwable, Throwable] = {
-    case failure if isMissing(failure) => ObjectStoreException(notFound)
-    case failure: SdkException         => unavailableFor(failure)
+  /** `NoSuchKeyException` and `NoSuchBucketException` are both AWS's actual XML error
+    * codes, parsed by the SDK from the response body (Garage replicates the same codes,
+    * which is what lets this work against a non-AWS server at all) — typed exceptions
+    * rather than a bare status code, unlike [[isMissing]] below, which `stat`'s HEAD
+    * request has to fall back to because a HEAD response carries no body to parse a code
+    * out of.
+    */
+  private def failing(uri: ObjectUri): PartialFunction[Throwable, Throwable] = {
+    case _: NoSuchKeyException    => ObjectStoreException(ObjectStoreError.NotFound(uri.render))
+    case _: NoSuchBucketException =>
+      ObjectStoreException(ObjectStoreError.BucketNotFound(uri.bucket))
+    case failure if isMissing(failure) =>
+      ObjectStoreException(ObjectStoreError.NotFound(uri.render))
+    case failure: SdkException => unavailableFor(failure)
+    case failure: IOException  => unavailableFor(failure)
   }
 
-  private val unavailable: PartialFunction[Throwable, Throwable] = { case failure: SdkException =>
-    unavailableFor(failure)
+  private val unavailable: PartialFunction[Throwable, Throwable] = {
+    case failure: SdkException => unavailableFor(failure)
+    case failure: IOException  => unavailableFor(failure)
   }
 
-  private def unavailableFor(failure: SdkException): ObjectStoreException =
+  private def unavailableFor(failure: Throwable): ObjectStoreException =
     ObjectStoreException(
       ObjectStoreError.Unavailable(Option(failure.getMessage).getOrElse(failure.getClass.getName))
     )

@@ -26,28 +26,44 @@ final case class OccurrenceBlobContents(
     localSymbols: Vector[SymbolInformation]
 ) {
 
-  /** The occurrences that start within a line range, for the viewport-scoped
+  /** The running max of `range.endLine` up to and including each index. Monotonic by
+    * construction, which is what lets [[firstOverlapping]] binary-search it: an
+    * occurrence sorted earlier can still *end* later than one sorted after it (a class
+    * spanning 500 lines, sorted by its opening brace, ends after every occurrence inside
+    * it), so the lower bound of an overlap query cannot be found from `startLine` alone.
+    */
+  private val maxEndLineSoFar: Vector[Int] =
+    occurrences
+      .scanLeft(Int.MinValue)((max, occurrence) => math.max(max, occurrence.range.endLine))
+      .tail
+
+  /** The occurrences that overlap a line range, for the viewport-scoped
     * `Document.occurrences(startLine, endLine)` of spec §6.
     *
     * `endLine` is inclusive, matching the GraphQL field: a viewport is a pair of visible
-    * lines, not a half-open interval.
+    * lines, not a half-open interval. "Overlap" rather than "start within": a multi-line
+    * occurrence (a class, a method) that opens above the viewport but is still visible in
+    * it must not be dropped just because its start line is out of range.
     */
   def inLines(startLine: Int, endLine: Int): Vector[ScipOccurrence] =
-    // A binary search for the first candidate rather than a filter: a 5000-line file's
-    // full occurrence list is exactly what §6 says must not be touched to paint one
-    // screen of it. Recursive rather than a loop with two cursors — the invariant is then
-    // in the signature instead of in a comment.
+    // Two binary searches rather than a filter: a 5000-line file's full occurrence list
+    // is exactly what §6 says must not be touched to paint one screen of it. The lower
+    // bound is the first index whose running max end-line reaches into the viewport; the
+    // upper bound is the usual "starts after the viewport" cutoff. The window between
+    // them is a superset of the true overlap set, so one filter narrows it the rest of
+    // the way — still bounded by the window's size, not the whole document's.
     occurrences
-      .drop(firstFrom(startLine, 0, occurrences.size))
+      .slice(firstOverlapping(startLine, 0, occurrences.size), occurrences.size)
       .takeWhile(_.range.startLine <= endLine)
+      .filter(_.range.endLine >= startLine)
 
   @tailrec
-  private def firstFrom(startLine: Int, low: Int, high: Int): Int =
+  private def firstOverlapping(startLine: Int, low: Int, high: Int): Int =
     if (low >= high) low
     else {
       val middle = (low + high) >>> 1
-      if (occurrences(middle).range.startLine < startLine) firstFrom(startLine, middle + 1, high)
-      else firstFrom(startLine, low, middle)
+      if (maxEndLineSoFar(middle) < startLine) firstOverlapping(startLine, middle + 1, high)
+      else firstOverlapping(startLine, low, middle)
     }
 }
 
@@ -59,7 +75,10 @@ object OccurrenceBlobContents {
   def of(document: ScipDocument): OccurrenceBlobContents =
     OccurrenceBlobContents(
       occurrences = canonical(document.occurrences),
-      localSymbols = document.symbols.filter(symbol => isLocal(symbol.symbol))
+      // Sorted for the same reason occurrences are: `document.symbols` is indexer
+      // iteration order, which is not pinned by anything, and a document's blob must not
+      // depend on it.
+      localSymbols = document.symbols.filter(symbol => isLocal(symbol.symbol)).sortBy(_.symbol)
     )
 
   /** The sort [[OccurrenceBlobContents]] documents. Deterministic to the last tie: two

@@ -66,6 +66,15 @@ enum ScipIndexError {
     */
   case UnreadableRange(path: String, occurrenceIndex: Int, symbol: String, detail: String)
 
+  /** A `Metadata` message arrived, but a field it must carry is empty.
+    *
+    * An empty `project_root` is indistinguishable, at the point `relative_path` gets
+    * normalized against it (notes §4), from one that was never set; an empty tool name
+    * breaks `(repo, commit_sha, tool_name)`, the idempotency key a CI retry depends on
+    * (spec §4). Either way the index parses but names nothing usable.
+    */
+  case EmptyMetadata(field: String)
+
   def message: String = this match {
     case Malformed(detail)    => s"malformed SCIP index: $detail"
     case NotAnAggregatedIndex =>
@@ -78,5 +87,6 @@ enum ScipIndexError {
     case DocumentWithoutPath                        => "document has an empty relative_path"
     case UnreadableRange(path, idx, symbol, detail) =>
       s"$path: occurrence $idx of `$symbol` has no readable range ($detail)"
+    case EmptyMetadata(field) => s"index.scip's Metadata has an empty $field"
   }
 }

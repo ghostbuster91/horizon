@@ -13,6 +13,14 @@ enum ScipSymbolError {
   case Empty
   case MalformedLocal(text: String)
   case MissingField(text: String, field: String)
+
+  /** A coordinate field is present — there is a space on each side of it — but empty: two
+    * adjacent delimiters with nothing between them. Distinct from [[MissingField]], which
+    * is the field never starting at all: a package name or version can legitimately be
+    * [[PackageCoordinates.SentinelName]], but never the empty string, and letting it
+    * through would put an unjoinable, undisplayable row in the `package` table.
+    */
+  case EmptyField(text: String, field: String)
   case UnterminatedQuote(text: String, at: Int)
   case EmptyDescriptors(text: String)
   case MalformedDescriptor(descriptors: String, at: Int)
@@ -21,6 +29,7 @@ enum ScipSymbolError {
     case Empty                       => "empty symbol string"
     case MalformedLocal(text)        => s"expected `local <n>`, got: $text"
     case MissingField(text, field)   => s"symbol ends before its $field field: $text"
+    case EmptyField(text, field)     => s"symbol's $field field is empty: $text"
     case UnterminatedQuote(text, at) => s"unterminated backtick quote at $at: $text"
     case EmptyDescriptors(text)      => s"symbol has package coordinates but no descriptors: $text"
     case MalformedDescriptor(d, at)  => s"invalid descriptor:\n$d\n${" " * at.max(0)}^"

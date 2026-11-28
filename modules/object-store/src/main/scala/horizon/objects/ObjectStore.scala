@@ -124,6 +124,12 @@ enum ObjectStoreError {
 
   case NotFound(uri: String)
 
+  /** The *bucket* named in a stored URI is gone — a bucket rename or deletion, not a
+    * missing object within it. Distinct from [[NotFound]] because the fix is different:
+    * a missing key is this row's problem, a missing bucket is every row pointing at it.
+    */
+  case BucketNotFound(bucket: String)
+
   /** The store said no, or the network did. Retryable; a job that hits this is requeued
     * rather than failed.
     */
@@ -132,9 +138,10 @@ enum ObjectStoreError {
   case MalformedUri(uri: String)
 
   def message: String = this match {
-    case NotFound(uri)       => s"no object at $uri"
-    case Unavailable(detail) => s"object storage is unavailable: $detail"
-    case MalformedUri(uri)   => s"not an object URI: $uri"
+    case NotFound(uri)        => s"no object at $uri"
+    case BucketNotFound(name) => s"no such bucket: $name"
+    case Unavailable(detail)  => s"object storage is unavailable: $detail"
+    case MalformedUri(uri)    => s"not an object URI: $uri"
   }
 }
 

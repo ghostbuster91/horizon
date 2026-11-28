@@ -45,6 +45,16 @@ object Digest128 {
   def fromBytes(bytes: Array[Byte]): Either[String, Digest128] =
     fromBytes(ByteVector.view(bytes))
 
+  /** One `MessageDigest` per thread rather than one per call. `getInstance` looks up and
+    * instantiates a provider every time, which is real cost on ingest's hot path — hashing
+    * every symbol and occurrence in a large snapshot — and a plain field would not be
+    * thread-safe, since a `MessageDigest` carries mutable running state. Safe to reuse
+    * across calls on the same thread: `digest(bytes)` is the one-shot form that updates,
+    * finalizes and resets the instance in one call, so no state survives between hashes.
+    */
+  private val digesters: ThreadLocal[MessageDigest] =
+    ThreadLocal.withInitial(() => MessageDigest.getInstance("SHA-256"))
+
   /** SHA-256 truncated to its leading 128 bits.
     *
     * SHA-256 rather than a faster non-cryptographic hash because these digests are
@@ -53,7 +63,7 @@ object Digest128 {
     * a chosen collision would be a way to redirect another repository's navigation.
     */
   def sha256(bytes: ByteVector): Digest128 = {
-    val digest = ByteVector.view(MessageDigest.getInstance("SHA-256").digest(bytes.toArray))
+    val digest = ByteVector.view(digesters.get().digest(bytes.toArray))
     Digest128(digest.take(8).toLong(), digest.slice(8, 16).toLong())
   }
 }

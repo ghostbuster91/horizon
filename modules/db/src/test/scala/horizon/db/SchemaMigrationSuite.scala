@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(3, summary.applied) and
-      expect.same(Some("3"), summary.schemaVersion)
+    expect.same(4, summary.applied) and
+      expect.same(Some("4"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,15 +28,15 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(3, first.applied) and
+    expect.same(4, first.applied) and
       expect.same(0, second.applied) and
-      expect.same(Some("3"), second.schemaVersion)
+      expect.same(Some("4"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    val first    = expect.same(3, Migrations.run(database.dataSource).applied)
+    val first    = expect.same(4, Migrations.run(database.dataSource).applied)
     val second   = expect.same(0, Migrations.run(database.dataSource).applied)
     first and second
   }
@@ -125,7 +125,11 @@ object SchemaMigrationSuite extends SimpleIOSuite {
       "symbol_display_name_trgm",    // searchSymbols
       "repo_ghe_identity",           // one row per GHE repository, case-insensitively
       "snapshot_ready_ref",          // Repository.snapshot(revision)
-      "ingest_job_queue"             // the SKIP LOCKED claim
+      "ingest_job_queue",            // the SKIP LOCKED claim
+      "ingest_job_by_snapshot",      // snapshot GC's ON DELETE SET NULL
+      "ingest_job_reaping",          // the reaper's stuck-running scan
+      "symbol_relationship_by_from", // "what does this symbol reference"
+      "session_by_expiry"            // a future expired-session reaper
     )
     expect.same(Set.empty[String], required.diff(indexes))
   }

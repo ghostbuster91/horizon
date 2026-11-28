@@ -22,10 +22,17 @@ enum GitError {
   /** The path exists but is not a file: a directory, a submodule, a symlink. */
   case NotABlob(repo: String, path: String)
 
+  /** `org` or `name` is not safe to use as a path component — empty, `.`/`..`, or
+    * containing a path separator — and so cannot be turned into a mirror directory
+    * without risking escaping `root`.
+    */
+  case InvalidRepoSlug(slug: String)
+
   def message: String = this match {
     case CommitNotFound(repo, sha)       => s"$repo has no commit $sha, even after fetching"
     case MirrorUnavailable(repo, detail) => s"could not mirror $repo: $detail"
     case NotABlob(repo, path)            => s"$repo: $path is not a file"
+    case InvalidRepoSlug(slug)           => s"$slug is not a valid mirror path"
   }
 }
 
