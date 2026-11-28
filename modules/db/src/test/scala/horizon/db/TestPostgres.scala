@@ -41,11 +41,14 @@ object TestPostgres:
     * ordering. A [[DataSource]] has no such dependence on load order.
     */
   final class Database(
-      val jdbcUrl: String,
+      val config: DbConfig,
       val user: String,
       val password: String,
       val dataSource: DataSource
   ):
+    /** For Flyway, which is JDBC. Runtime queries go through [[config]] and Skunk. */
+    def jdbcUrl: String = config.jdbcUrl
+
     def connection(): Connection = dataSource.getConnection()
 
     def withConnection[A](use: Connection => A): A = Using.resource(connection())(use)
@@ -68,7 +71,15 @@ object TestPostgres:
       Using.resource(connection.createStatement()): statement =>
         val _ = statement.execute(s"CREATE DATABASE $database")
     Database(
-      s"jdbc:postgresql://127.0.0.1:${cluster.port}/$database",
+      DbConfig(
+        host = "127.0.0.1",
+        port = cluster.port,
+        database = database,
+        user = Cluster.Role,
+        // The cluster runs with `trust` authentication, so there is no password to send.
+        password = None,
+        maxSessions = 4
+      ),
       Cluster.Role,
       "",
       Cluster.dataSource(cluster.port, database)

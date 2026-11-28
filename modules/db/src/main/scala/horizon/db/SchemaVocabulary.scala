@@ -1,0 +1,63 @@
+package horizon.db
+
+/** The enumerated columns of the schema, as types.
+  *
+  * The migration stores these as `text` with a CHECK rather than as Postgres enum types,
+  * and these are the same strings — one spelling, used by the DDL, the Scala code and
+  * (later) the GraphQL layer. [[SnapshotKind.wireName]] and friends are therefore
+  * load-bearing: renaming a case without renaming the string is a migration, not a
+  * refactor.
+  *
+  * Each companion spells out its own `fromWireName` rather than inheriting one from a
+  * shared base. A base class whose constructor reads `values` off the subclass object
+  * dereferences it before it exists, and the resulting `NullPointerException` surfaces as
+  * an `ExceptionInInitializerError` from whatever first touched the enum — a long way from
+  * the cause. Three one-line lookups over at most five values are cheaper than that risk,
+  * and faster than the `Map` they replace.
+  */
+enum SnapshotKind(val wireName: String):
+  /** Full data: definitions, postings, occurrence blobs. Aggressively GC'd (spec §3). */
+  case BranchHead extends SnapshotKind("branch_head")
+
+  /** Definition-only and effectively immortal, because exact resolution targets immutable
+    * releases (spec §2, §3).
+    */
+  case Release extends SnapshotKind("release")
+
+object SnapshotKind:
+  def fromWireName(value: String): Either[String, SnapshotKind] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+
+/** Where a snapshot is in its lifecycle. Reads only ever see [[SnapshotStatus.Ready]],
+  * which is what makes ingest's visibility flip atomic (spec §4).
+  */
+enum SnapshotStatus(val wireName: String):
+  case Pending extends SnapshotStatus("pending")
+  case Ingesting extends SnapshotStatus("ingesting")
+  case Ready extends SnapshotStatus("ready")
+  case Superseded extends SnapshotStatus("superseded")
+  case Failed extends SnapshotStatus("failed")
+
+object SnapshotStatus:
+  def fromWireName(value: String): Either[String, SnapshotStatus] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+
+/** GHE repository visibility. `public` and `internal` short-circuit the per-user ACL check
+  * entirely, which in an enterprise is most of the traffic (spec §5).
+  */
+enum Visibility(val wireName: String):
+  case Public extends Visibility("public")
+  case Internal extends Visibility("internal")
+  case Private extends Visibility("private")
+
+object Visibility:
+  def fromWireName(value: String): Either[String, Visibility] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+
+private object WireNames:
+  /** The message a decoder returns for a column value outside its type — which means the
+    * row violates the schema's own CHECK, so the error names the value and the alternatives
+    * rather than falling back to a default.
+    */
+  def unknown(value: String, expected: Array[String]): String =
+    s"unknown value `$value`, expected one of ${expected.sorted.mkString(", ")}"

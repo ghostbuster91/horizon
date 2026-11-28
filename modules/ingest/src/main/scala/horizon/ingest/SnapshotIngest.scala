@@ -1,0 +1,389 @@
+package horizon.ingest
+
+import cats.effect.{IO, Resource}
+
+import fs2.Stream
+import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
+import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
+import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
+import skunk.Session
+
+/** Ingest: one aggregated index becomes one snapshot (spec §4).
+  *
+  * The shape of the pipeline is forced by two sentences of the spec. "Peak memory scales
+  * with the largest document" means documents arrive as a stream and are written one at a
+  * time, never accumulated. "Ingest can write freely and then flip the status in a single
+  * transaction" means each document commits on its own and the snapshot is invisible until
+  * the end — which is safe only because every read filters `status = 'ready'`, and is what
+  * avoids both a staging schema and a transaction held open for the length of a large
+  * index.
+  *
+  * What this class does *not* do is fetch the mirror or talk to object storage. Both arrive
+  * as interfaces ([[GitSnapshot]], [[ObjectStore]]) so the write path is testable against a
+  * real database without either, and so that "the commit does not exist" fails before any
+  * row is written rather than halfway through.
+  */
+final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectStore):
+
+  def run(
+      request: SnapshotRequest,
+      git: GitSnapshot,
+      documents: Stream[IO, ScipDocument]
+  ): IO[IngestSummary] =
+    sessions.use: session =>
+      val writer = SnapshotWriter(session)
+      for
+        repo     <- writer.upsertRepo(request.repo)
+        snapshot <- writer.replaceSnapshot(repo, request)
+        summary  <- ingest(writer, request, repo, snapshot, git, documents)
+                      .onError(failure => writer.markFailed(snapshot, describe(failure)))
+      yield summary
+
+  private def ingest(
+      writer: SnapshotWriter,
+      request: SnapshotRequest,
+      repo: RepoId,
+      snapshot: SnapshotId,
+      git: GitSnapshot,
+      documents: Stream[IO, ScipDocument]
+  ): IO[IngestSummary] =
+    for
+      tally <- documents
+                 .evalMap(document => writeDocument(writer, request, repo, snapshot, git, document))
+                 .compile
+                 .foldMonoid
+      _     <- linkPackages(writer, snapshot, tally)
+      _     <- writer.markReady(snapshot, repo, request.ref, tally.sentinelRatio)
+    yield IngestSummary(
+      documents = tally.documents,
+      symbols = tally.symbols,
+      definitions = tally.definitions,
+      postings = tally.postings,
+      relationships = tally.relationships,
+      blobs = tally.blobs,
+      warnings = tally.warnings,
+      sentinelRatio = tally.sentinelRatio
+    )
+
+  /** One document, in one transaction.
+    *
+    * Order matters in one place: the blob is written to object storage *before* the
+    * `document` row that names it. A blob nobody references is garbage the retention pass
+    * can collect; a row pointing at a blob that does not exist is a file that fails to open.
+    */
+  private def writeDocument(
+      writer: SnapshotWriter,
+      request: SnapshotRequest,
+      repo: RepoId,
+      snapshot: SnapshotId,
+      git: GitSnapshot,
+      document: ScipDocument
+  ): IO[Tally] =
+    val contents = OccurrenceBlobContents.of(document)
+    val parsed   = ParsedDocument.of(document, repo)
+
+    for
+      blobUri <- storeBlob(request.kind, snapshot, document, contents)
+      gitBlob <- git.blob(document.relativePath)
+      tally   <- writer.transact:
+                   for
+                     documentId <- writer.insertDocument(
+                                     snapshot,
+                                     document.relativePath,
+                                     document.language,
+                                     gitBlob,
+                                     blobUri
+                                   )
+                     ids <- writer.internSymbols(parsed.symbolRows)
+                     definitions = parsed.definitionRows(snapshot, documentId, ids)
+                     postings    = if request.kind == SnapshotKind.Release then Vector.empty
+                                   else parsed.postingRows(snapshot, documentId, repo, ids)
+                     relationships = parsed.relationshipRows(snapshot, ids)
+                     _ <- writer.insertDefinitions(definitions)
+                     _ <- writer.insertPostings(postings)
+                     _ <- writer.insertRelationships(relationships)
+                   yield Tally(
+                     documents = 1,
+                     symbols = ids.size,
+                     definitions = definitions.size,
+                     postings = postings.size,
+                     relationships = relationships.size,
+                     blobs = if blobUri.isDefined then 1 else 0,
+                     warnings = 0,
+                     ownDefinitions = parsed.ownDefinitions,
+                     sentinelDefinitions = parsed.sentinelDefinitions,
+                     provided = parsed.provided,
+                     consumed = parsed.consumed
+                   )
+      // A path the mirror does not have is a warning, not a failure (spec §4): it usually
+      // means the index was built from a dirty tree, and everything except file contents
+      // still works.
+      _       <- IO.whenA(gitBlob.isEmpty):
+                   writer.warn(
+                     snapshot,
+                     "missing_git_blob",
+                     s"${document.relativePath} is not in the mirror at ${request.commitSha}"
+                   )
+    yield if gitBlob.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
+
+  /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
+    * dropping the bulk is what makes a release cheap enough to keep forever.
+    */
+  private def storeBlob(
+      kind: SnapshotKind,
+      snapshot: SnapshotId,
+      document: ScipDocument,
+      contents: OccurrenceBlobContents
+  ): IO[Option[String]] =
+    if kind == SnapshotKind.Release then IO.pure(None)
+    else
+      objects
+        .put(SnapshotIngest.blobKey(snapshot, document.relativePath), OccurrenceBlob.encode(contents))
+        .map(Some(_))
+
+  /** Package attribution (spec §4): provided from the coordinates of symbols this snapshot
+    * *defines*, consumed from the ones it only *references*.
+    *
+    * Sentinel coordinates are excluded — `. .` is not a package (notes §8), and the schema
+    * rejects it outright so that the onboarding queue of §7 stays actionable. A symbol
+    * both defined and referenced here counts as provided only: "consumes" should mean a
+    * dependency, not a repository's own code.
+    */
+  private def linkPackages(writer: SnapshotWriter, snapshot: SnapshotId, tally: Tally): IO[Unit] =
+    val provided = tally.provided.toVector
+    val consumed = (tally.consumed -- tally.provided).toVector
+    for
+      ids <- writer.upsertPackages(provided ++ consumed)
+      _   <- writer.linkPackages(
+               snapshot,
+               provided.flatMap(ids.get),
+               consumed.flatMap(ids.get)
+             )
+    yield ()
+
+  private def describe(failure: Throwable): String =
+    Option(failure.getMessage).getOrElse(failure.getClass.getName)
+
+object SnapshotIngest:
+
+  /** Blob keys are derived, not stored: a snapshot's blobs can be listed and deleted by
+    * prefix when retention drops it, without reading the `document` rows first.
+    */
+  def blobKey(snapshot: SnapshotId, path: String): String =
+    s"snapshots/${snapshot.value}/occurrences/$path.hzob"
+
+/** Running totals, combined with [[cats.Monoid]] as documents stream past.
+  *
+  * A monoid rather than a `var`: the stream is sequential today, but nothing in the design
+  * says it has to stay that way, and a fold that is already associative is one less thing
+  * to revisit when a document-level `parEvalMap` shows up.
+  */
+private final case class Tally(
+    documents: Int = 0,
+    symbols: Int = 0,
+    definitions: Int = 0,
+    postings: Int = 0,
+    relationships: Int = 0,
+    blobs: Int = 0,
+    warnings: Int = 0,
+    ownDefinitions: Int = 0,
+    sentinelDefinitions: Int = 0,
+    provided: Set[(String, String)] = Set.empty,
+    consumed: Set[(String, String)] = Set.empty
+):
+  /** The share of this snapshot's own definitions that carry no coordinates (spec §7).
+    *
+    * A classification signal, not an alarm: 1.0 is a normal leaf repository, and most of
+    * the estate looks like that.
+    */
+  def sentinelRatio: Double =
+    if ownDefinitions == 0 then 0.0 else sentinelDefinitions.toDouble / ownDefinitions
+
+private object Tally:
+  given cats.Monoid[Tally] with
+    def empty: Tally = Tally()
+
+    def combine(left: Tally, right: Tally): Tally =
+      Tally(
+        documents = left.documents + right.documents,
+        // Symbol counts are per document and a symbol recurs across documents, so this is
+        // "interning operations", not distinct symbols. Named `symbols` in the summary
+        // because that is what it costs; the distinct count is a query away.
+        symbols = left.symbols + right.symbols,
+        definitions = left.definitions + right.definitions,
+        postings = left.postings + right.postings,
+        relationships = left.relationships + right.relationships,
+        blobs = left.blobs + right.blobs,
+        warnings = left.warnings + right.warnings,
+        ownDefinitions = left.ownDefinitions + right.ownDefinitions,
+        sentinelDefinitions = left.sentinelDefinitions + right.sentinelDefinitions,
+        provided = left.provided ++ right.provided,
+        consumed = left.consumed ++ right.consumed
+      )
+
+/** One document's symbols, parsed and keyed, before anything is written.
+  *
+  * Separated from the writing so the mapping is a pure function of the document and the
+  * repository — which is what makes the sentinel-scoping rule (spec §2, §7 requirement 1)
+  * checkable without a database.
+  */
+private final case class ParsedDocument(
+    globals: Map[String, ScipSymbol.Global],
+    occurrences: Vector[ScipOccurrence],
+    information: Map[String, SymbolInformation],
+    repo: RepoId
+):
+  private def keys(symbol: ScipSymbol.Global) = SymbolKeys.of(symbol, repo)
+
+  def symbolRows: Vector[SymbolRow] =
+    globals.values.toVector.map: symbol =>
+      val both = keys(symbol)
+      val meta = information.get(symbol.text)
+      SymbolRow(
+        hash = both.hash,
+        key = both.key,
+        text = symbol.text,
+        packageName = symbol.packageName,
+        packageVersion = symbol.packageVersion,
+        descriptors = symbol.descriptors,
+        isSentinel = symbol.isSentinelPackage,
+        displayName = meta.flatMap(_.displayName),
+        kindNum = meta.map(_.kindNum)
+      )
+
+  /** Definitions come from the *occurrences* — `roles & 1` is the only role our indexer
+    * writes (notes §5) — and their metadata from `SymbolInformation` when there is any. A
+    * definition with no metadata is still a definition, and losing it would be losing
+    * go-to-definition for that symbol.
+    */
+  def definitionRows(
+      snapshot: SnapshotId,
+      document: horizon.db.DocumentId,
+      ids: Map[horizon.scip.Digest128, SymbolId]
+  ): Vector[DefinitionRow] =
+    for
+      occurrence <- occurrences.filter(_.isDefinition)
+      symbol     <- globals.get(occurrence.symbol).toVector
+      id         <- ids.get(keys(symbol).hash).toVector
+    yield
+      val meta = information.get(symbol.text)
+      DefinitionRow(
+        symbol = id,
+        snapshot = snapshot,
+        document = document,
+        startLine = occurrence.range.startLine,
+        startCharacter = occurrence.range.startCharacter,
+        endLine = occurrence.range.endLine,
+        endCharacter = occurrence.range.endCharacter,
+        enclosing = occurrence.enclosingRange.map: range =>
+          (range.startLine, range.startCharacter, range.endLine, range.endCharacter),
+        documentation = meta.map(_.documentation).getOrElse(Vector.empty),
+        signature = meta.flatMap(_.signature)
+      )
+
+  /** Tier 1 (spec §3): one row per `(symbol, document)`, carrying how many times the symbol
+    * occurs and whether one of those is its definition.
+    */
+  def postingRows(
+      snapshot: SnapshotId,
+      document: horizon.db.DocumentId,
+      repo: RepoId,
+      ids: Map[horizon.scip.Digest128, SymbolId]
+  ): Vector[PostingRow] =
+    occurrences
+      .groupBy(_.symbol)
+      .toVector
+      .flatMap: (text, group) =>
+        for
+          symbol <- globals.get(text).toVector
+          id     <- ids.get(keys(symbol).hash).toVector
+        yield PostingRow(
+          symbol = id,
+          symbolKey = keys(symbol).key,
+          document = document,
+          snapshot = snapshot,
+          repo = repo,
+          refCount = group.size,
+          hasDefinition = group.exists(_.isDefinition)
+        )
+
+  /** Relationship targets are symbols too, often global ones from another package
+    * (`java/lang/Object#toString().`), so they are interned alongside everything else.
+    */
+  def relationshipRows(
+      snapshot: SnapshotId,
+      ids: Map[horizon.scip.Digest128, SymbolId]
+  ): Vector[RelationshipRow] =
+    for
+      (text, info)  <- information.toVector
+      from          <- globals.get(text).toVector
+      fromId        <- ids.get(keys(from).hash).toVector
+      relationship  <- info.relationships
+      to            <- globals.get(relationship.symbol).toVector
+      toId          <- ids.get(keys(to).hash).toVector
+    yield RelationshipRow(
+      snapshot = snapshot,
+      from = fromId,
+      to = toId,
+      flags = ParsedDocument.flags(relationship)
+    )
+
+  private def definedHere: Vector[ScipSymbol.Global] =
+    occurrences.filter(_.isDefinition).flatMap(occurrence => globals.get(occurrence.symbol))
+
+  def ownDefinitions: Int = definedHere.size
+
+  def sentinelDefinitions: Int = definedHere.count(_.isSentinelPackage)
+
+  def provided: Set[(String, String)] =
+    definedHere.flatMap(ParsedDocument.coordinates).toSet
+
+  def consumed: Set[(String, String)] =
+    globals.values.toVector.flatMap(ParsedDocument.coordinates).toSet -- provided
+
+private object ParsedDocument:
+
+  /** Parses every symbol string the document mentions, keeping the ones that are global.
+    *
+    * Locals are dropped here rather than filtered later: `local N` is document-scoped
+    * (notes §7), it means different things in different files, and the whole reason it must
+    * never reach the `symbol` table is that nothing downstream could tell. Its metadata is
+    * already in the occurrence blob.
+    *
+    * A symbol string we cannot parse costs that one symbol and nothing else, which is the
+    * same stance `horizon.scip` takes: an ingest that aborted a snapshot over one bad
+    * string would lose a whole repository's navigation to a single malformed symbol.
+    */
+  def of(document: ScipDocument, repo: RepoId): ParsedDocument =
+    val mentioned =
+      document.occurrences.map(_.symbol) ++
+        document.symbols.map(_.symbol) ++
+        document.symbols.flatMap(_.relationships.map(_.symbol))
+
+    val globals = mentioned.distinct.flatMap: text =>
+      ScipSymbol.parse(text) match
+        case Right(symbol: ScipSymbol.Global) => Some(text -> symbol)
+        case _                                => None
+
+    ParsedDocument(
+      globals = globals.toMap,
+      occurrences = document.occurrences,
+      information = document.symbols.map(info => info.symbol -> info).toMap,
+      repo = repo
+    )
+
+  /** The bit order of `symbol_relationship.flags`, matching the migration's comment and the
+    * occurrence blob's packing.
+    */
+  def flags(relationship: horizon.scip.index.Relationship): Int =
+    (if relationship.isReference then 1 else 0) |
+      (if relationship.isImplementation then 2 else 0) |
+      (if relationship.isTypeDefinition then 4 else 0) |
+      (if relationship.isDefinition then 8 else 0)
+
+  /** `(name, version)` for a real package, or nothing for the sentinel. */
+  def coordinates(symbol: ScipSymbol.Global): Option[(String, String)] =
+    symbol.coordinates match
+      case PackageCoordinates.Unknown => None
+      case other                      => Some((other.packageName, other.packageVersion))

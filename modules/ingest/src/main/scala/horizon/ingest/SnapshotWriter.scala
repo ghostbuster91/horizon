@@ -1,0 +1,386 @@
+package horizon.ingest
+
+import cats.effect.IO
+import cats.syntax.all.*
+import horizon.db.*
+import horizon.scip.{Digest128, RepoId}
+import skunk.*
+import skunk.codec.all.*
+import skunk.data.Arr
+import skunk.implicits.*
+
+/** Every statement ingest writes, and nothing else.
+  *
+  * Two things shape this file. The first is that **Skunk has no `COPY`**, so bulk loading
+  * is multi-row `VALUES` built with `codec.values.list(n)`; chunking keeps that honest,
+  * because Postgres caps a statement at 65535 bind parameters and an unbounded chunk would
+  * turn a large document into a protocol error rather than a slow insert. The second is
+  * that spec §4 forbids a long-running transaction: a document is written in its own
+  * transaction and the snapshot becomes visible in a separate, tiny one, which is sound
+  * only because every read filters `status = 'ready'`.
+  *
+  * Statements are values rather than inline SQL so that the parameter list and the decoder
+  * sit next to each other, which is where a mismatch becomes obvious.
+  */
+final class SnapshotWriter(session: Session[IO]):
+
+  /** Rows per `VALUES` batch.
+    *
+    * 256 times the widest row here is comfortably inside Postgres's parameter cap, and
+    * Skunk caches prepared statements by SQL text — so a fixed size means one cached
+    * statement per shape, plus one for each remainder a document happens to produce.
+    */
+  private val BatchSize = 256
+
+  /** Runs `work` in a transaction on this writer's session.
+    *
+    * Exposed so the caller can decide what one transaction *is* — which for ingest means
+    * one document (spec §4), a boundary this class has no business choosing on its behalf.
+    */
+  def transact[A](work: IO[A]): IO[A] =
+    session.transaction.use(_ => work)
+
+  def upsertRepo(repo: RepoCoordinates): IO[RepoId] =
+    one(SnapshotWriter.upsertRepo, repo)
+
+  /** Creates the snapshot row, replacing any previous index of the same commit by the same
+    * tool.
+    *
+    * Idempotency on `(repo, commit_sha, tool_name)` is spec §4 item 5, and it matters
+    * because CI retries. The delete is what makes a re-upload *replace*: everything a
+    * snapshot owns cascades from it, so the old documents, definitions, postings and
+    * package links go with it, and no partial merge of two indexes can result.
+    */
+  def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotId] =
+    session.transaction.use: _ =>
+      run(SnapshotWriter.deleteSnapshot, (repo, request.commitSha, request.metadata.tool.name)) *>
+        one(SnapshotWriter.insertSnapshot, (repo, request))
+
+  /** Interns symbols, filling in metadata for the ones this document defines.
+    *
+    * One statement does both jobs. A symbol first seen as a *reference* has no metadata at
+    * all — `external_symbols` is never populated, so a reference carries the string and
+    * nothing else (notes §2) — and a later snapshot that defines it should fill the gap
+    * without a second round trip. `COALESCE` in the conflict clause is what makes that
+    * safe in the other direction too: re-ingesting a reference must not erase a display
+    * name some other repository's index provided.
+    */
+  def internSymbols(rows: Vector[SymbolRow]): IO[Map[Digest128, SymbolId]] =
+    if rows.isEmpty then IO.pure(Map.empty)
+    else
+      val distinct = rows.distinctBy(_.hash)
+      batched(distinct)(chunk => run(SnapshotWriter.insertSymbols(chunk.size), chunk)) *>
+        batched(distinct.map(_.hash))(chunk => all(SnapshotWriter.selectSymbolIds(chunk.size), chunk))
+          .map(_.flatten.toMap)
+
+  def insertDocument(
+      snapshot: SnapshotId,
+      path: String,
+      language: Option[String],
+      git: Option[GitBlob],
+      blobUri: Option[String]
+  ): IO[DocumentId] =
+    one(SnapshotWriter.insertDocument, (snapshot, path, language, git, blobUri))
+
+  def insertDefinitions(rows: Vector[DefinitionRow]): IO[Int] =
+    batched(rows)(chunk => run(SnapshotWriter.insertDefinitions(chunk.size), chunk)).as(rows.size)
+
+  def insertPostings(rows: Vector[PostingRow]): IO[Int] =
+    batched(rows)(chunk => run(SnapshotWriter.insertPostings(chunk.size), chunk)).as(rows.size)
+
+  /** Relationship flags are OR-ed on conflict, as the schema's comment promises: the same
+    * pair can arrive twice in one snapshot from two documents, each knowing a different
+    * half of the edge.
+    */
+  def insertRelationships(rows: Vector[RelationshipRow]): IO[Int] =
+    batched(rows)(chunk => run(SnapshotWriter.insertRelationships(chunk.size), chunk)).as(rows.size)
+
+  /** Resolves package coordinates to ids, creating rows as needed.
+    *
+    * Row at a time on purpose: a snapshot provides one package and consumes tens, so this
+    * is not the hot path, and `INSERT … ON CONFLICT DO UPDATE … RETURNING` is the only
+    * shape that reliably returns an id whether or not the row already existed.
+    */
+  def upsertPackages(coordinates: Vector[(String, String)]): IO[Map[(String, String), PackageId]] =
+    coordinates.distinct
+      .traverse(coordinate => one(SnapshotWriter.upsertPackage, coordinate).map(coordinate -> _))
+      .map(_.toMap)
+
+  def linkPackages(
+      snapshot: SnapshotId,
+      provided: Vector[PackageId],
+      consumed: Vector[PackageId]
+  ): IO[Unit] =
+    val writeProvided = batched(provided.distinct.map(_ -> snapshot)): chunk =>
+      run(SnapshotWriter.insertProvided(chunk.size), chunk)
+    val writeConsumed = batched(consumed.distinct.map(_ -> snapshot)): chunk =>
+      run(SnapshotWriter.insertConsumed(chunk.size), chunk)
+    (writeProvided *> writeConsumed).void
+
+  def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
+    run(SnapshotWriter.insertWarning, (snapshot, kind, detail)).void
+
+  /** The visibility flip of spec §4 item 3, plus the supersede of item 4.
+    *
+    * Both in one transaction, and both tiny: every read filters on `status`, so this single
+    * commit is the moment a snapshot exists as far as the API is concerned. Superseding the
+    * previous head in the same breath is what stops two snapshots of one ref being `ready`
+    * at once — a state no read is written to expect.
+    */
+  def markReady(snapshot: SnapshotId, repo: RepoId, ref: String, sentinelRatio: Double): IO[Unit] =
+    session.transaction.use: _ =>
+      run(SnapshotWriter.supersedePrevious, (repo, ref, snapshot)) *>
+        run(SnapshotWriter.markReady, (sentinelRatio, snapshot)).void
+
+  /** Leaves the snapshot's rows in place, invisible.
+    *
+    * Nothing reads a `failed` snapshot, and leaving the partial data is what lets a retry
+    * replace it wholesale rather than merge into it. The reason goes to a warning row,
+    * because `snapshot` deliberately has no error column — the job queue owns the
+    * retryable error (spec §4), while a warning is what a *reader* of the snapshot should
+    * see.
+    */
+  def markFailed(snapshot: SnapshotId, error: String): IO[Unit] =
+    warn(snapshot, "ingest_failed", error) *>
+      run(SnapshotWriter.markFailed, snapshot).void
+
+  /** Runs `use` over fixed-size chunks. See [[BatchSize]] for why the size is fixed. */
+  private def batched[A, B](rows: Vector[A])(use: List[A] => IO[B]): IO[Vector[B]] =
+    rows.grouped(BatchSize).toVector.traverse(chunk => use(chunk.toList))
+
+  // Skunk's own `execute(statement, args)` overloads are deprecated in favour of the
+  // curried form. These three wrap it once, so the call sites above read as "run this
+  // command", "take the one row", "take all the rows" rather than repeating the shape.
+  private def run[A](command: Command[A], args: A): IO[skunk.data.Completion] =
+    session.execute(command)(args)
+
+  private def one[A, B](query: Query[A, B], args: A): IO[B] =
+    session.unique(query)(args)
+
+  private def all[A, B](query: Query[A, B], args: A): IO[List[B]] =
+    session.execute(query)(args)
+
+/** The row shapes the statements take.
+  *
+  * Named types rather than tuples: a definition row has eleven numbers in it, and nothing
+  * else in this system would catch two of them being swapped.
+  */
+final case class SymbolRow(
+    hash: Digest128,
+    key: Digest128,
+    text: String,
+    packageName: String,
+    packageVersion: String,
+    descriptors: String,
+    isSentinel: Boolean,
+    displayName: Option[String],
+    kindNum: Option[Int]
+)
+
+final case class DefinitionRow(
+    symbol: SymbolId,
+    snapshot: SnapshotId,
+    document: DocumentId,
+    startLine: Int,
+    startCharacter: Int,
+    endLine: Int,
+    endCharacter: Int,
+    enclosing: Option[(Int, Int, Int, Int)],
+    documentation: Vector[String],
+    signature: Option[String]
+)
+
+final case class PostingRow(
+    symbol: SymbolId,
+    symbolKey: Digest128,
+    document: DocumentId,
+    snapshot: SnapshotId,
+    repo: RepoId,
+    refCount: Int,
+    hasDefinition: Boolean
+)
+
+final case class RelationshipRow(
+    snapshot: SnapshotId,
+    from: SymbolId,
+    to: SymbolId,
+    flags: Int
+)
+
+private object SnapshotWriter:
+
+  private val repoEncoder: Encoder[RepoCoordinates] =
+    (text *: text *: text *: text *: Codecs.visibility).contramap: repo =>
+      (repo.org, repo.name, repo.cloneUrl, repo.defaultBranch, repo.visibility)
+
+  /** `ON CONFLICT` names the expressions of `repo_ghe_identity`, the case-insensitive
+    * unique index — so a repository renamed only in its casing updates rather than
+    * duplicating (see the migration for why a duplicate repo row is a correctness bug).
+    */
+  val upsertRepo: Query[RepoCoordinates, RepoId] =
+    sql"""INSERT INTO repo (ghe_org, ghe_name, clone_url, default_branch, visibility)
+          VALUES ($repoEncoder)
+          ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
+            SET clone_url = EXCLUDED.clone_url,
+                default_branch = EXCLUDED.default_branch,
+                visibility = EXCLUDED.visibility
+          RETURNING id""".query(Codecs.repoId)
+
+  val deleteSnapshot: Command[(RepoId, String, String)] =
+    sql"""DELETE FROM snapshot
+           WHERE repo_id = ${Codecs.repoId} AND commit_sha = $text AND tool_name = $text""".command
+
+  private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
+    (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *: Codecs.snapshotStatus)
+      .contramap: (repo, request) =>
+        (
+          repo,
+          request.commitSha,
+          request.ref,
+          request.kind,
+          request.metadata.tool.name,
+          request.metadata.tool.version,
+          request.metadata.projectRoot,
+          // Not `pending`: the row exists because a worker is writing to it right now.
+          SnapshotStatus.Ingesting
+        )
+
+  val insertSnapshot: Query[(RepoId, SnapshotRequest), SnapshotId] =
+    sql"""INSERT INTO snapshot
+            (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status)
+          VALUES ($snapshotEncoder)
+          RETURNING id""".query(Codecs.snapshotId)
+
+  private val symbolEncoder: Encoder[SymbolRow] =
+    (Codecs.digest128 *: Codecs.digest128 *: text *: text *: text *: text *: bool *: text.opt *: int4.opt)
+      .contramap: row =>
+        (
+          row.hash,
+          row.key,
+          row.text,
+          row.packageName,
+          row.packageVersion,
+          row.descriptors,
+          row.isSentinel,
+          row.displayName,
+          row.kindNum
+        )
+
+  def insertSymbols(size: Int): Command[List[SymbolRow]] =
+    sql"""INSERT INTO symbol
+            (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors,
+             is_sentinel_package, display_name, kind_num)
+          VALUES ${symbolEncoder.values.list(size)}
+          ON CONFLICT (symbol_hash) DO UPDATE
+            SET display_name = COALESCE(EXCLUDED.display_name, symbol.display_name),
+                kind_num = COALESCE(EXCLUDED.kind_num, symbol.kind_num)""".command
+
+  def selectSymbolIds(size: Int): Query[List[Digest128], (Digest128, SymbolId)] =
+    sql"""SELECT symbol_hash, id FROM symbol
+           WHERE symbol_hash IN (${Codecs.digest128.list(size)})"""
+      .query(Codecs.digest128 *: Codecs.symbolId)
+
+  private val documentEncoder
+      : Encoder[(SnapshotId, String, Option[String], Option[GitBlob], Option[String])] =
+    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt).contramap:
+      (snapshot, path, language, git, blobUri) =>
+        (snapshot, path, language, git.map(_.sha), git.map(_.lineCount), blobUri)
+
+  val insertDocument
+      : Query[(SnapshotId, String, Option[String], Option[GitBlob], Option[String]), DocumentId] =
+    sql"""INSERT INTO document
+            (snapshot_id, relative_path, language, git_blob_sha, line_count, occurrence_blob_uri)
+          VALUES ($documentEncoder)
+          RETURNING id""".query(Codecs.documentId)
+
+  private val definitionEncoder: Encoder[DefinitionRow] =
+    (Codecs.symbolId *: Codecs.snapshotId *: Codecs.documentId *:
+      int4 *: int4 *: int4 *: int4 *:
+      int4.opt *: int4.opt *: int4.opt *: int4.opt *:
+      _text *: text.opt).contramap: row =>
+      (
+        row.symbol,
+        row.snapshot,
+        row.document,
+        row.startLine,
+        row.startCharacter,
+        row.endLine,
+        row.endCharacter,
+        row.enclosing.map(_._1),
+        row.enclosing.map(_._2),
+        row.enclosing.map(_._3),
+        row.enclosing.map(_._4),
+        Arr(row.documentation*),
+        row.signature
+      )
+
+  /** `DO NOTHING` because the key is `(snapshot, symbol, document)` and a re-run of the
+    * same document is a retry, not new information.
+    */
+  def insertDefinitions(size: Int): Command[List[DefinitionRow]] =
+    sql"""INSERT INTO definition
+            (symbol_id, snapshot_id, document_id, sl, sc, el, ec,
+             enclosing_sl, enclosing_sc, enclosing_el, enclosing_ec, documentation, signature_text)
+          VALUES ${definitionEncoder.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
+
+  private val postingEncoder: Encoder[PostingRow] =
+    (Codecs.symbolId *: Codecs.digest128 *: Codecs.documentId *: Codecs.snapshotId *:
+      Codecs.repoId *: int4 *: bool).contramap: row =>
+      (row.symbol, row.symbolKey, row.document, row.snapshot, row.repo, row.refCount, row.hasDefinition)
+
+  def insertPostings(size: Int): Command[List[PostingRow]] =
+    sql"""INSERT INTO symbol_document
+            (symbol_id, symbol_key, document_id, snapshot_id, repo_id, ref_count, has_definition)
+          VALUES ${postingEncoder.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
+
+  private val relationshipEncoder: Encoder[RelationshipRow] =
+    (Codecs.snapshotId *: Codecs.symbolId *: Codecs.symbolId *: int2).contramap: row =>
+      (row.snapshot, row.from, row.to, row.flags.toShort)
+
+  def insertRelationships(size: Int): Command[List[RelationshipRow]] =
+    sql"""INSERT INTO symbol_relationship (snapshot_id, from_symbol_id, to_symbol_id, flags)
+          VALUES ${relationshipEncoder.values.list(size)}
+          ON CONFLICT (snapshot_id, from_symbol_id, to_symbol_id) DO UPDATE
+            SET flags = symbol_relationship.flags | EXCLUDED.flags""".command
+
+  /** The `DO UPDATE SET name = EXCLUDED.name` is a no-op write whose purpose is to make
+    * `RETURNING` produce a row for an existing package as well as a new one.
+    */
+  val upsertPackage: Query[(String, String), PackageId] =
+    sql"""INSERT INTO package (name, version) VALUES ($text, $text)
+          ON CONFLICT (name, version) DO UPDATE SET name = EXCLUDED.name
+          RETURNING id""".query(Codecs.packageId)
+
+  /** Bound to a named codec rather than composed inline: `a *: b` inside an interpolation
+    * parses as a repeated type application and will not compile there.
+    */
+  private val packageLink: Codec[(PackageId, SnapshotId)] =
+    Codecs.packageId *: Codecs.snapshotId
+
+  def insertProvided(size: Int): Command[List[(PackageId, SnapshotId)]] =
+    sql"""INSERT INTO package_provided_by (package_id, snapshot_id)
+          VALUES ${packageLink.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
+
+  def insertConsumed(size: Int): Command[List[(PackageId, SnapshotId)]] =
+    sql"""INSERT INTO package_consumed_by (package_id, snapshot_id)
+          VALUES ${packageLink.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
+
+  val insertWarning: Command[(SnapshotId, String, String)] =
+    sql"""INSERT INTO snapshot_warning (snapshot_id, kind, detail)
+          VALUES (${Codecs.snapshotId}, $text, $text)""".command
+
+  val supersedePrevious: Command[(RepoId, String, SnapshotId)] =
+    sql"""UPDATE snapshot SET status = 'superseded'
+           WHERE repo_id = ${Codecs.repoId} AND ref = $text AND status = 'ready'
+             AND id <> ${Codecs.snapshotId}""".command
+
+  val markReady: Command[(Double, SnapshotId)] =
+    sql"""UPDATE snapshot SET status = 'ready', sentinel_ratio = $float8, indexed_at = now()
+           WHERE id = ${Codecs.snapshotId}""".command
+
+  val markFailed: Command[SnapshotId] =
+    sql"UPDATE snapshot SET status = 'failed' WHERE id = ${Codecs.snapshotId}".command

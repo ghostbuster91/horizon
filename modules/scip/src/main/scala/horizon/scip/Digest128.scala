@@ -29,6 +29,17 @@ final case class Digest128(hi: Long, lo: Long):
 
 object Digest128:
 
+  /** Reads back what [[Digest128.toBytes]] wrote — a `bytea` out of Postgres.
+    *
+    * Returns the width it found rather than throwing, because the caller is decoding a
+    * database row: a stored digest of the wrong width means the row was written by
+    * something that disagreed with the schema's `octet_length` check, and that is worth a
+    * message naming the width.
+    */
+  def fromBytes(bytes: Array[Byte]): Either[String, Digest128] =
+    if bytes.length == 16 then Right(Digest128(longAt(bytes, 0), longAt(bytes, 8)))
+    else Left(s"a 128-bit digest is 16 bytes, got ${bytes.length}")
+
   /** SHA-256 truncated to its leading 128 bits.
     *
     * SHA-256 rather than a faster non-cryptographic hash because these digests are

@@ -20,8 +20,11 @@ ThisBuild / scalacOptions ++= Seq(
 // assertions do.
 lazy val weaver = "org.typelevel" %% "weaver-cats" % "0.13.1" % Test
 
+// cats-effect and Skunk, chosen for the query layer; see modules/db.
+lazy val skunkVersion   = "1.0.0"
+
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob)
+  .aggregate(scip, scipIndex, db, occurrenceBlob, ingest)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -85,6 +88,10 @@ lazy val db = (project in file("modules/db"))
       "org.flywaydb"   % "flyway-core"                % "13.13.0",
       "org.flywaydb"   % "flyway-database-postgresql" % "13.13.0",
       "org.postgresql" % "postgresql"                 % "42.7.15",
+      // Skunk speaks the Postgres wire protocol itself, so it does not replace the JDBC
+      // driver above: Flyway needs JDBC, runtime queries use Skunk. Two ways into the same
+      // database, each where it is the only option.
+      "org.tpolecat"  %% "skunk-core"                 % skunkVersion,
       weaver
     )
   )
@@ -110,6 +117,29 @@ lazy val occurrenceBlob = (project in file("modules/occurrence-blob"))
     libraryDependencies ++= Seq(
       "com.github.luben"    % "zstd-jni"      % "1.5.7-29",
       "com.google.protobuf" % "protobuf-java" % "4.34.2",
+      weaver
+    )
+  )
+
+// Ingest: an aggregated index becomes a snapshot (spec §4).
+//
+// Where the four preceding modules meet — symbol keys, the streaming reader, the blob
+// format and the schema. Git mirrors and object storage arrive as interfaces, so the write
+// path is testable against a real database before either exists.
+lazy val ingest = (project in file("modules/ingest"))
+  .dependsOn(
+    scip,
+    scipIndex % "compile->compile;test->test",
+    occurrenceBlob,
+    db % "compile->compile;test->test"
+  )
+  .settings(
+    name := "horizon-ingest",
+    // Inherited from db's tests: they boot a Postgres cluster whose shutdown hook only
+    // runs if the JVM exits.
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "org.tpolecat" %% "skunk-core" % skunkVersion,
       weaver
     )
   )

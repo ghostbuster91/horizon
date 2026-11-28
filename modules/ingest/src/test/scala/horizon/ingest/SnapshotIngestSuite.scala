@@ -1,0 +1,265 @@
+package horizon.ingest
+
+import cats.effect.{IO, Resource}
+import horizon.db.*
+import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
+import skunk.codec.all.*
+import skunk.implicits.*
+import weaver.IOSuite
+
+/** Ingests the real aggregated index into a real database and checks what landed.
+  *
+  * Expected counts are derived from the fixture wherever the number is a property of the
+  * index — a hardcoded 467 would pass for the wrong reason the day the fixture is
+  * regenerated. The few literals are tripwires: if the fixture stops having 26 documents,
+  * the derivations are measuring something else.
+  *
+  * One ingest is shared by every test through [[sharedResource]]. Booting a cluster and
+  * loading 26 documents per assertion would cost far more than the assertions do, and the
+  * ingest is a pure function of its inputs, so there is nothing for the tests to disturb.
+  */
+object SnapshotIngestSuite extends IOSuite:
+
+  override type Res = Ingested
+
+  override def sharedResource: Resource[IO, Res] =
+    Resource.eval:
+      for
+        harness <- IngestHarness.create("ingest")
+        summary <- harness.ingest(IngestHarness.request(), index.documents)
+      yield Ingested(harness, summary)
+
+  private val index = IngestHarness.realIndex
+
+  private def isGlobal(symbol: String): Boolean =
+    ScipSymbol.parse(symbol).exists(_.isInstanceOf[ScipSymbol.Global])
+
+  /** Every global symbol the index mentions, in any role. */
+  private val mentionedGlobals: Vector[String] =
+    index.documents
+      .flatMap: document =>
+        document.occurrences.map(_.symbol) ++
+          document.symbols.map(_.symbol) ++
+          document.symbols.flatMap(_.relationships.map(_.symbol))
+      .distinct
+      .filter(isGlobal)
+
+  private val globalDefinitions: Int =
+    index.documents
+      .map(_.occurrences.count(occurrence => occurrence.isDefinition && isGlobal(occurrence.symbol)))
+      .sum
+
+  private val distinctPostings: Int =
+    index.documents.map(_.occurrences.map(_.symbol).filter(isGlobal).distinct.size).sum
+
+  pureTest("the fixture is the index these numbers were derived from"):
+    expect.all(
+      index.documents.size == 26,
+      globalDefinitions == 201,
+      mentionedGlobals.sizeIs > 100
+    )
+
+  test("every document becomes a row, with its blob and its git blob sha"): ingested =>
+    val (harness, summary) = (ingested.harness, ingested.summary)
+    for
+      documents <- harness.count("document")
+      withBlob  <- harness.count("document WHERE occurrence_blob_uri IS NOT NULL")
+      withSha   <- harness.count("document WHERE git_blob_sha IS NOT NULL")
+      blobs     <- harness.objects.keys
+    yield expect.all(
+      summary.documents == 26,
+      documents == 26L,
+      withBlob == 26L,
+      withSha == 26L,
+      blobs.size == 26
+    )
+
+  test("a stored blob decodes to the occurrences of its document"): ingested =>
+    val harness = ingested.harness
+    // End to end for tier 2: the bytes in object storage are the ones the format
+    // round-trips (spec §3), reachable from the row that names them.
+    for
+      uri      <- harness.one(
+                    sql"""SELECT occurrence_blob_uri FROM document
+                           WHERE relative_path LIKE '%minimized/Methods.java'""".query(text)
+                  )
+      contents <- harness.objects.blobAt(uri)
+    yield expect.all(
+      contents.occurrences.size == 48,
+      contents.localSymbols.size == 11
+    )
+
+  test("global symbols are interned once each; locals never reach the table"): ingested =>
+    val harness = ingested.harness
+    // Locals are document-scoped and mean different things in different files (notes §7),
+    // so a `local 0` row would be a symbol that resolves wrongly in every document but one.
+    for
+      symbols <- harness.count("symbol")
+      locals  <- harness.count("symbol WHERE symbol_text LIKE 'local %'")
+    yield expect.all(symbols == mentionedGlobals.size.toLong, locals == 0L)
+
+  test("definitions and postings match the index, counting only global symbols"): ingested =>
+    val (harness, summary) = (ingested.harness, ingested.summary)
+    for
+      definitions <- harness.count("definition")
+      postings    <- harness.count("symbol_document")
+    yield expect.all(
+      summary.definitions == globalDefinitions,
+      summary.postings == distinctPostings,
+      definitions == globalDefinitions.toLong,
+      postings == distinctPostings.toLong
+    )
+
+  test("a definition carries its range, enclosing range, signature and docs"): ingested =>
+    val harness = ingested.harness
+    harness
+      .one(
+        sql"""SELECT d.sl, d.sc, d.el, d.ec, d.enclosing_sl, d.enclosing_ec,
+                     d.signature_text, d.documentation
+                FROM definition d JOIN symbol s ON s.id = d.symbol_id
+               WHERE s.symbol_text = 'scip-java maven . . minimized/Methods#'"""
+          .query(int4 *: int4 *: int4 *: int4 *: int4 *: int4 *: text.opt *: _text)
+      )
+      .map: (startLine, startCharacter, endLine, endCharacter, enclosingLine, enclosingCharacter, signature, docs) =>
+        expect.all(
+          (startLine, startCharacter, endLine, endCharacter) == (2, 13, 2, 20),
+          (enclosingLine, enclosingCharacter) == (2, 1),
+          signature == Some("public class Methods"),
+          docs.flattenTo(List) == Nil
+        )
+
+  test("postings carry the version-stripped key the cross-repo query joins on"): ingested =>
+    val harness = ingested.harness
+    // §3 denormalizes symbol_key onto the posting so "who references this library symbol"
+    // is one index range scan. If ingest wrote the wrong key there, every cross-repo
+    // reference query would silently return nothing.
+    harness
+      .one(
+        sql"""SELECT count(*) FROM symbol_document sd
+                JOIN symbol s ON s.id = sd.symbol_id
+               WHERE sd.symbol_key <> s.symbol_key""".query(int8)
+      )
+      .map(expect.same(0L, _))
+
+  test("a reference count is the number of occurrences in that file"): ingested =>
+    val harness = ingested.harness
+    val expected = index.documents
+      .find(_.relativePath.endsWith("minimized/Methods.java"))
+      .map(_.occurrences.count(_.symbol == "scip-java maven jdk 21 java/lang/String#"))
+      .getOrElse(unexpected("no Methods.java in the fixture"))
+    harness
+      .one(
+        sql"""SELECT sd.ref_count, sd.has_definition
+                FROM symbol_document sd
+                JOIN symbol s ON s.id = sd.symbol_id
+                JOIN document d ON d.id = sd.document_id
+               WHERE s.symbol_text = 'scip-java maven jdk 21 java/lang/String#'
+                 AND d.relative_path LIKE '%minimized/Methods.java'""".query(int4 *: bool)
+      )
+      .map: (refCount, hasDefinition) =>
+        // The JDK's String is referenced here and defined nowhere in this repository.
+        expect.all(refCount == expected, !hasDefinition)
+
+  test("relationships are written for globals and skipped for locals"): ingested =>
+    val harness = ingested.harness
+    // A local's relationships live in the occurrence blob, because the local itself has no
+    // row to hang them on.
+    val expected = index.documents
+      .flatMap(_.symbols)
+      .filter(info => isGlobal(info.symbol))
+      .flatMap(_.relationships.filter(relationship => isGlobal(relationship.symbol)))
+      .size
+    harness.count("symbol_relationship").map(expect.same(expected.toLong, _))
+
+  test("an override relationship keeps both of its flag bits"): ingested =>
+    val harness = ingested.harness
+    harness
+      .one(
+        sql"""SELECT r.flags
+                FROM symbol_relationship r
+                JOIN symbol f ON f.id = r.from_symbol_id
+                JOIN symbol t ON t.id = r.to_symbol_id
+               WHERE f.symbol_text = 'scip-java maven . . minimized/Overrides#Child#stuff().'
+                 AND t.symbol_text = 'scip-java maven . . minimized/Overrides#stuff().'""".query(int2)
+      )
+      // is_reference | is_implementation — an override is both (notes §13).
+      .map(expect.same(3.toShort, _))
+
+  test("the leaf repository provides nothing and consumes the JDK (spec §7)"): ingested =>
+    val harness = ingested.harness
+    // The shape of most of the estate: no maven-publish, so its own symbols carry the
+    // sentinel and nobody can link into it, while its outbound references are fully
+    // qualified and navigable.
+    for
+      provided <- harness.query(
+                    sql"""SELECT p.name, p.version FROM package p
+                            JOIN package_provided_by pp ON pp.package_id = p.id"""
+                      .query(text *: text)
+                  )
+      consumed <- harness.query(
+                    sql"""SELECT p.name, p.version FROM package p
+                            JOIN package_consumed_by pc ON pc.package_id = p.id
+                           ORDER BY p.name""".query(text *: text)
+                  )
+    yield expect.all(provided == Nil, consumed == List(("jdk", "21")))
+
+  test("the sentinel ratio classifies this as a leaf, not as broken"): ingested =>
+    val (harness, summary) = (ingested.harness, ingested.summary)
+    harness
+      .one(sql"SELECT sentinel_ratio FROM snapshot".query(float8.opt))
+      .map(ratio => expect.all(summary.sentinelRatio == 1.0, ratio == Some(1.0)))
+
+  test("the snapshot ends up ready, and that is the only state reads accept"): ingested =>
+    val harness = ingested.harness
+    harness
+      .one(sql"SELECT status, indexed_at IS NOT NULL FROM snapshot".query(Codecs.snapshotStatus *: bool))
+      .map: (status, indexed) =>
+        expect.all(status == SnapshotStatus.Ready, indexed)
+
+  test("symbol rows carry the keys the symbol layer derives"): ingested =>
+    val harness = ingested.harness
+    // The join between modules: what ingest stored has to be exactly what `SymbolKeys.of`
+    // produces for that symbol and that repository, or no cross-repo lookup will ever
+    // match (spec §2).
+    val text = "scip-java maven jdk 21 java/lang/String#"
+    val parsed = ScipSymbol.parse(text) match
+      case Right(global: ScipSymbol.Global) => global
+      case other                            => unexpected(s"unparsed: $other")
+    for
+      repo <- harness.one(sql"SELECT id FROM repo".query(Codecs.repoId))
+      row  <- harness.one(
+                sql"""SELECT symbol_hash, symbol_key, is_sentinel_package FROM symbol
+                       WHERE symbol_text = 'scip-java maven jdk 21 java/lang/String#'"""
+                  .query(Codecs.digest128 *: Codecs.digest128 *: bool)
+              )
+    yield
+      val (hash, key, sentinel) = row
+      val expected              = SymbolKeys.of(parsed, RepoId(repo))
+      expect.all(
+        hash == (expected.hash: Digest128),
+        key == (expected.key: Digest128),
+        !sentinel
+      )
+
+  test("a path the mirror does not have is a warning, not a failure"):
+    // Spec §4: it usually means the index was built from a dirty tree, and everything
+    // except file contents still works — so the snapshot must still go ready. Its own
+    // database, because it is the one case that changes what ingest writes.
+    val missing = index.documents.head.relativePath
+    for
+      harness  <- IngestHarness.create("ingest_dirty")
+      summary  <- harness.ingest(
+                    IngestHarness.request(name = "dirty"),
+                    index.documents,
+                    GitMissing(missing)
+                  )
+      status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
+      warnings <- harness.query(sql"SELECT kind, detail FROM snapshot_warning".query(text *: text))
+      noSha    <- harness.count("document WHERE git_blob_sha IS NULL")
+    yield expect.all(
+      summary.warnings == 1,
+      status == SnapshotStatus.Ready,
+      warnings.map(_._1) == List("missing_git_blob"),
+      warnings.head._2.contains(missing),
+      noSha == 1L
+    )

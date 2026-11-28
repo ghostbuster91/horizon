@@ -1,0 +1,40 @@
+package horizon.db
+
+/** Surrogate row identifiers, each its own type.
+  *
+  * Ingest threads four of these through the same functions — a snapshot, a document, a
+  * symbol, a package — and they are all `bigint`. Distinct opaque types mean a document id
+  * cannot be passed where a symbol id belongs, which is the kind of mistake that writes
+  * plausible rows rather than failing.
+  *
+  * `RepoId` is deliberately not here: it lives in `horizon.scip`, because it participates
+  * in the hash of sentinel-package symbols (spec §2, §7) and so is part of the symbol
+  * vocabulary rather than of the schema.
+  */
+opaque type SnapshotId <: Long = Long
+object SnapshotId:
+  def apply(value: Long): SnapshotId = value
+  extension (id: SnapshotId) def value: Long = id
+
+opaque type DocumentId <: Long = Long
+object DocumentId:
+  def apply(value: Long): DocumentId = value
+  extension (id: DocumentId) def value: Long = id
+
+opaque type SymbolId <: Long = Long
+object SymbolId:
+  def apply(value: Long): SymbolId = value
+  extension (id: SymbolId) def value: Long = id
+
+opaque type PackageId <: Long = Long
+object PackageId:
+  def apply(value: Long): PackageId = value
+  extension (id: PackageId) def value: Long = id
+
+// Each is declared `<: Long` rather than fully abstract. The bound keeps the useful half
+// of the opacity — a `Long` cannot be passed where an id is wanted, so the mistakes these
+// types exist to prevent are still compile errors — while letting the compiler see that an
+// id is not a tuple. Skunk's codec composition (`a *: b`) is a match type that cannot
+// reduce over a fully abstract type, so without the bound every multi-column statement in
+// `modules/ingest` fails to compile. `horizon.scip.SymbolKeys` makes the same trade for
+// the same reason.
