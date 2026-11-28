@@ -1,0 +1,343 @@
+# What our SCIP indexer actually emits
+
+Ground truth for Horizon's design, verified against the indexer source in
+`scip-java` and against real `.scip` bytes on disk. **Several of these contradict the
+upstream SCIP documentation**, because our indexer is a fork (`org.scip-code`) with
+schema extensions and because it populates far fewer fields than the schema allows.
+
+Every claim below carries a source reference. Keep them checkable — when the indexer
+is upgraded, this file is the checklist.
+
+Paths are relative to the `scip-java` checkout. The SCIP schema itself is not in that
+repo; it ships in the `org.scip-code:scip-java-bindings` artifact
+(`gradle/libs.versions.toml`), generated from `github.com/scip-code/scip`.
+
+---
+
+## 1. `index.scip` is a stream of `Index` messages, not one message
+
+The aggregator writes a metadata-only `Index`, then **one `Index` per `Document`**,
+each independently serialized and concatenated.
+
+> `scip-aggregator/src/main/java/org/scip_code/scip_java/aggregator/ScipAggregator.java`
+> (`metadataIndex()`, `processShard`), `ScipWriter.java` (`emitTyped` appends
+> `index.toByteArray()`)
+
+Protobuf repeated-field merge semantics mean the file is still parseable as a single
+`Index` — and also mean it can be **streamed**: read one top-level field at a time and
+handle documents incrementally.
+
+**Design consequence.** Never `Index.parseFrom(wholeFile)`. Parse with
+`CodedInputStream` so peak memory scales with the largest document, not the index.
+
+Also: shards are processed in parallel by default, so **document order in the output is
+nondeterministic**. Don't depend on it.
+
+## 2. `Index.external_symbols` is never populated
+
+Exhaustive grep of the indexer finds no writer for it. A reference to
+`java/lang/String#` carries the symbol string and **nothing else** — no kind, no
+display name, no signature, no documentation.
+
+**Design consequence, and the product thesis.** Hover and metadata for a cross-repo
+target can *only* come from joining against the other repo's index. There is no
+fallback metadata to degrade to, unlike Sourcegraph. This is precisely the gap Horizon
+fills; it is also why an unresolved symbol can display nothing but its parsed
+descriptors.
+
+## 3. There is no syntax highlighting data
+
+`Occurrence.syntax_kind` is never written, and `ScipAggregator.rewriteDocument`
+silently drops it even if a future front-end emits it — along with
+`Document.position_encoding`, `Occurrence.diagnostics`, and
+`Occurrence.override_documentation`. Aggregation is lossy by construction: it rebuilds
+messages field by field.
+
+**Design consequence.** The API must not promise `syntaxKind`. Highlighting is the
+frontend's job (tree-sitter in the browser); the backend serves raw text plus semantic
+occurrences.
+
+## 4. `Document.text` is off by default
+
+Source text is only embedded with `-Xplugin:scip … includeText`.
+
+> `scip-shared/src/main/java/org/scip_code/scip_java/shared/ScipOptions.java`,
+> `scip-javac/src/main/java/org/scip_code/scip_java/javac/ScipTaskListener.java`
+
+**Design consequence.** Bare git mirrors are **not** a convenience, they are required.
+Contents are keyed by `Metadata.project_root` + `Document.relative_path`.
+
+## 5. Only two symbol roles exist in practice
+
+`SymbolRole` defines `Definition=1, Import=2, WriteAccess=4, ReadAccess=8,
+Generated=16, Test=32, ForwardDefinition=64`. Our indexer writes **only** `Definition`
+(1) or `0`.
+
+**Design consequence.** "Is this a definition" is `roles & 1`. There is no read/write
+distinction, no import marking, no test tagging — so don't design API surface that
+implies them.
+
+## 6. Ranges are fork-specific typed messages
+
+Upstream SCIP uses a packed `repeated int32 range` (field 1) holding `[sl, sc, ec]` or
+`[sl, sc, el, ec]`. Our fork adds, and exclusively uses, two `oneof`s:
+
+```proto
+message SingleLineRange { int32 line = 1; int32 start_character = 2; int32 end_character = 3; }
+message MultiLineRange  { int32 start_line = 1; int32 start_character = 2;
+                          int32 end_line = 3; int32 end_character = 4; }
+
+message Occurrence {
+  repeated int32 range = 1;                      // never written by us
+  oneof typed_range           { SingleLineRange single_line_range = 8;
+                                MultiLineRange  multi_line_range  = 9; }
+  oneof typed_enclosing_range { SingleLineRange single_line_enclosing_range = 10;
+                                MultiLineRange  multi_line_enclosing_range  = 11; }
+}
+```
+
+The packed field is never written, and both `ScipRange.from()` and
+`ScipAggregator.rewriteDocument` **throw** on an untyped occurrence
+(`"expected SCIP 0.9 typed occurrence range"`). `SingleLineRange` is emitted when
+`startLine == endLine`, else `MultiLineRange`.
+
+> `scip-shared/src/main/java/org/scip_code/scip_java/shared/ScipRange.java`
+
+Coordinates are **0-based lines, 0-based characters, end-exclusive**.
+`position_encoding` is never set, so characters are UTF-16 code units *by javac
+convention only* — treat the encoding as formally unspecified and non-BMP source as a
+known hazard.
+
+**Design consequence.** The reader must handle the typed oneofs. It should *also*
+handle the packed form, which costs almost nothing and makes upstream indexers
+(scip-go, scip-typescript, rust-analyzer) ingestible later for free.
+
+## 7. `local N` is document-scoped
+
+`ScipSymbols.local(int)` produces `"local " + n` (the space is load-bearing — it
+disambiguates from a package literally named `local`), numbered monotonically from 0
+**per `Document`**.
+
+> `scip-shared/src/main/java/org/scip_code/scip_java/shared/LocalSymbolsCache.java`,
+> `ScipSymbols.java`
+
+SemanticDB's own form (`local8`, `local15(name)`) is translated in
+`scip-semanticdb/src/main/java/org/scip_code/scip_java/semanticdb/SemanticdbSymbols.java`.
+
+**Design consequence.** Locals must never enter a global symbol table. Key them by
+`(document, symbol)` — in Horizon they live only inside the document's occurrence blob.
+
+## 8. `scip-java maven . . …` is the unknown-package sentinel
+
+Symbols whose owning package cannot be determined get `Package.EMPTY`, encoded as name
+`.` and version `.`.
+
+> `scip-aggregator/src/main/java/org/scip_code/scip_java/aggregator/Package.java`,
+> `SymbolRewriter.java`, `PackageTable.java`
+
+Such symbols are **repo-local and collide across repositories** — two unrelated repos
+both containing `minimized/Methods#` produce the identical string.
+
+**Design consequence.** Key on `(repo, symbol)` when the package is `. .`; on the
+symbol alone otherwise. Leaf repositories make this the *common* path rather than an
+edge case — see §11 — so a mistake here yields confidently wrong navigation into
+another team's code, not merely a missing link.
+
+## 9. Package coordinates: shape and attribution
+
+The symbol grammar as realized here:
+
+```
+<symbol>      ::= <scheme> " " <manager> " " <package-name> " " <package-version> " " <descriptors>
+                | "local " <id>
+<descriptor>  ::= <name> "/"                  -- Package / Namespace
+                | <name> "#"                  -- Type
+                | <name> "."                  -- Term (field/value)
+                | <name> <disambiguator> "."  -- Method; disambiguator "()" or "(+N)"
+                | "(" <name> ")"              -- Parameter
+                | "[" <name> "]"              -- TypeParameter
+<name>        ::= <java-identifier> | "`" <anything> "`"
+```
+
+Formatting: `scip-shared/.../ScipSymbols.java` (`Descriptor.encode`, `encodeName` —
+anything failing `Character.isJavaIdentifierPart` gets backticked).
+Parsing: `scip-shared/.../SymbolDescriptor.java`, a **right-to-left** recursive-descent
+parser returning `(descriptor, owner)`; `toplevel(symbol)` walks owners outward.
+Golden cases in `SymbolDescriptorTest.java`. `_root_/` is a parser sentinel only and is
+never emitted.
+
+Real strings, from the checked-in snapshot goldens
+(`scip-snapshots/expected/java/common/.../minimized/Methods.java`):
+
+```
+scip-java maven . . minimized/Methods#
+scip-java maven . . minimized/Methods#`<init>`().
+scip-java maven . . minimized/Methods#overload().
+scip-java maven . . minimized/Methods#overload(+1).
+scip-java maven jdk 17 java/lang/String#
+local 0
+```
+
+and a properly-configured dependency reads:
+
+```
+scip-java maven maven/com.google.guava/guava 31.1-jre com/google/common/collect/ImmutableList#
+```
+
+Three things to internalize:
+
+- **The manager is always literally `maven`**, including for JDK symbols
+  (`maven jdk 17`). The real discriminator is the package *name*: `jdk`, versus
+  `maven/<group>/<artifact>`, versus `.`.
+- **The package name is slash-separated** — `maven/com.google.guava/guava`, not
+  `com.google.guava:guava`. Parse it; don't pattern-match a colon.
+- **Attribution is by classfile lookup, not symbol prefix.**
+  `SymbolDescriptor.toplevel` yields e.g. `com/google/common/collect/ImmutableList`,
+  which is resolved to `…/ImmutableList.class` against a map built by scanning every
+  dependency jar. Falling back through `jrt:/` identifies the JDK; otherwise
+  `Package.EMPTY`.
+
+Coordinates reach the aggregator through two targetroot-local files
+(`scip-java/src/main/kotlin/.../buildtools/ClasspathEntry.kt`): `javacopts.txt`
+(jars paired with sibling `.pom` files — doesn't work for Gradle, whose cache has no
+sibling poms) or `*dependencies.txt` (TSV: `groupId ⇥ artifactId ⇥ version ⇥ path`),
+written by `scip-maven-plugin`'s `DependencyWriterMojo` or `scip-gradle-plugin`'s
+`WriteDependencies`.
+
+## 10. SCIP does not intern strings
+
+Every occurrence repeats the full qualified symbol string. Index size is dominated by
+symbol text.
+
+Measured: 47 snapshot shards total 136,460 bytes — ~2.9 KB average per source file,
+max 12.9 KB — *with `text` disabled*. Extrapolating, a large monorepo's aggregated
+index lands in the tens-to-hundreds of MB.
+
+**Design consequence.** Interning symbols is the single biggest storage win available
+to Horizon, both in Postgres and inside the occurrence blobs (see
+[spec.md §3](spec.md#3-storage)).
+
+## 11. A repo's own symbols only get coordinates if the build is configured for it
+
+`WriteDependencies` adds the project's own `MavenPublication` coordinates paired with
+its `main` source set's **classes directory**, which `PackageTable.indexDirectoryPackage`
+walks (gated by `--allow-exporting-global-symbols-from-directory-entries`, default on).
+That is what gives a repo's *own* definitions real coordinates so other repos can link
+*into* them.
+
+A plain Gradle project **with no `maven-publish`** therefore emits
+`scip-java maven . . …` for everything — exactly what the snapshot goldens show.
+
+**Design consequence.** Such a repo cannot be linked *into* — nobody can find
+references to its symbols from elsewhere. For a **leaf** repository (a service or
+application nothing depends on) that costs nothing real: navigation within the repo
+works normally, and references *out* to its dependencies still carry those
+dependencies' coordinates from the classpath. Horizon therefore accepts all-sentinel
+uploads as a normal state and derives its onboarding list from consumption data
+instead. See [spec.md §7](spec.md#7-unpublished-repositories-and-risks).
+
+## 12. Overload disambiguators are declaration-order dependent
+
+`GlobalSymbolsCache.methodDisambiguator()` assigns `()` to the first overload, then
+`(+1)`, `(+2)`… in source order, with static overloads sorted last (per the SemanticDB
+spec).
+
+> `scip-javac/src/main/java/org/scip_code/scip_java/javac/GlobalSymbolsCache.java`
+
+Note what the symbol does *not* carry: parameter types. `Foo#bar(+1).` is a bare
+ordinal, unlike a JVM descriptor (`bar(I)V`). So inserting an overload — or flipping a
+method to `static`, since statics sort last — renumbers its siblings, and a symbol
+string that used to mean `bar()` now means something else.
+
+**Design consequence.** Resolve definitions against **immutable release snapshots**,
+where the numbering is frozen at the version the caller compiled against; see
+[spec.md §2](spec.md#2-domain-model). This removes the hazard from the main path. It
+cannot be *repaired* in general, because a consumer's index records the symbol string
+and no signature whatsoever (§2 above), so nothing on our side can tell two overloads
+apart after the fact.
+
+## 13. Relationships are populated and usable
+
+- `is_implementation` for supertypes
+- `is_implementation + is_reference` for method overrides
+- plus **aggregator-synthesized inverse edges** (`computeInverseReferences`, on by
+  default, `--no-emit-inverse-relationships` to disable), giving
+  `overridden → [overriders]`
+
+Excluded from the inverse pass: symbols of kind
+`Class/Enum/Interface/Type/Object/PackageObject`, locals, and anything ending in
+`java/lang/Object#` (which would otherwise dominate find-implementations).
+
+> `scip-aggregator/.../ScipAggregator.java`,
+> `scip-javac/.../ScipVisitor.java`
+
+So find-implementations works. `SymbolInformation.enclosing_symbol` is populated
+**only for `local N` symbols**.
+
+## 14. `SymbolInformation` fields we do get
+
+`symbol`, `kind`, `display_name`, `documentation` (javadoc/kdoc, when present), and
+`signature_documentation` — the last being a fork-specific `Signature` message
+(`{language, text, occurrences}`) that is deliberately wire-compatible with `Document`
+(same field numbers for `language`/`text`/`occurrences`). `Signature.occurrences` is
+never set.
+
+`SymbolInformation.Kind` has ~105 values with **sparse, non-alphabetical numbering and
+aliases**. Likewise `SyntaxKind` (`Keyword`/`IdentifierKeyword` both 4;
+`IdentifierNamespace`/`IdentifierModule` both 14) and `Descriptor.Suffix`
+(`Namespace`/`Package` both 1).
+
+**Design consequence.** Store the **numeric** kind value and map by number. Mapping by
+enum name or ordinal position is a trap.
+
+## 15. Pipeline shape, for ingest-side context
+
+Two phases:
+
+1. **Compiler plugin emits one shard per source file** at
+   `<targetroot>/META-INF/scip/<relative-source-path>.scip`
+   (`ScipShardPaths.SCIP_ROOT`). Each shard is an `Index` with exactly one `Document`
+   and **no `Metadata`** — the absence of `project_root` is how tools tell a shard from
+   a real index. Shard symbols are **bare descriptors** (`minimized/Methods#`),
+   unqualified. Three front-ends write this format: `scip-javac`,
+   `scip-kotlin-analysis` (K2), and `scip-semanticdb` (Scala, via SemanticDB).
+2. **`scip-java aggregate` merges shards into `index.scip`**: discover shards (under
+   directories and inside jars), qualify bare descriptors into full
+   `scheme manager name version descriptors` strings, synthesize inverse relationships
+   (a full extra read pass over every shard), and emit the message stream from §1.
+
+Despite the name, `scip-aggregator` aggregates **per-source-file shards of one build**,
+not multiple repositories. Multi-module builds are handled by passing several
+`--targetroot`s to a single aggregate run — which is why Horizon models **one
+aggregated index per commit**.
+
+`Metadata` carries `version = UnspecifiedProtocolVersion` (0, so not even on the wire),
+`project_root = file:///abs/path`, `text_document_encoding = UTF8`, and
+`tool_info = {name: "scip-java", version: …}`. `Document.language` is written as a
+**string** (`"java"`, `"kotlin"`, `"scala"`), not the `Language` enum.
+
+## 16. Reference material
+
+- **No index reader or query engine exists in `scip-java`.** `scip-java snapshot`
+  shells out to the external `scip` CLI (`github.com/scip-code/scip`, provided by the
+  nix devShell) for rendering.
+- **The snapshot goldens are the best human-readable spec of the data model**:
+  `scip-snapshots/expected/**` — annotated source with
+  `^^^^ definition|reference <symbol>`, `kind`, `display_name`,
+  `signature_documentation`, and `⌄ enclosing_range_start` / `⌃ enclosing_range_end`
+  markers. Start with `minimized/Methods.java`; then `Overrides.java`,
+  `Interfaces.java`, `SubClasses.java` for relationships and `Docstrings.java` for
+  documentation.
+- **Live shards to experiment with**, already built:
+  `scip-snapshots/cases/java/common/target/gradle/scip-targetroot/META-INF/scip/**/*.scip`
+  and `scip-snapshots/cases/kotlin/common/build/scip-targetroot/META-INF/scip/**/*.scip`.
+  No aggregated `index.scip` is checked in.
+- **Tests that pin the data model**: `SymbolDescriptorTest` (symbol grammar),
+  `JdkPackageTest` (JDK version normalization), `SemanticdbSymbolsTest` (local
+  translation), `KotlinAnalysisIndexerTest`.
+- **Docs**: `docs/design.md` (why per-file shards; names cross-repository navigation as
+  the motivation), `docs/getting-started.md` (incl. a
+  "Cross-Repository Navigation (Optional)" section), `docs/manual-configuration.md`
+  (authoritative on `javacopts.txt` / `dependencies.txt`). Two known errors in those
+  docs: `manual-configuration.md` claims `index.scip` is JSON (it's protobuf), and
+  `SymbolRewriter`'s javadoc example uses a stale symbol format.

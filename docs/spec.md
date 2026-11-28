@@ -1,0 +1,615 @@
+# Horizon — specification
+
+Status: **draft, not yet implemented.** Architecture-level: decisions and their
+rationale, with schema and API sketches rather than final DDL.
+
+Read [scip-notes.md](scip-notes.md) first. It records what our indexer actually emits,
+and several of those facts contradict the upstream SCIP documentation. References
+below of the form *(notes §N)* point into it.
+
+---
+
+## 1. Problem and premise
+
+GHE renders code as text. It cannot tell you where a symbol is defined when the
+definition lives in another repository, and it cannot tell you who calls your library
+across the organization.
+
+SCIP can, because after aggregation every symbol string is fully qualified with its
+package coordinates:
+
+```
+scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().
+└ scheme  └ mgr └ package name            └ ver └ descriptors
+```
+
+A reference emitted while compiling repo A and the definition emitted while compiling
+repo B are **the same string**. The cross-repo join is therefore string equality, not
+a heuristic over names and import lists.
+
+The indexers never perform that join themselves: `Index.external_symbols` is always
+empty *(notes §2)*, so a reference to a dependency carries a symbol string and no
+metadata whatsoever — no kind, no display name, no signature. **Horizon is the join.**
+That is the entire product thesis, and it is also why there is no graceful degradation:
+an unresolved symbol can display nothing but its parsed descriptors.
+
+### Scope of v1
+
+Navigation core: file contents, go-to-definition, find-references,
+find-implementations, hover — within and across repositories, behind GHE SSO.
+
+Out of scope: full-text/regex code search (point at [zoekt][zoekt] later), blame,
+diffs, PR integration, a web frontend, non-JVM indexers. The design is
+language-agnostic because SCIP is, and the index reader should accept upstream's packed
+ranges *(notes §6)* so scip-typescript/scip-go cost nothing later — but only scip-java
+is wired up.
+
+### Decisions
+
+| | |
+|---|---|
+| Deployment | Self-hosted, our GHE instance, many orgs, SSO |
+| Language | Scala (JVM), Mill build |
+| Ingest | CI pushes `index.scip`; Horizon clones repos for contents |
+| API | GraphQL |
+| Authorization | Mirror GHE per-user permissions, live check + cache |
+| Contents | Bare git mirrors on the server |
+| Cross-repo key | Exact symbol (incl. version) for definitions; version-stripped for reference aggregation (§2) |
+| Release tags | Indexed, definition-only, retained while consumed (§3) |
+| Index granularity | One aggregated index per commit *(notes §15)* |
+
+---
+
+## 2. Domain model
+
+| SCIP | Horizon |
+|---|---|
+| leading metadata-only `Index` | `snapshot` row (tool info, project root) |
+| `Document` | `document` row + an occurrence blob in object storage |
+| `Occurrence` with `roles & 1` | `definition` row — precise, in Postgres |
+| `Occurrence` otherwise | coarse posting row + precise range inside the blob |
+| `SymbolInformation` | `symbol` row (kind, display name, docs, signature) |
+| `Relationship` | `symbol_relationship` row |
+| `Index.external_symbols` | *nothing — it's always empty (notes §2)* |
+
+Terminology: a **snapshot** is one indexed commit of one repo. Reads only ever see
+snapshots in status `ready`.
+
+### Two keys per symbol
+
+- **`symbol_hash`** — hash of the full symbol string, version included. Exact identity.
+- **`symbol_key`** — hash of `(package_name, descriptors)` with the version **dropped**.
+
+These are not primary-and-fallback. They serve **two different query directions**, and
+conflating them is the mistake this section exists to prevent.
+
+**Definition resolution → `symbol_hash`, exact.** We release internal libraries and
+never consume SNAPSHOT versions, so a reference recorded in repo A names an
+**immutable** artifact: `mylib 1.2.3` is the same bytes forever. When we have `1.2.3`
+indexed, exact matching is simultaneously the most correct and the cheapest option — hash
+the symbol string, hit `symbol`, follow to `definition`. No ranking, no version algebra,
+and no exposure to the overload-renumbering hazard (§7), because the `(+N)` numbering
+frozen into the `1.2.3` snapshot is precisely the numbering A compiled against.
+
+This is why §4 indexes **release tags**, not only default-branch heads. Exact
+resolution is worth nothing if the matching snapshot was garbage-collected.
+
+**Reference aggregation → `symbol_key`, version-stripped.** "Who across the
+organization calls `mylib Foo#bar()`" must *not* be exact. Callers are pinned to many
+versions, and an answer fragmented into "40 callers on 1.2.3, 12 on 1.3.0, 3 on 1.4.0"
+is useless for impact analysis — the question is about the API, not about one artifact.
+The same applies to `java/lang/String#`, which would otherwise split across `jdk 17`
+and `jdk 25`.
+
+So the stripped key is the right key for `Symbol.references` and the wrong key for
+`Symbol.definition`.
+
+### Resolution: "where is this defined?"
+
+For a symbol referenced in snapshot `T`:
+
+1. **Local first.** A definition inside `T` itself wins. This covers the overwhelming
+   majority of lookups with zero cross-repo work.
+2. **Stop on the sentinel.** If the package is `. .` *(notes §8)*, the symbol is
+   repo-local and genuinely collides across repos — never join on it. Leaf
+   repositories are the common case (§7), so this branch is hot, not exceptional.
+3. **Exact match on `symbol_hash`**, across release snapshots and default-branch heads
+   alike. This is the hot path and the expected outcome: one hash lookup, no ranking.
+   A hit here is **precise** — right overload, right signature, by construction.
+4. **Fall back to `symbol_key`** only when step 3 misses — the release predates our
+   rollout, or the provider was onboarded later. Rank: highest version ≤ the requested
+   one → else newest. Mark the result **approximate**: it may carry a drifted signature
+   or a renumbered overload, and the API says so rather than passing it off as exact.
+5. **Filter by the viewer's ACL** (§5).
+
+Nothing survives ⇒ `definition: null`. Note that this is indistinguishable, from the
+client's side, between "not indexed", "misconfigured build", and "you can't see it" —
+deliberately, for the reason in §5. `Symbol.definitions` separately exposes every repo
+and version that provides the symbol, so an approximate step-4 resolution never hides
+what else was available.
+
+### Locals
+
+`local N` is document-scoped *(notes §7)*, so locals never enter the global `symbol`
+table. They exist only inside the document's occurrence blob and are resolved within
+the file.
+
+---
+
+## 3. Storage
+
+**PostgreSQL 16+ as the source of truth; S3/MinIO for bulky per-document payloads.**
+
+### Why not a graph database
+
+The queries look graph-shaped but aren't. Every one is a one-hop index lookup:
+`position → symbol`, `symbol → definition`, `symbol → references`,
+`symbol → implementations`. The only genuinely recursive query is walking a type
+hierarchy over `Relationship.is_implementation`, which a Postgres recursive CTE handles
+adequately at the depths real Java hierarchies reach.
+
+Postgres buys transactional ingest, declarative partitioning, trigram indexes for
+symbol-name lookup, and operational familiarity. Neo4j would buy deep traversal we
+don't perform.
+
+### Two-tier occurrence storage
+
+A naive `occurrence` table is what kills designs like this — a large snapshot produces
+tens of millions of rows and they are almost all uninteresting individually. So split
+by access pattern:
+
+**Tier 1 — coarse postings, in Postgres.** One row per `(symbol, document)`, not per
+occurrence:
+
+```sql
+symbol_document(symbol_id, symbol_key, document_id, snapshot_id, repo_id,
+                ref_count, has_definition)
+```
+
+This answers "which files reference this symbol, in which repos, how many times" —
+which is exactly the grouped-by-file shape a references panel renders, and exactly what
+a cross-repo impact query needs.
+
+**Tier 2 — precise ranges, in object storage.** Each document's full occurrence list,
+**re-encoded with a per-document symbol dictionary** so each occurrence references a
+small local integer instead of repeating the full qualified symbol string
+*(notes §10 — SCIP does no interning, and symbol text dominates index size)*, then
+zstd-compressed. Fetched only when a file is opened, or when a file's group in a
+references list is expanded.
+
+Definitions stay fully precise in Postgres — there is at most one per symbol, so it
+costs nothing.
+
+`symbol_key` is **denormalized onto `symbol_document`** so that the cross-repo
+"who references this library symbol" query is a single index range scan with no join
+through `symbol`.
+
+### Schema sketch
+
+```sql
+repo(id, ghe_org, ghe_name, clone_url, default_branch, visibility,
+     UNIQUE(ghe_org, ghe_name))
+
+snapshot(id, repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root,
+         status, sentinel_ratio, indexed_at,
+         UNIQUE(repo_id, commit_sha, tool_name))
+    -- kind:   branch_head | release
+    -- status: pending | ingesting | ready | superseded | failed
+
+document(id, snapshot_id, relative_path, language, git_blob_sha, line_count,
+         occurrence_blob_uri, UNIQUE(snapshot_id, relative_path))
+
+symbol(id, symbol_hash UNIQUE, symbol_text, symbol_key,
+       pkg_name, pkg_version, descriptors,
+       display_name, kind_num, is_sentinel_package)
+
+definition(symbol_id, snapshot_id, document_id, sl, sc, el, ec,
+           enclosing_sl, enclosing_el, documentation, signature_text)
+
+symbol_document(symbol_id, symbol_key, document_id, snapshot_id, repo_id,
+                ref_count, has_definition)
+
+symbol_relationship(from_symbol_id, to_symbol_id, flags)  -- 4 bools packed
+
+package(id, name, version, UNIQUE(name, version))  -- manager is always 'maven'
+package_provided_by(package_id, snapshot_id)
+package_consumed_by(package_id, snapshot_id)
+```
+
+Notes on the sketch:
+
+- `kind_num` is the **numeric** SCIP kind. The enum has ~105 sparse values with
+  aliases; mapping by name or ordinal is a trap *(notes §14)*.
+- `package` has no `manager` column because it is always literally `maven`, even for
+  the JDK *(notes §9)*. The discriminator is the name: `jdk` vs
+  `maven/<group>/<artifact>` vs `.`.
+- `sentinel_ratio` on `snapshot` is the fraction of the snapshot's own definitions
+  carrying the `. .` package. It classifies a snapshot as leaf versus publishing (§7);
+  it is not a health alarm.
+- `kind` distinguishes the two storage profiles below. A `release` snapshot populates
+  `symbol`, `definition`, and `package_provided_by` **only** — no `symbol_document`
+  postings, no occurrence blobs.
+
+Indexes that matter: `symbol_document(symbol_key, repo_id)`,
+`symbol_document(document_id)`, `definition(symbol_id)`, `symbol(symbol_key)`, and a
+trigram GIN on `symbol.display_name`.
+
+Partition `symbol_document` by `repo_id` hash, so snapshot GC is a partition-local
+delete rather than a table-wide vacuum storm.
+
+### Two storage profiles, two retention rules
+
+Because exact definition resolution (§2) targets immutable releases, Horizon stores two
+kinds of snapshot with very different cost and lifetime.
+
+**`branch_head` — full data, aggressively GC'd.** Everything: definitions, postings,
+occurrence blobs. This is what people browse. Keep the latest `ready` snapshot per
+branch plus the last K (default 3) on the default branch, and drop the rest.
+Unbounded commit history is what makes this dataset explode, and nobody browses a
+six-month-old commit.
+
+**`release` — definition-only, effectively immortal.** A release snapshot exists purely
+to answer "where is this defined", so it needs `symbol` + `definition` +
+`package_provided_by` and nothing else. Nobody browses files at `v1.2.3`, and nobody
+asks what `v1.2.3` references. Dropping the postings and blobs — which are the bulk —
+makes a release snapshot small enough to keep indefinitely, which it must be: you
+cannot GC a release while consumers still point at it.
+
+**GC for releases is consumption-driven, not count-based.** A release snapshot is
+droppable exactly when no `ready` snapshot's `package_consumed_by` names its package
+version. That is a precise rule derived from data, and it is the correct one — "keep the
+last K releases" would break navigation for the one laggard service still pinned to
+`1.0.4`.
+
+Retain the raw uploaded `index.scip` for `release` snapshots indefinitely (they are
+compact in object storage, and cheap compared to re-running CI on an old tag). That
+keeps the door open to promoting a release to full data later, if browsing at a tag ever
+turns out to matter.
+
+**Known cliff:** a step-3 exact hit lands in a definition-only snapshot, so you arrive
+at the right file and line — contents come from the git mirror at that tag — but that
+file carries no occurrences and is therefore not itself navigable. Clicking onward
+means jumping to the provider's default-branch HEAD, where full data exists. Accepted
+for v1; the per-repo escape hatch is opting a heavily-browsed library into full
+retention for its releases.
+
+### Supporting stores
+
+- **Object storage (MinIO / S3)** — occurrence blobs; plus the raw uploaded
+  `index.scip`, retained 30 days for reingest and debugging.
+- **Bare git mirrors on local disk**, read with **JGit** (`org.eclipse.jgit`): pure
+  JVM, no subprocess, reads blobs at an arbitrary commit directly. Required, not
+  optional, because indexes carry no source text *(notes §4)*. This is the only
+  stateful non-Postgres component — size the volume and schedule fetches deliberately.
+- **No Redis in v1.** Sessions live in Postgres (so they're revocable), the ACL cache
+  is in-process (Caffeine). Add Redis when we run more than a couple of API replicas.
+
+---
+
+## 4. Ingest pipeline
+
+One binary, two roles: `api` and `worker`. The job queue is a Postgres table consumed
+with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts.
+
+1. CI runs `scip-java index`, then uploads: `createIndexUpload` → presigned PUT →
+   `finalizeIndexUpload` (§6). CI uploads on **two** triggers: default-branch pushes
+   (→ `branch_head`) and **release tags** (→ `release`). The second is what makes
+   exact resolution possible (§2) and is easy to forget when wiring up a repo.
+2. A worker claims the job and:
+   - Resolves or creates the `repo`; fetches the bare mirror; **asserts the commit sha
+     exists**. An index for a commit whose source we cannot read is useless — fail
+     loudly rather than serve a snapshot with no contents.
+   - **Stream-parses the message stream** *(notes §1)* with `CodedInputStream`, one
+     `Document` at a time, so peak memory scales with the largest document rather than
+     the index. Normalizes `Metadata.project_root` (`file:///abs/path`) against the repo
+     root so all stored paths are repo-relative.
+   - Per document: interns global symbols (batched upsert on `symbol_hash`), writes
+     `definition` rows, aggregates occurrences into `symbol_document` postings, writes
+     `symbol_relationship` rows; then re-encodes the occurrence list against a local
+     symbol dictionary, zstd-compresses it, puts it to object storage, and records the
+     `document` row with the git blob sha.
+   - Derives `package_provided_by` from defined symbols' coordinates and
+     `package_consumed_by` from referenced ones. For a `release` snapshot the pipeline
+     stops here: no postings, no blobs (§3).
+   - Computes `sentinel_ratio` (§7). A high ratio is informational — an all-sentinel
+     leaf repo is a normal, accepted upload.
+3. **Atomic visibility flip.** Because every read filters `snapshot.status = 'ready'`,
+   ingest can write freely and then flip the status in a single transaction. No staging
+   schema, no long-running transaction, no half-visible snapshot.
+4. Marks the previous snapshot for that branch `superseded`; GC runs per the retention
+   rule.
+5. **Idempotent on `(repo, commit_sha, tool_name)`** — a re-upload replaces cleanly,
+   which matters because CI retries.
+
+A blob-sha mismatch between the index and the git mirror is recorded as a snapshot
+warning, not a failure: it usually means the index was built from a dirty tree, and the
+navigation data is still mostly good.
+
+Document order in the stream is nondeterministic under parallel aggregation
+*(notes §1)*, so ingest must not depend on it.
+
+---
+
+## 5. Authentication and authorization
+
+### Humans — GHE OAuth with server-side sessions
+
+OAuth 2.0 authorization code + PKCE against the GHE instance
+(`/login/oauth/authorize` → `/login/oauth/access_token`), scopes `read:user`,
+`read:org`, `repo`.
+
+The user's GHE access token is **retained, encrypted** (AES-GCM, key from env/KMS),
+because evaluating permissions *as that user* is the entire point of mirroring GHE.
+
+A session is an opaque 256-bit id in an `HttpOnly; Secure; SameSite=Lax` cookie, backed
+by a Postgres `session` table. Deliberately **not** a JWT: we need instant revocation
+when someone loses access to a repo, and a self-contained token can't give us that.
+
+If the GHE instance fronts OAuth with SAML or OIDC SSO, that is transparent to us — GHE
+enforces it during the authorize step. Horizon implements no identity provider of its
+own.
+
+### CI uploads — GHE Actions OIDC, no shared secrets
+
+CI presents the OIDC token minted by GHE Actions. Horizon validates it against the GHE
+OIDC JWKS and authorizes an upload for **exactly** the repository named in the
+`repository` claim. No long-lived credentials exist anywhere, and a compromised job can
+only poison its own repo's index.
+
+Fallback for non-Actions runners: Horizon-issued scoped tokens, stored as Argon2
+hashes, bound to an explicit repo set, with an expiry.
+
+### Authorization — per-user, cached, fail-closed
+
+- **`repo.visibility` short-circuits the common case.** `public` and `internal` repos
+  need no per-user check at all, and in an enterprise that is most of the traffic.
+- **For private repos**, resolve the viewer's accessible-repo set once per request via
+  the GHE GraphQL API (`viewer.repositories`), cached ~5 minutes per user, then filter
+  locally. Single-repo checks fall back to
+  `GET /repos/{owner}/{repo}/collaborators/{user}/permission`.
+- **Filtering happens in SQL, not after.** This includes counts: reporting
+  "847 references" to a viewer who may only see three of them is itself a disclosure.
+- **Unknown or expired ACL state denies.** A GHE outage makes Horizon show less, never
+  more.
+
+### The leak vector, stated explicitly
+
+Cross-repo references are inherently a disclosure channel: "`secret-org/thing` calls
+your API" is information, independent of any source code. Rules that follow:
+
+- Never reveal a repo name, file path, or reference count for a repo the viewer cannot
+  read.
+- A definition resolved into an invisible repo is returned as `definition: null`, not
+  as an error and not as a redacted placeholder — error codes and placeholders both
+  confirm existence.
+
+---
+
+## 6. GraphQL API
+
+Navigation and the ingest control plane are GraphQL. **Bulk bytes never go through
+GraphQL.**
+
+### Navigation
+
+```graphql
+type Query {
+  viewer: User!
+  repository(owner: String!, name: String!): Repository
+  repositories(first: Int, after: String, query: String): RepositoryConnection!
+  symbol(text: String!): Symbol                        # raw SCIP symbol string
+  searchSymbols(query: String!, first: Int): SymbolConnection!
+
+  # Packages that indexed repos depend on but no indexed snapshot provides,
+  # ranked by consumer count: the data-driven onboarding queue (§7).
+  unprovidedPackages(first: Int, after: String): UnprovidedPackageConnection!
+}
+
+type Repository {
+  owner: String!   name: String!
+  defaultBranch: String!   visibility: Visibility!
+  snapshot(revision: String): Snapshot    # sha / branch / tag; defaults to branch HEAD
+  snapshots(first: Int, after: String): SnapshotConnection!
+}
+
+type Snapshot {
+  commitSha: String!   indexedAt: DateTime!   tool: ToolInfo!
+  tree(path: String): [TreeEntry!]!
+  document(path: String!): Document
+  provides: [Package!]!
+  consumes: [Package!]!
+  sentinelRatio: Float!            # share of own definitions lacking coordinates (§7)
+  warnings: [SnapshotWarning!]!    # e.g. index/git blob-sha mismatch (§4)
+}
+
+type Document {
+  path: String!   language: String
+  text: String!                                   # from the git blob (notes §4)
+  occurrences(startLine: Int, endLine: Int): [Occurrence!]!    # viewport-scoped
+
+  # position-keyed conveniences, LSP-flavoured
+  hover(line: Int!, character: Int!): Hover
+  definition(line: Int!, character: Int!): [Location!]!
+  references(line: Int!, character: Int!,
+             first: Int, after: String, scope: ReferenceScope): ReferenceConnection!
+}
+
+type Occurrence {
+  range: Range!                    # 0-based, end-exclusive (notes §6)
+  symbol: Symbol!
+  isDefinition: Boolean!           # roles & 1 — the only role we have (notes §5)
+  enclosingRange: Range
+}                                  # no syntaxKind: we have none (notes §3)
+
+type Symbol {
+  text: String!                    # the full SCIP symbol string
+  displayName: String   kind: SymbolKind   package: Package
+  documentation: [String!]!   signature: String
+
+  definition: Location             # resolved per §2; null if absent or invisible
+  definitions: [Location!]!        # every repo/version providing it
+  # EXACT (step 3) or APPROXIMATE (step 4 version fallback) — never silently conflated
+  resolution: ResolutionPrecision!
+  references(first: Int, after: String, scope: ReferenceScope): ReferenceConnection!
+  implementations(first: Int, after: String): LocationConnection!
+  relationships: [Relationship!]!
+}
+
+enum ReferenceScope { DOCUMENT, REPOSITORY, ORGANIZATION, GLOBAL }
+
+type ReferenceConnection {
+  totalCount: Int!
+  groups: [FileReferenceGroup!]!   # tier-1 postings: repo, path, count
+  nodes: [Location!]!              # tier-2 precise ranges, paged, decoded from blobs
+  pageInfo: PageInfo!
+}
+```
+
+Two deliberate shapes:
+
+- `occurrences(startLine, endLine)` is **viewport-scoped**. A 5000-line file's full
+  occurrence list is not first-paint payload.
+- `ReferenceConnection` exposes `groups` *and* `nodes`, mirroring the two storage tiers
+  (§3): the grouped file list is cheap and comes from Postgres; precise ranges are
+  decoded from blobs only on expand.
+
+`Occurrence.syntaxKind` is absent from the schema rather than present-and-always-null,
+because we have no highlighting data at all and never will from this indexer
+*(notes §3)*. Highlighting is the frontend's job.
+
+### Ingest control plane
+
+```graphql
+mutation createIndexUpload(
+  input: { repo: RepoInput!, commitSha: String!, ref: String!,
+           kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives the storage profile (§3)
+           sizeBytes: Int!, toolName: String! }
+): IndexUpload!                    # → { uploadId, presignedPutUrl, expiresAt }
+
+mutation finalizeIndexUpload(uploadId: ID!): IngestJob!
+
+query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + progress
+```
+
+CLI: `horizon upload --index index.scip --commit $SHA`. The hundreds-of-megabyte index
+goes straight to object storage over the presigned URL; GraphQL only performs the
+handshake. Job status is polled, not subscribed.
+
+### Operational rules — not optional
+
+An unconstrained GraphQL endpoint over a symbol graph is a denial-of-service surface.
+
+- **Query complexity and depth limits**, enforced before execution.
+- **Persisted queries** for the frontend; ad-hoc queries only for authenticated humans,
+  at a lower rate limit.
+- **Mandatory Relay cursor pagination** on every list. No unbounded `references`.
+- **Batched resolvers are mandatory, not an optimization.** A single file view walks
+  `[Occurrence] → Symbol → definition`, which fans out to thousands of lookups.
+
+That last point is the main argument for **Caliban** as the GraphQL library: its
+ZQuery-based `DataSource` batching addresses exactly this N+1, and it ships complexity
+analysis and persisted-query support. Sangria would require hand-rolling the batching.
+
+---
+
+## 7. Unpublished repositories, and risks
+
+### Unpublished repositories are a normal state, not a failure
+
+A repository's own symbols only receive real maven coordinates when its build reports
+them: the Gradle/Maven plugin writes the project's own publication coordinates
+alongside its classes directory, and attribution happens by **classfile lookup**
+*(notes §9, §11)*. A project with **no `maven-publish`** therefore emits
+`scip-java maven . . …` for all of its own definitions *(notes §8)*.
+
+That is expected and fine for **leaf repositories** — services and applications that
+nothing else depends on, which is most of the estate. A leaf loses only *inbound*
+linking: nobody can ask "who references this symbol" and reach into it. Everything
+else still works:
+
+- **Intra-repo navigation is unaffected.** Sentinel symbols are unique within a
+  snapshot, so definition, references, and implementations all resolve normally inside
+  the repo.
+- **Outbound navigation is unaffected.** References *to* dependencies carry those
+  dependencies' real coordinates, taken from the classpath — so a leaf service
+  navigates into every library it uses, which is the main thing its developers want.
+
+So Horizon does **not** treat a high sentinel ratio as an error, and must not reject or
+warn on an all-sentinel upload — that would fire on every service we have.
+
+Two requirements survive this, and the first becomes *more* important rather than less:
+
+1. **Sentinel symbols must be keyed by `(repo, symbol)`, never by symbol alone**
+   *(notes §8)*. Two unrelated leaf repos genuinely emit identical strings for
+   identically-named classes. Getting this wrong does not degrade navigation, it
+   produces **wrong** navigation — jumping to a definition in some other team's
+   service. Since leaf repos are the common case, this is a correctness invariant with
+   its own test, not an edge case.
+2. **Onboarding gaps should be derived from data, not from build config.**
+   `package_consumed_by` records every package some indexed snapshot depends on;
+   `package_provided_by` records what we actually have. The difference — *packages
+   consumed by indexed repos but provided by no indexed snapshot* — is a precise list of
+   what to onboard next, rankable by consumer count. This is strictly better than
+   auditing build files, because it only ever names a repo whose absence is actually
+   costing someone a link.
+
+`sentinel_ratio` is retained per snapshot, but as a **classification** signal (leaf
+versus publishing) rather than a health alarm. It earns its keep in exactly one
+genuinely broken case: a repo that other repos consume, yet that provides nothing.
+
+### Risks
+
+- **Release coverage is the load-bearing dependency.** Exact resolution only works for
+  releases we actually indexed, so a repo that publishes without uploading a tag index
+  degrades all of its consumers to approximate step-4 resolution. This replaces the old
+  build-configuration worry as the thing onboarding must get right, and
+  `Query.unprovidedPackages` surfaces it from consumption data.
+- **Overload renumbering** *(notes §12)*. SCIP disambiguates overloads positionally
+  (`()`, `(+1)`, `(+2)`…) with no parameter types in the symbol, so inserting an
+  overload — or flipping a method to `static`, since statics sort last — renumbers its
+  siblings. **Mostly neutralised by exact resolution** (§2): a reference to
+  `mylib 1.2.3 Foo#bar().` resolves into the immutable `1.2.3` snapshot, whose
+  numbering is by definition the numbering the caller compiled against. Two residues
+  remain. (a) Step-4 approximate resolution can land on a renumbered sibling — hence
+  `ResolutionPrecision`. (b) Version-stripped **reference aggregation** merges `(+N)`
+  families across versions, so for an overloaded method "who calls this" can mix
+  callers of what are really two different methods. We can detect exactly when this is
+  possible — the `(+N)` family shape is visible in `definition` across versions — so
+  flag those reference lists rather than silently merging. Note we *cannot* repair it:
+  A's index records the symbol string and no signature at all *(notes §2)*, so the
+  information needed to tell the overloads apart was never written down.
+- **Position encoding is formally unspecified** *(notes §6)*. Characters are UTF-16
+  code units by javac convention only. Non-BMP source will mis-highlight.
+- **Bare mirrors are the one stateful component** (§3). Volume sizing and fetch
+  scheduling need an owner; a lost volume means no file contents until repos are
+  re-cloned, even though the symbol graph survives in Postgres.
+- **Index size is dominated by un-interned symbol strings** *(notes §10)*. The
+  symbol-dictionary re-encoding in §3 is load-bearing for storage cost, not a
+  micro-optimization.
+
+---
+
+## 8. Verification plan
+
+The premise in §1 is falsifiable, so test it before building anything.
+
+1. **Prove the exact cross-repo join.** Index a released internal library at its tag,
+   then index a consumer that depends on that exact version. Confirm the **full symbol
+   strings are byte-identical** between the consumer's reference and the library's
+   definition — version included. This is the premise of §2 step 3; everything else is
+   a fallback. If it fails, §2 needs rework.
+2. **Verify sentinel isolation.** Index two unrelated repos that both contain an
+   identically-named class with no `maven-publish`, and confirm their `. .` symbols do
+   **not** cross-link (§7, requirement 1). This is the correctness invariant that
+   replaced the old onboarding risk, and leaf repos make it the common path.
+3. **Validate the tier-1 compression claim** (§3): count total occurrences versus
+   distinct `(symbol, document)` pairs in a real index, and measure the
+   symbol-dictionary win on one large document.
+4. **Confirm the stream layout** *(notes §1)* by parsing a real `index.scip`
+   incrementally and checking the document count against a whole-message parse.
+5. **Confirm the GHE surface** that §5 depends on: an OAuth app can be created,
+   `viewer.repositories` exists on our GHE version, and Actions OIDC is enabled.
+6. **Keep [scip-notes.md](scip-notes.md) honest.** Every claim there carries a source
+   reference; re-check them whenever the indexer is upgraded.
+
+[zoekt]: https://github.com/sourcegraph/zoekt
