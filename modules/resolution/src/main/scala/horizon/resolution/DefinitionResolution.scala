@@ -69,15 +69,10 @@ final class DefinitionResolution private (session: Session[IO]) {
   private def rank(
       candidates: List[ApproximateCandidate],
       target: String
-  ): Option[ResolvedDefinition] = {
-    val (notNewer, newer) =
-      candidates.partition(c => VersionOrder.compare(c.pkgVersion, target) <= 0)
-    val chosen =
-      if notNewer.nonEmpty then Some(notNewer.maxBy(_.pkgVersion)(using VersionOrder.ordering))
-      else if newer.nonEmpty then Some(newer.maxBy(_.pkgVersion)(using VersionOrder.ordering))
-      else None
-    chosen.map(_.found.withPrecision(ResolutionPrecision.Approximate))
-  }
+  ): Option[ResolvedDefinition] =
+    VersionOrder
+      .pickBest(candidates.map(c => c.pkgVersion -> c.found), target)
+      .map(_.withPrecision(ResolutionPrecision.Approximate))
 
   private def filterAcl(
       result: Option[ResolvedDefinition],
@@ -176,16 +171,20 @@ private object Statements {
            ORDER BY d.document_id, d.sl, d.sc
            LIMIT 1""".query(foundDefinition)
 
-  /** Step 3. `(s.kind = 'release')` sorts `branch_head` first: both are equally exact,
-    * but a `release` snapshot carries no occurrences (spec §3's "known cliff" — the file
-    * is reachable but not itself navigable), so prefer whichever match lets the caller
-    * keep going.
+  /** Step 3. "across release snapshots and default-branch heads alike" (spec §2) — a
+    * feature-branch head must not win here, or two unrelated PRs touching the same symbol
+    * would resolve into each other. `(s.kind = 'release')` sorts `branch_head` first: both
+    * are equally exact, but a `release` snapshot carries no occurrences (spec §3's "known
+    * cliff" — the file is reachable but not itself navigable), so prefer whichever match
+    * lets the caller keep going.
     */
   val exact: Query[SymbolId, FoundDefinition] =
     sql"""SELECT s.repo_id, d.snapshot_id, d.document_id, d.sl, d.sc, d.el, d.ec
             FROM definition d
             JOIN snapshot s ON s.id = d.snapshot_id
+            JOIN repo r ON r.id = s.repo_id
            WHERE d.symbol_id = ${Codecs.symbolId} AND s.status = 'ready'
+             AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
            ORDER BY (s.kind = 'release'), s.indexed_at DESC NULLS LAST, d.document_id, d.sl, d.sc
            LIMIT 1""".query(foundDefinition)
 
@@ -202,8 +201,10 @@ private object Statements {
             FROM symbol sym
             JOIN definition d ON d.symbol_id = sym.id
             JOIN snapshot s ON s.id = d.snapshot_id
+            JOIN repo r ON r.id = s.repo_id
            WHERE sym.symbol_key = ${Codecs.digest128} AND NOT sym.is_sentinel_package
              AND s.status = 'ready'
+             AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
            ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
                     d.document_id, d.sl, d.sc"""
       .query(text *: foundDefinition)

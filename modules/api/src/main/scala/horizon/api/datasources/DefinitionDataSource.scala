@@ -170,18 +170,11 @@ object DefinitionDataSource {
       }
   }
 
-  /** Same ranking rule as `DefinitionResolution.rank`: "highest version ≤ the one
-    * requested, else newest."
+  /** `VersionOrder.pickBest` is the same ranking rule `DefinitionResolution.rank` uses —
+    * shared rather than reimplemented here.
     */
-  private def rank(candidates: List[(String, Found)], target: String): Option[Found] = {
-    val (notNewer, newer) =
-      candidates.partition((version, _) => VersionOrder.compare(version, target) <= 0)
-    val chosen =
-      if notNewer.nonEmpty then Some(notNewer.maxBy(_._1)(using VersionOrder.ordering))
-      else if newer.nonEmpty then Some(newer.maxBy(_._1)(using VersionOrder.ordering))
-      else None
-    chosen.map(_._2)
-  }
+  private def rank(candidates: List[(String, Found)], target: String): Option[Found] =
+    VersionOrder.pickBest(candidates, target)
 
   private object Statements {
     private val foundDecoder: skunk.Decoder[Found] =
@@ -219,6 +212,7 @@ object DefinitionDataSource {
               JOIN repo r ON r.id = s.repo_id
              WHERE d.symbol_id IN (${Codecs.symbolId.list(size)})
                AND s.status = 'ready' AND r.visibility <> 'private'
+               AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
              ORDER BY d.symbol_id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
                       d.document_id, d.sl, d.sc"""
         .query(Codecs.symbolId *: foundDecoder)
@@ -238,6 +232,7 @@ object DefinitionDataSource {
              WHERE sym.symbol_key IN (${Codecs.digest128.list(size)})
                AND NOT sym.is_sentinel_package
                AND s.status = 'ready' AND r.visibility <> 'private'
+               AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
              ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
                       d.document_id, d.sl, d.sc"""
         .query(Codecs.digest128 *: text *: foundDecoder)
