@@ -1,0 +1,117 @@
+package horizon.auth
+
+import java.time.Instant
+import java.util.Date
+
+import cats.effect.IO
+import com.nimbusds.jose.crypto.RSASSASigner
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
+import com.nimbusds.jose.jwk.{JWKSet, RSAKey}
+import com.nimbusds.jose.{JWSAlgorithm, JWSHeader}
+import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
+import org.http4s.Uri
+import weaver.SimpleIOSuite
+
+/** Spec §5's security-critical sentence, tested directly: "Horizon validates it against
+  * the GHE OIDC JWKS and authorizes an upload for *exactly* the repository named in the
+  * `repository` claim." Every rejection case here is a way a malicious or merely
+  * misconfigured CI job could otherwise poison a repository it doesn't own.
+  */
+object GheActionsOidcSuite extends SimpleIOSuite {
+
+  private val issuer       = "https://ghe.example.com/_services/token"
+  private val audience     = "https://horizon.example.com"
+  private val expectedRepo = "acme/widgets"
+
+  // Same declared kid, different key material: a token "signed by a key not in the
+  // JWKS" in practice means an attacker's key claiming our key's id, not a key with some
+  // other id — that's the scenario worth failing on.
+  private val signingKey: RSAKey    = RSAKeyGenerator(2048).keyID("test-kid").generate()
+  private val impostorKey: RSAKey   = RSAKeyGenerator(2048).keyID("test-kid").generate()
+  private val unknownKidKey: RSAKey = RSAKeyGenerator(2048).keyID("other-kid").generate()
+
+  private val jwks = JWKSet(java.util.List.of(signingKey.toPublicJWK()))
+
+  private val config =
+    GheActionsOidcConfig(issuer, audience, Uri.unsafeFromString("https://ghe.example.com/jwks"))
+
+  private def fixedJwks(set: JWKSet): JwksSource[IO] =
+    new JwksSource[IO] {
+      def current: IO[JWKSet] = IO.pure(set)
+    }
+
+  private def token(
+      key: RSAKey = signingKey,
+      issuer: String = issuer,
+      audience: String = audience,
+      repository: Option[String] = Some(expectedRepo),
+      expiresAt: Instant = Instant.now().plusSeconds(300)
+  ): String = {
+    val builder = JWTClaimsSet
+      .Builder()
+      .issuer(issuer)
+      .audience(audience)
+      .subject("repo:acme/widgets:ref:refs/heads/main")
+      .expirationTime(Date.from(expiresAt))
+    repository.foreach(builder.claim("repository", _))
+    val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID).build()
+    val signed = SignedJWT(header, builder.build())
+    signed.sign(RSASSASigner(key))
+    signed.serialize()
+  }
+
+  private def validate(jwt: String, repo: String = expectedRepo, keys: JWKSet = jwks) =
+    GheActionsOidc.instance(fixedJwks(keys), config).validate(jwt, repo)
+
+  test("a correctly signed token for the expected repository validates") {
+    validate(token()).map(result => expect.same(Right(expectedRepo), result.map(_.repository)))
+  }
+
+  test("a token naming a different repository is rejected, not silently resolved to ours") {
+    validate(token(repository = Some("acme/other"))).map(result =>
+      expect.same(Left(OidcError.RepositoryMismatch("acme/other", expectedRepo)), result)
+    )
+  }
+
+  test("a token with no repository claim at all is rejected") {
+    validate(token(repository = None)).map(result =>
+      expect.same(Left(OidcError.MissingRepositoryClaim), result)
+    )
+  }
+
+  test("a token signed by a different key claiming our key's id fails signature verification") {
+    validate(token(key = impostorKey)).map(result =>
+      expect.same(Left(OidcError.InvalidSignature), result)
+    )
+  }
+
+  test("a token whose kid isn't in the JWKS at all is rejected without attempting any key") {
+    validate(token(key = unknownKidKey)).map(result =>
+      expect.same(Left(OidcError.UnknownSigningKey(Some("other-kid"))), result)
+    )
+  }
+
+  test("an expired token is rejected") {
+    validate(token(expiresAt = Instant.now().minusSeconds(60))).map(result =>
+      expect.same(Left(OidcError.Expired), result)
+    )
+  }
+
+  test("a token from the wrong issuer is rejected") {
+    validate(token(issuer = "https://not-our-ghe.example.com/_services/token")).map(result =>
+      expect(result.isLeft && result.left.exists(_.isInstanceOf[OidcError.WrongIssuer]))
+    )
+  }
+
+  test("a token for the wrong audience is rejected") {
+    validate(token(audience = "https://someone-elses-horizon.example.com")).map(result =>
+      expect(result.isLeft && result.left.exists(_.isInstanceOf[OidcError.WrongAudience]))
+    )
+  }
+
+  test("a string that isn't a JWT at all is rejected as malformed rather than thrown") {
+    validate("this-is-not-a-jwt").map(result =>
+      expect(result.isLeft && result.left.exists(_.isInstanceOf[OidcError.Malformed]))
+    )
+  }
+}

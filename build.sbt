@@ -54,7 +54,7 @@ lazy val skunkVersion = "1.0.0"
 lazy val ciris = "is.cir" %% "ciris" % "3.15.2"
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest, resolution)
+  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest, resolution, auth)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -255,6 +255,55 @@ lazy val resolution = (project in file("modules/resolution"))
     Test / fork := true,
     libraryDependencies ++= Seq(
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      weaver
+    )
+  )
+
+// http4s version for the auth module's GHE clients (OAuth token exchange, viewer lookup,
+// JWKS fetch). Pinned to the 0.23 series, not a 1.0 milestone: CLAUDE.md forbids unstable
+// dependency versions, and 0.23 is the maintained stable line.
+lazy val http4sVersion = "0.23.30"
+lazy val circeVersion  = "0.14.10"
+
+// Auth: spec §5 — GHE OAuth + server-side sessions for humans, GHE Actions OIDC (plus a
+// scoped-token fallback) for CI uploads. Pure logic and SQL over its own tables, like
+// `resolution`: not yet wired to an HTTP layer, because there isn't one yet (spec §4's
+// `api` role doesn't exist as a runnable `Main` any more than the GraphQL schema does).
+// Deliberately does *not* implement spec §5's "resolve the viewer's accessible-repo set"
+// ACL mirroring — that is per-query filtering with nowhere to plug in until the API
+// module's queries exist to filter, so it waits for that module rather than being built
+// speculatively here.
+//
+// `db % "compile->compile;test->test"` for the same reason as `resolution`: this reuses
+// `TestPostgres` rather than a second Postgres harness, because its own tables are the
+// thing under test, same as `db`'s own suite.
+lazy val auth = (project in file("modules/auth"))
+  .dependsOn(scip, db % "compile->compile;test->test")
+  .settings(
+    name := "horizon-auth",
+    // Inherited from db's tests: they boot a Postgres cluster whose shutdown hook only
+    // runs if the JVM exits.
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "org.tpolecat"  %% "skunk-core"  % skunkVersion,
+      "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      "co.fs2"        %% "fs2-core"    % fs2Version,
+      // The two GHE HTTP surfaces (OAuth token exchange, `/user`, JWKS) — ember needs no
+      // extra runtime beyond cats-effect/fs2, unlike blaze or the async-http-client
+      // backend, which is why it's the client of choice here same as everywhere else in
+      // this build that talks a wire protocol from `IO.blocking` or fs2 directly.
+      "org.http4s" %% "http4s-ember-client" % http4sVersion,
+      "org.http4s" %% "http4s-circe"        % http4sVersion,
+      "io.circe"   %% "circe-generic"       % circeVersion,
+      "io.circe"   %% "circe-parser"        % circeVersion,
+      // JWT/JWKS verification for GHE Actions OIDC tokens (spec §5) — hand-rolling JWS
+      // signature verification is not a place to save a dependency.
+      "com.nimbusds" % "nimbus-jose-jwt" % "10.10",
+      // Argon2id for the fallback scoped upload tokens (spec §5 says Argon2 explicitly).
+      // The BouncyCastle provider is pure JVM with no native binding to build or bundle,
+      // unlike the usual argon2-jvm wrapper, which matters for a sandboxed test/CI image.
+      "org.bouncycastle" % "bcprov-jdk18on" % "1.87",
+      scodecBits,
       weaver
     )
   )
