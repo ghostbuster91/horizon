@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(2, summary.applied)
-    expect.same(Some("2"), summary.schemaVersion)
+    expect.same(3, summary.applied) and
+      expect.same(Some("3"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,16 +28,17 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(2, first.applied)
-    expect.same(0, second.applied)
-    expect.same(Some("2"), second.schemaVersion)
+    expect.same(3, first.applied) and
+      expect.same(0, second.applied) and
+      expect.same(Some("3"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    expect.same(2, Migrations.run(database.dataSource).applied)
-    expect.same(0, Migrations.run(database.dataSource).applied)
+    val first    = expect.same(3, Migrations.run(database.dataSource).applied)
+    val second   = expect.same(0, Migrations.run(database.dataSource).applied)
+    first and second
   }
 
   private val database = TestPostgres.migrated("schema")
@@ -100,8 +101,6 @@ object SchemaMigrationSuite extends SimpleIOSuite {
             GROUP BY pt.partstrat"""
       )(r => (r.getString(1), r.getString(2)))
     }
-    expect.same(("h", "repo_id"), strategy)
-
     val partitions = database.withConnection {
       _.count(
         """SELECT count(*) FROM pg_class c
@@ -110,7 +109,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
             WHERE parent.relname = 'symbol_document'"""
       )
     }
-    expect.same(16L, partitions)
+    expect.same(("h", "repo_id"), strategy) and
+      expect.same(16L, partitions)
   }
 
   pureTest("the indexes spec §3 calls load-bearing exist") {
@@ -138,8 +138,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
         _.getString(1)
       )
     }
-    expect(definition.contains("gin"))
-    expect(definition.contains("gin_trgm_ops"))
+    expect(definition.contains("gin")) and
+      expect(definition.contains("gin_trgm_ops"))
   }
 
   pureTest("the partitioned table's indexes reach every partition") {

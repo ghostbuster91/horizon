@@ -52,8 +52,8 @@ object SymbolKeysSuite extends SimpleIOSuite {
     // Intra-repo navigation must work normally — sentinel symbols are unique inside one
     // snapshot, and leaf repos are the common case (spec §7).
     val g = global("scip-java maven . . minimized/Methods#")
-    expect.same(SymbolKeys.symbolHash(g, repoA), SymbolKeys.symbolHash(g, repoA))
-    expect.same(SymbolKeys.symbolKey(g, repoA), SymbolKeys.symbolKey(g, repoA))
+    expect.same(SymbolKeys.symbolHash(g, repoA), SymbolKeys.symbolHash(g, repoA)) and
+      expect.same(SymbolKeys.symbolKey(g, repoA), SymbolKeys.symbolKey(g, repoA))
   }
 
   // --- the two keys answer different questions -----------------------------------
@@ -74,8 +74,8 @@ object SymbolKeysSuite extends SimpleIOSuite {
   pureTest("JDK symbols aggregate across JDK versions") {
     val jdk17 = global("scip-java maven jdk 17 java/lang/String#")
     val jdk25 = global("scip-java maven jdk 25 java/lang/String#")
-    expect.same(SymbolKeys.symbolKey(jdk25, repoA), SymbolKeys.symbolKey(jdk17, repoA))
-    expect(SymbolKeys.symbolHash(jdk17, repoA) != SymbolKeys.symbolHash(jdk25, repoA))
+    expect.same(SymbolKeys.symbolKey(jdk25, repoA), SymbolKeys.symbolKey(jdk17, repoA)) and
+      expect(SymbolKeys.symbolHash(jdk17, repoA) != SymbolKeys.symbolHash(jdk25, repoA))
   }
 
   pureTest("symbolKey still separates packages and descriptors") {
@@ -83,21 +83,21 @@ object SymbolKeysSuite extends SimpleIOSuite {
     val b = global("scip-java maven maven/x/ab 1.0 c/Foo#")
     // Both have the same concatenation, "maven/x/abc/Foo#". Length-framing is what keeps
     // them apart; a naive concatenation would merge two unrelated libraries' symbols.
-    expect.same(b.packageName + b.descriptors, a.packageName + a.descriptors)
-    expect(SymbolKeys.symbolKey(a, repoA) != SymbolKeys.symbolKey(b, repoA))
+    expect.same(b.packageName + b.descriptors, a.packageName + a.descriptors) and
+      expect(SymbolKeys.symbolKey(a, repoA) != SymbolKeys.symbolKey(b, repoA))
   }
 
   pureTest("overloads are distinct under both keys") {
     val bare = global("scip-java maven maven/x/lib 1.0 Foo#overload().")
     val plus = global("scip-java maven maven/x/lib 1.0 Foo#overload(+1).")
-    expect(SymbolKeys.symbolHash(bare, repoA) != SymbolKeys.symbolHash(plus, repoA))
-    expect(SymbolKeys.symbolKey(bare, repoA) != SymbolKeys.symbolKey(plus, repoA))
+    expect(SymbolKeys.symbolHash(bare, repoA) != SymbolKeys.symbolHash(plus, repoA)) and
+      expect(SymbolKeys.symbolKey(bare, repoA) != SymbolKeys.symbolKey(plus, repoA))
   }
 
   pureTest("`of` agrees with the individual functions") {
     val both = SymbolKeys.of(v123, repoA)
-    expect.same(SymbolKeys.symbolHash(v123, repoA), both.hash)
-    expect.same(SymbolKeys.symbolKey(v123, repoA), both.key)
+    expect.same(SymbolKeys.symbolHash(v123, repoA), both.hash) and
+      expect.same(SymbolKeys.symbolKey(v123, repoA), both.key)
   }
 
   // --- properties of the digest construction -------------------------------------
@@ -119,19 +119,22 @@ object SymbolKeysSuite extends SimpleIOSuite {
     // These are primary keys in a shared database and are written by one process and read
     // by another. Changing the framing silently is a data migration, so it has to break a
     // test. Regenerate deliberately, never casually.
-    expect.same("c15b3c84100d6a15450f42bf2ea68e92", SymbolKeys.symbolHash(v123, repoA).toHex)
-    expect.same("2c36704bfe8b339d95b5f8a921e9f2c1", SymbolKeys.symbolKey(v123, repoA).toHex)
     val sentinel = global("scip-java maven . . minimized/Methods#")
-    expect.same("3e2ff72d8daf30901a5450e92d7773fb", SymbolKeys.symbolHash(sentinel, repoA).toHex)
-    expect.same("9db21755f40ca27b329aaa22a5a9f8a3", SymbolKeys.symbolKey(sentinel, repoA).toHex)
+    expect.same("c15b3c84100d6a15450f42bf2ea68e92", SymbolKeys.symbolHash(v123, repoA).toHex) and
+      expect.same("2c36704bfe8b339d95b5f8a921e9f2c1", SymbolKeys.symbolKey(v123, repoA).toHex) and
+      expect.same(
+        "3e2ff72d8daf30901a5450e92d7773fb",
+        SymbolKeys.symbolHash(sentinel, repoA).toHex
+      ) and
+      expect.same("9db21755f40ca27b329aaa22a5a9f8a3", SymbolKeys.symbolKey(sentinel, repoA).toHex)
   }
 
   pureTest("a digest is 16 bytes, big-endian, matching its hex") {
     val bytes = SymbolKeys.symbolHash(v123, repoA).toBytes
-    expect.same(16, bytes.length)
-    expect.same(
-      SymbolKeys.symbolHash(v123, repoA).toHex,
-      bytes.map(b => f"${b & 0xff}%02x").mkString
-    )
+    expect.same(16, bytes.length) and
+      expect.same(
+        SymbolKeys.symbolHash(v123, repoA).toHex,
+        bytes.map(b => f"${b & 0xff}%02x").mkString
+      )
   }
 }

@@ -32,7 +32,7 @@ final class ApiHarness(val database: TestPostgres.Database, val objects: InMemor
     * method rather than a field: a pool is a `Resource`, not a value to hand out and have
     * re-acquired on every borrow.
     */
-  def withEnv[A](use: Env => IO[A])(using IORuntime): IO[A] =
+  def withResources[A](use: AppResources => IO[A])(using IORuntime): IO[A] =
     Sessions.pooled(database.config).use { pool =>
       val resources = AppResources(
         pool = pool,
@@ -42,8 +42,11 @@ final class ApiHarness(val database: TestPostgres.Database, val objects: InMemor
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
       )
-      use(Env.live(resources))
+      use(resources)
     }
+
+  def withEnv[A](use: Env => IO[A])(using IORuntime): IO[A] =
+    withResources(resources => use(Env.live(resources)))
 
   def repo(org: String, name: String, visibility: String = "internal"): RepoId =
     RepoId(database.withConnection(Rows(_).repo(org, name, visibility)))

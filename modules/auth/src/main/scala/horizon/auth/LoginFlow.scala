@@ -20,10 +20,10 @@ final class LoginFlow private (
     sessionTtl: FiniteDuration
 ) {
 
-  /** The URL to redirect the browser to. `state` is 256 bits of its own CSPRNG output —
-    * unguessable and single-use via [[OAuthAttempts.consume]] — which is what makes it
-    * sufficient as the CSRF defense on its own, with no separate cookie needed to carry
-    * it.
+  /** The URL to redirect the browser to. `state` is 256 bits of CSPRNG output stored
+    * single-use via [[OAuthAttempts.consume]]; the HTTP layer must also bind `state` to
+    * the initiating browser via an `HttpOnly` cookie and check it on callback to defend
+    * against login CSRF (RFC 6749 §10.12).
     */
   def start: IO[Uri] =
     for {

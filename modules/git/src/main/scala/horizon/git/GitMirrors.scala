@@ -1,6 +1,7 @@
 package horizon.git
 
 import java.io.IOException
+import java.util.UUID
 
 import cats.effect.std.Mutex
 import cats.effect.{IO, Ref, Resource}
@@ -12,7 +13,7 @@ import org.eclipse.jgit.errors.{
   MissingObjectException,
   RevisionSyntaxException
 }
-import org.eclipse.jgit.lib.{ObjectId, Repository}
+import org.eclipse.jgit.lib.{FileMode, ObjectId, Repository}
 import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.treewalk.TreeWalk
@@ -77,36 +78,87 @@ object GitMirrors {
   private def withLocks(root: Path, locks: Ref[IO, Map[String, Mutex[IO]]]): GitMirrors[IO] =
     new GitMirrors[IO] {
 
-      override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
-        for {
-          directory <- Resource.eval(mirror(repo))
-          git       <- Resource.make(IO.blocking(Git.open(directory.toNioPath.toFile)))(open =>
-                   IO.blocking(open.close())
-                 )
-          commit <- Resource.eval(resolve(repo, git.getRepository, commitSha))
-        } yield snapshotOf(repo, git.getRepository, commit)
+      override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] = {
+        val directory = mirrorDirectory(repo)
+        Resource.eval(tryOpenLocal(directory, commitSha)).flatMap {
+          case Some((git, commit)) =>
+            Resource
+              .make(IO.pure(git))(open => IO.blocking(open.close()))
+              .map(open => snapshotOf(repo, open.getRepository, commit))
+          case None =>
+            for {
+              synced <- Resource.eval(mirror(repo))
+              git    <- Resource.make(
+                       IO.blocking(Git.open(synced.toNioPath.toFile)).adaptError(unavailable(repo))
+                     )(open => IO.blocking(open.close()))
+              commit <- Resource.eval(resolve(repo, git.getRepository, commitSha))
+            } yield snapshotOf(repo, git.getRepository, commit)
+        }
+      }
+
+      private def mirrorDirectory(repo: MirrorRepo): Path =
+        root / repo.org / s"${repo.name}.git"
+
+      private def isValidMirror(directory: Path): IO[Boolean] =
+        Files[IO].isRegularFile(directory / "HEAD")
+
+      /** Fast path for already-mirrored commits (the common case on API reads): avoids
+        * taking the per-repo fetch lock and avoids hitting upstream over the network when
+        * the commit object is already on disk.
+        */
+      private def tryOpenLocal(
+          directory: Path,
+          commitSha: String
+      ): IO[Option[(Git, ObjectId)]] =
+        isValidMirror(directory).flatMap {
+          case false => IO.pure(None)
+          case true  =>
+            IO.blocking(Git.open(directory.toNioPath.toFile)).attempt.flatMap {
+              case Left(_)    => IO.pure(None)
+              case Right(git) =>
+                resolveOption(git.getRepository, commitSha).flatMap {
+                  case Some(commit) => IO.pure(Some((git, commit)))
+                  case None         => IO.blocking(git.close()).as(None)
+                }
+            }
+        }
 
       /** Clones on first sight, fetches afterwards.
         *
         * `--mirror` semantics in both cases: every ref, including tags, because spec §3
         * indexes release tags and not only branch heads, and a tag we did not fetch is a
         * release nobody can navigate into.
+        *
+        * Initial clones go to a sibling staging directory and move atomically into place so
+        * a failed or interrupted clone never leaves behind a half-written directory that
+        * would wedge subsequent opens.
         */
       private def mirror(repo: MirrorRepo): IO[Path] = {
-        val directory = root / repo.org / s"${repo.name}.git"
+        val directory = mirrorDirectory(repo)
 
-        val clone = IO
-          .blocking {
-            Git
-              .cloneRepository()
-              .setURI(repo.cloneUrl)
-              .setDirectory(directory.toNioPath.toFile)
-              .setBare(true)
-              .setMirror(true)
-              .call()
-              .close()
-          }
-          .adaptError(unavailable(repo))
+        val clone =
+          for {
+            _      <- Files[IO].createDirectories(root / repo.org)
+            token  <- IO(UUID.randomUUID().toString)
+            staging = root / repo.org / s".${repo.name}.git.tmp-$token"
+            _      <- IO
+                   .blocking {
+                     Git
+                       .cloneRepository()
+                       .setURI(repo.cloneUrl)
+                       .setDirectory(staging.toNioPath.toFile)
+                       .setBare(true)
+                       .setMirror(true)
+                       .call()
+                       .close()
+                   }
+                   .adaptError(unavailable(repo))
+                   .onError(_ => Files[IO].deleteRecursively(staging).attempt.void)
+            _ <- Files[IO].exists(directory).ifM(Files[IO].deleteRecursively(directory), IO.unit)
+            _ <- Files[IO]
+                   .move(staging, directory)
+                   .onError(_ => Files[IO].deleteRecursively(staging).attempt.void)
+          } yield ()
 
         val fetch = IO
           .blocking {
@@ -122,9 +174,7 @@ object GitMirrors {
           }
           .adaptError(unavailable(repo))
 
-        val mirrored = Files[IO]
-          .isDirectory(directory)
-          .ifM(fetch, Files[IO].createDirectories(root / repo.org) *> clone)
+        val mirrored = isValidMirror(directory).ifM(fetch, clone)
 
         lockFor(repo.slug).flatMap(_.lock.surround(mirrored)).as(directory)
       }
@@ -149,7 +199,7 @@ object GitMirrors {
       /** `^{commit}` so that a tag resolves to what it points at, and an annotated tag's
         * own object is never mistaken for a commit.
         */
-      private def resolve(repo: MirrorRepo, repository: Repository, sha: String): IO[ObjectId] =
+      private def resolveOption(repository: Repository, sha: String): IO[Option[ObjectId]] =
         IO.blocking(Option(repository.resolve(s"$sha^{commit}")))
           // `resolve` returns null for a ref it cannot find but *throws* for an object id
           // that is not in the repository, and again for a revision it cannot even parse.
@@ -159,10 +209,12 @@ object GitMirrors {
             case _: IncorrectObjectTypeException => None
             case _: RevisionSyntaxException      => None
           }
-          .flatMap {
-            case Some(commit) => IO.pure(commit)
-            case None         => IO.raiseError(GitException(GitError.CommitNotFound(repo.slug, sha)))
-          }
+
+      private def resolve(repo: MirrorRepo, repository: Repository, sha: String): IO[ObjectId] =
+        resolveOption(repository, sha).flatMap {
+          case Some(commit) => IO.pure(commit)
+          case None         => IO.raiseError(GitException(GitError.CommitNotFound(repo.slug, sha)))
+        }
 
       /** The two ways mirroring fails for reasons outside this process: git said no, or
         * the filesystem or network did. Anything else is a bug here and should not be
@@ -202,7 +254,9 @@ object GitMirrors {
 
           Option(TreeWalk.forPath(repository, path, tree)).map { entry =>
             try {
-              if (entry.isSubtree) throw GitException(GitError.NotABlob(repo.slug, path))
+              val mode = entry.getFileMode(0)
+              if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE)
+                throw GitException(GitError.NotABlob(repo.slug, path))
               val id = entry.getObjectId(0)
               (id, ByteVector.view(repository.open(id).getBytes))
             } finally entry.close()

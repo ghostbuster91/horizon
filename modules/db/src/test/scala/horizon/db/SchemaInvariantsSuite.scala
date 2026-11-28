@@ -59,20 +59,20 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
       expect.same(
         SqlState.CheckViolation,
         SqlState.violationOf(rows.snapshot(repo, commitSha = "a1b2c3d"))
-      )
-      expect.same(
-        SqlState.CheckViolation,
-        SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main"))
-      )
-      // Uppercase hex is the same commit spelled differently, and would slip past the
-      // idempotency key just as an abbreviation would. Git writes lowercase.
-      expect.same(
-        SqlState.CheckViolation,
-        SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20))
-      )
-      // SHA-1 and SHA-256 repositories are both acceptable.
-      expect(rows.snapshot(repo, commitSha = "b" * 40) > 0)
-      expect(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
+      ) and
+        expect.same(
+          SqlState.CheckViolation,
+          SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main"))
+        ) and
+        // Uppercase hex is the same commit spelled differently, and would slip past the
+        // idempotency key just as an abbreviation would. Git writes lowercase.
+        expect.same(
+          SqlState.CheckViolation,
+          SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20))
+        ) and
+        // SHA-1 and SHA-256 repositories are both acceptable.
+        expect(rows.snapshot(repo, commitSha = "b" * 40) > 0) and
+        expect(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
     }
   }
 
@@ -114,7 +114,6 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
       val right    = rows.repo("acme", "service-b")
       val leftId   = rows.symbol(sentinel, left)
       val rightId  = rows.symbol(sentinel, right)
-      expect(leftId != rightId)
 
       val (texts, hashes) = database.withConnection { connection =>
         val rowsFound = connection.query(
@@ -124,8 +123,9 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
         )(r => (r.getString(1), r.getString(2)))
         (rowsFound.map(_._1).distinct, rowsFound.map(_._2).distinct)
       }
-      expect.same(Vector(sentinel), texts)
-      expect.same(2, hashes.size)
+      expect(leftId != rightId) and
+        expect.same(Vector(sentinel), texts) and
+        expect.same(2, hashes.size)
     }
   }
 
@@ -140,8 +140,8 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
       val interned  = rows.symbol(guava, consumerA)
       // The second repo interning the same symbol collides on symbol_hash, which is
       // exactly how ingest's batched upsert dedupes it into one row.
-      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.symbol(guava, consumerB)))
-      expect(interned > 0)
+      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.symbol(guava, consumerB))) and
+        expect(interned > 0)
     }
   }
 
@@ -149,11 +149,11 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     // §7 requirement 2: it would otherwise head the onboarding queue forever, and nobody
     // can onboard `.`.
     withRows { rows =>
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg(".", ".")))
-      expect.same(
-        SqlState.CheckViolation,
-        SqlState.violationOf(rows.pkg("maven/com.example/lib", "."))
-      )
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg(".", "."))) and
+        expect.same(
+          SqlState.CheckViolation,
+          SqlState.violationOf(rows.pkg("maven/com.example/lib", "."))
+        )
     }
   }
 
@@ -212,20 +212,20 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
         def remaining(table: String, column: String = "snapshot_id"): Long =
           connection.count(s"SELECT count(*) FROM $table WHERE $column = ?", snapshot)
 
-        expect.same(0L, remaining("document"))
-        expect.same(0L, remaining("definition"))
-        expect.same(0L, remaining("symbol_document"))
-        expect.same(0L, remaining("symbol_relationship"))
-        expect.same(0L, remaining("package_provided_by"))
-        expect.same(0L, remaining("package_consumed_by"))
-        expect.same(0L, remaining("snapshot_warning"))
-        // The shared vocabulary survives: another repo's reference to Integer# still
-        // resolves, and `package` itself is not snapshot-owned.
-        expect.same(
-          2L,
-          connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred)
-        )
-        expect.same(1L, connection.count("SELECT count(*) FROM package WHERE id = ?", library))
+        expect.same(0L, remaining("document")) and
+          expect.same(0L, remaining("definition")) and
+          expect.same(0L, remaining("symbol_document")) and
+          expect.same(0L, remaining("symbol_relationship")) and
+          expect.same(0L, remaining("package_provided_by")) and
+          expect.same(0L, remaining("package_consumed_by")) and
+          expect.same(0L, remaining("snapshot_warning")) and
+          // The shared vocabulary survives: another repo's reference to Integer# still
+          // resolves, and `package` itself is not snapshot-owned.
+          expect.same(
+            2L,
+            connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred)
+          ) and
+          expect.same(1L, connection.count("SELECT count(*) FROM package WHERE id = ?", library))
       }
     }
   }
@@ -235,7 +235,7 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     // partition a repo lands in, but "all of one repo in one place, and the estate spread
     // over several" is the property the design actually rests on.
     withRows { rows =>
-      val placements = (1 to 12).map { n =>
+      val results = (1 to 12).map { n =>
         val repo     = rows.repo("spread", s"repo-$n")
         val snapshot = rows.snapshot(repo, commitSha = Rows.sha(100 + n))
         val document = rows.document(snapshot, "A.java")
@@ -248,10 +248,11 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
             repo
           )(_.getString(1))
         }
-        expect.same(1, partitions.size)
-        partitions.head
+        (expect.same(1, partitions.size), partitions.head)
       }
-      expect(placements.distinct.sizeIs > 1)
+      val singlePartition = results.map(_._1).foldLeft(success)(_ and _)
+      val placements      = results.map(_._2)
+      singlePartition and expect(placements.distinct.sizeIs > 1)
     }
   }
 }

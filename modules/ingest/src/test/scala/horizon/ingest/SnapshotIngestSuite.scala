@@ -302,4 +302,32 @@ object SnapshotIngestSuite extends IOSuite {
       noSha == 1L
     )
   }
+
+  test("a release snapshot writes definitions only: no blobs, no postings, no consumed packages") {
+    for {
+      harness <- IngestHarness.create("ingest_release")
+      summary <- harness.ingest(
+                   IngestHarness.request(
+                     name = "release-lib",
+                     kind = SnapshotKind.Release,
+                     ref = "refs/tags/v1.0.0"
+                   ),
+                   index.documents
+                 )
+      definitions <- harness.count("definition")
+      postings    <- harness.count("symbol_document")
+      consumed    <- harness.count("package_consumed_by")
+      withBlob    <- harness.count("document WHERE occurrence_blob_uri IS NOT NULL")
+      blobs       <- harness.objects.keys
+    } yield expect.all(
+      summary.definitions == globalDefinitions,
+      summary.postings == 0,
+      summary.blobs == 0,
+      definitions == globalDefinitions.toLong,
+      postings == 0L,
+      consumed == 0L,
+      withBlob == 0L,
+      blobs.isEmpty
+    )
+  }
 }

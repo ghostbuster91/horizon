@@ -22,11 +22,11 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
       .getOrElse(unexpected(s"no document ending in $suffix"))
 
   pureTest("the metadata-only leading Index becomes the snapshot identity") {
-    expect.same("scip-java", index.metadata.tool.name)
-    expect(index.metadata.tool.version.nonEmpty)
-    // Kept verbatim, as the build machine wrote it: resolving it against a repo root is
-    // ingest's job (spec §4), and a reader that normalized it would hide the guess.
-    expect(index.metadata.projectRoot.startsWith("file:///"))
+    expect.same("scip-java", index.metadata.tool.name) and
+      expect(index.metadata.tool.version.nonEmpty) and
+      // Kept verbatim, as the build machine wrote it: resolving it against a repo root is
+      // ingest's job (spec §4), and a reader that normalized it would hide the guess.
+      expect(index.metadata.projectRoot.startsWith("file:///"))
   }
 
   pureTest("external_symbols is empty — Horizon is the join (notes §2)") {
@@ -36,10 +36,10 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
   }
 
   pureTest("every document in the stream is read") {
-    expect.same(26, index.documents.size)
-    expect.same(848, index.documents.map(_.occurrences.size).sum)
-    expect.same(276, index.documents.map(_.symbols.size).sum)
-    expect.same(48, index.documents.flatMap(_.symbols).map(_.relationships.size).sum)
+    expect.same(26, index.documents.size) and
+      expect.same(848, index.documents.map(_.occurrences.size).sum) and
+      expect.same(276, index.documents.map(_.symbols.size).sum) and
+      expect.same(48, index.documents.flatMap(_.symbols).map(_.relationships.size).sum)
   }
 
   pureTest("documents carry a language string, not the Language enum (notes §15)") {
@@ -48,14 +48,14 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
 
   pureTest("only the Definition role bit is ever set (notes §5)") {
     val roles = index.documents.flatMap(_.occurrences).map(_.symbolRoles).distinct.sorted
-    expect.same(Vector(0, 1), roles)
-    expect.same(276, index.documents.flatMap(_.occurrences).count(_.isDefinition))
+    expect.same(Vector(0, 1), roles) and
+      expect.same(276, index.documents.flatMap(_.occurrences).count(_.isDefinition))
   }
 
   pureTest("ranges come back as the two typed forms, mostly single-line (notes §6)") {
     val ranges = index.documents.flatMap(_.occurrences).map(_.range)
-    expect.same(842, ranges.count(_.isSingleLine))
-    expect.same(6, ranges.count(!_.isSingleLine))
+    expect.same(842, ranges.count(_.isSingleLine)) and
+      expect.same(6, ranges.count(!_.isSingleLine))
   }
 
   pureTest("a multi-line range keeps both of its lines") {
@@ -63,24 +63,24 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     // it generates is attributed to the same multi-line range.
     val multiLine = document("minimized/LombokBuilder.java").occurrences
       .filterNot(_.range.isSingleLine)
-    expect.same(6, multiLine.size)
-    expect.same(
-      ScipRange(startLine = 2, startCharacter = 15, endLine = 3, endCharacter = 11),
-      multiLine.head.range
-    )
-    expect.same("scip-java maven . . minimized/Hello#HelloBuilder#", multiLine.head.symbol)
+    expect.same(6, multiLine.size) and
+      expect.same(
+        ScipRange(startLine = 2, startCharacter = 15, endLine = 3, endCharacter = 11),
+        multiLine.head.range
+      ) and
+      expect.same("scip-java maven . . minimized/Hello#HelloBuilder#", multiLine.head.symbol)
   }
 
   pureTest("a definition occurrence carries its symbol, role and enclosing range") {
-    val occurrences = document("minimized/Methods.java").occurrences
-    expect.same(48, occurrences.size)
+    val occurrences     = document("minimized/Methods.java").occurrences
     val classDefinition = occurrences.head
-    expect.same("scip-java maven . . minimized/Methods#", classDefinition.symbol)
-    expect.same(ScipRange(2, 13, 2, 20), classDefinition.range)
-    expect(classDefinition.isDefinition)
-    // The class body, which is what makes "jump to the definition and show its extent"
-    // possible without re-parsing the source.
-    expect.same(Some(ScipRange(2, 0, 27, 1)), classDefinition.enclosingRange)
+    expect.same(48, occurrences.size) and
+      expect.same("scip-java maven . . minimized/Methods#", classDefinition.symbol) and
+      expect.same(ScipRange(2, 13, 2, 20), classDefinition.range) and
+      expect(classDefinition.isDefinition) and
+      // The class body, which is what makes "jump to the definition and show its extent"
+      // possible without re-parsing the source.
+      expect.same(Some(ScipRange(2, 0, 27, 1)), classDefinition.enclosingRange)
   }
 
   pureTest("a reference into a dependency carries full coordinates and no enclosing range") {
@@ -90,22 +90,22 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     val jdkReference = document("minimized/Methods.java").occurrences
       .find(_.symbol.contains("java/lang/String#"))
       .getOrElse(unexpected("no reference to java/lang/String#"))
-    expect.same("scip-java maven jdk 21 java/lang/String#", jdkReference.symbol)
-    expect(!jdkReference.isDefinition)
-    expect.same(None, jdkReference.enclosingRange)
+    expect.same("scip-java maven jdk 21 java/lang/String#", jdkReference.symbol) and
+      expect(!jdkReference.isDefinition) and
+      expect.same(None, jdkReference.enclosingRange)
   }
 
   pureTest("SymbolInformation keeps the numeric kind, display name and signature (notes §14)") {
     val symbols = document("minimized/Methods.java").symbols
-    expect.same(18, symbols.size)
     val methods = symbols
       .find(_.symbol == "scip-java maven . . minimized/Methods#")
       .getOrElse(unexpected("no SymbolInformation for minimized/Methods#"))
-    expect.same(7, methods.kindNum)
-    expect.same(Some("Methods"), methods.displayName)
-    expect.same(Some("public class Methods"), methods.signature)
-    expect.same(Vector.empty, methods.documentation)
-    expect.same(Vector.empty, methods.relationships)
+    expect.same(18, symbols.size) and
+      expect.same(7, methods.kindNum) and
+      expect.same(Some("Methods"), methods.displayName) and
+      expect.same(Some("public class Methods"), methods.signature) and
+      expect.same(Vector.empty, methods.documentation) and
+      expect.same(Vector.empty, methods.relationships)
   }
 
   pureTest("overloads are distinguished only by their (+N) ordinal (notes §12)") {
@@ -146,9 +146,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     val local = document("minimized/Methods.java").symbols
       .find(_.symbol == "local 0")
       .getOrElse(unexpected("no SymbolInformation for local 0"))
-    expect.same(Some("value"), local.displayName)
-    expect.same(Some("int value"), local.signature)
-    expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
+    expect.same(Some("value"), local.displayName) and
+      expect.same(Some("int value"), local.signature) and
+      expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
   }
 
   pureTest("relationships model supertypes, overrides and the synthesized inverses (notes §13)") {
@@ -157,6 +157,14 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     val subclass = overrides
       .find(_.symbol == "scip-java maven . . minimized/Overrides#Child#")
       .getOrElse(unexpected("no SymbolInformation for Overrides#Child#"))
+
+    // An override is is_implementation *and* is_reference, and the aggregator also writes
+    // the inverse edge (parent -> child), which is what makes find-implementations work
+    // without a recursive query.
+    val parentMethod = overrides
+      .find(_.symbol == "scip-java maven . . minimized/Overrides#stuff().")
+      .getOrElse(unexpected("no SymbolInformation for Overrides#stuff()."))
+
     expect.same(
       Vector(
         Relationship(
@@ -168,26 +176,19 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
         )
       ),
       subclass.relationships
-    )
-
-    // An override is is_implementation *and* is_reference, and the aggregator also writes
-    // the inverse edge (parent -> child), which is what makes find-implementations work
-    // without a recursive query.
-    val parentMethod = overrides
-      .find(_.symbol == "scip-java maven . . minimized/Overrides#stuff().")
-      .getOrElse(unexpected("no SymbolInformation for Overrides#stuff()."))
-    expect.same(
-      Vector(
-        Relationship(
-          symbol = "scip-java maven . . minimized/Overrides#Child#stuff().",
-          isReference = true,
-          isImplementation = true,
-          isTypeDefinition = false,
-          isDefinition = false
-        )
-      ),
-      parentMethod.relationships
-    )
+    ) and
+      expect.same(
+        Vector(
+          Relationship(
+            symbol = "scip-java maven . . minimized/Overrides#Child#stuff().",
+            isReference = true,
+            isImplementation = true,
+            isTypeDefinition = false,
+            isDefinition = false
+          )
+        ),
+        parentMethod.relationships
+      )
   }
 
   pureTest("documentation is read when the source had javadoc") {
@@ -200,8 +201,8 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
   pureTest("Document.text is surfaced when the build enabled it (notes §4)") {
     // Horizon reads contents from the git mirror regardless — but the field being
     // readable keeps the door open for the blob-sha cross-check of spec §4.
-    expect.same(26, index.documents.count(_.text.isDefined))
-    expect(document("minimized/Methods.java").text.exists(_.contains("class Methods")))
+    expect.same(26, index.documents.count(_.text.isDefined)) and
+      expect(document("minimized/Methods.java").text.exists(_.contains("class Methods")))
   }
 
   test("documents are pulled one at a time, not materialized up front") {

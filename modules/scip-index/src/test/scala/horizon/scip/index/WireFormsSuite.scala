@@ -67,9 +67,9 @@ object WireFormsSuite extends SimpleIOSuite {
     val error = readError(metadata, documentOf("Foo.java", packedRange(Seq(1, 2))))
     error match {
       case ScipIndexError.UnreadableRange(path, at, _, detail) =>
-        expect.same("Foo.java", path)
-        expect.same(0, at)
-        expect.same("packed range has 2 values, expected 3 or 4", detail)
+        expect.same("Foo.java", path) and
+          expect.same(0, at) and
+          expect.same("packed range has 2 values, expected 3 or 4", detail)
       case other => unexpected(s"expected UnreadableRange, got $other")
     }
   }
@@ -187,14 +187,14 @@ object WireFormsSuite extends SimpleIOSuite {
           )
       )
       .build
-    val read = this.read(metadata, document)
-    expect.same(None, read.language)
-    expect.same(None, read.text)
+    val read   = this.read(metadata, document)
     val symbol = read.symbols.head
-    expect.same(None, symbol.displayName)
-    expect.same(None, symbol.signature)
-    expect.same(None, symbol.enclosingSymbol)
-    expect.same(Vector.empty, symbol.documentation)
+    expect.same(None, read.language) and
+      expect.same(None, read.text) and
+      expect.same(None, symbol.displayName) and
+      expect.same(None, symbol.signature) and
+      expect.same(None, symbol.enclosingSymbol) and
+      expect.same(Vector.empty, symbol.documentation)
   }
 
   pureTest("an unrecognised kind number survives ingest (notes §14)") {

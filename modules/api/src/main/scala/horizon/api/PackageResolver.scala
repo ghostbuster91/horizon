@@ -74,11 +74,35 @@ object PackageResolver {
           Row(id, name, version, consumerSnapshots.toInt, consumerRepos.toInt)
       }
 
-    // Keyset over the view's own ranking: strictly fewer consumer repos, or the same
-    // count with a higher package id (the tie-break `ORDER BY` uses).
+    // Spec §5: filter visibility in SQL before counting so private repositories never
+    // contribute to `consumer_repos`/`consumer_snapshots` or reveal private-only packages.
+    // Both consumer and provider sides filter `visibility <> 'private'` so the onboarding
+    // queue agrees with what the viewer's navigation can actually reach (spec §7).
     val page: skunk.Query[(Int, Int, Long, Int), Row] =
-      sql"""SELECT package_id, name, version, consumer_snapshots, consumer_repos
-              FROM unprovided_package
+      sql"""WITH visible_unprovided AS (
+              SELECT p.id                                AS package_id,
+                     p.name,
+                     p.version,
+                     count(DISTINCT consumer.id)         AS consumer_snapshots,
+                     count(DISTINCT consumer.repo_id)    AS consumer_repos
+                FROM package p
+                JOIN package_consumed_by pc ON pc.package_id = p.id
+                JOIN snapshot consumer      ON consumer.id = pc.snapshot_id AND consumer.status = 'ready'
+                JOIN repo consumer_repo     ON consumer_repo.id = consumer.repo_id
+                                           AND consumer_repo.visibility <> 'private'
+               WHERE p.name <> 'jdk'
+                 AND NOT EXISTS (
+                     SELECT 1
+                       FROM package_provided_by pp
+                       JOIN snapshot provider  ON provider.id = pp.snapshot_id AND provider.status = 'ready'
+                       JOIN repo provider_repo ON provider_repo.id = provider.repo_id
+                                              AND provider_repo.visibility <> 'private'
+                      WHERE pp.package_id = p.id
+                 )
+               GROUP BY p.id, p.name, p.version
+            )
+            SELECT package_id, name, version, consumer_snapshots, consumer_repos
+              FROM visible_unprovided
              WHERE consumer_repos < $int4
                 OR (consumer_repos = $int4 AND package_id > $int8)
              ORDER BY consumer_repos DESC, package_id

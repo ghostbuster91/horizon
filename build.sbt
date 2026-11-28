@@ -23,6 +23,7 @@ ThisBuild / scalacOptions ++= Seq(
   "-Werror",
   "-Wunused:all",
   "-Wvalue-discard",
+  "-Wnonunit-statement",
   "-Wimplausible-patterns"
 )
 

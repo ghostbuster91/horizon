@@ -6,8 +6,8 @@ import horizon.auth.AuthenticatedSession
   * bearer token for CI (spec §5's two authentication paths). Unvalidated in the `Bearer`
   * case: a bearer credential can be either a GHE Actions OIDC token or a scoped upload
   * token fallback, and which one it is (and which repository it authorizes) is only
-  * decidable once a mutation names the repository it is for — see
-  * `horizon.api.resolvers.IngestMutations`, the one place that actually validates it.
+  * decidable once an ingest operation names the repository it is for — see
+  * [[IngestResolver]], the one place that actually validates it.
   */
 enum RequestIdentity {
   case Human(session: AuthenticatedSession)
@@ -26,9 +26,7 @@ enum RequestIdentity {
 final case class ViewerContext(identity: RequestIdentity) {
 
   /** Spec §6's operational rule: "persisted queries for the frontend; ad-hoc queries only
-    * for authenticated humans, at a lower rate limit." The rate limit itself is a seam —
-    * see `horizon.api.PersistedQueriesWrapper` — but the identity gate is enforced here,
-    * once, rather than at every call site that might otherwise forget it.
+    * for authenticated humans, at a lower rate limit." Enforced in [[GraphQLApi]].
     */
   def adHocQueriesAllowed: Boolean = identity match {
     case RequestIdentity.Human(_) => true

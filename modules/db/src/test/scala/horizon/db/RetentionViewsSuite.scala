@@ -70,7 +70,7 @@ object RetentionViewsSuite extends SimpleIOSuite {
         rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(2), status = "failed")
       rows.consumes(library, consumer)
       rows.provides(library, failed)
-      expect.same(1L, connection.count("SELECT count(*) FROM unprovided_package"))
+      val whileFailed = expect.same(1L, connection.count("SELECT count(*) FROM unprovided_package"))
 
       // Once a ready snapshot provides it, it leaves the queue.
       val ready = rows.snapshot(
@@ -80,7 +80,7 @@ object RetentionViewsSuite extends SimpleIOSuite {
         ref = "refs/tags/v1.0.0"
       )
       rows.provides(library, ready)
-      expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
+      whileFailed and expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
     }
   }
 
@@ -126,13 +126,17 @@ object RetentionViewsSuite extends SimpleIOSuite {
       def droppable(): Vector[String] =
         connection.query("SELECT ref FROM droppable_release_snapshot ORDER BY ref")(_.getString(1))
 
-      expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0"), droppable())
-      expect(!droppable().contains("refs/heads/main"))
-      expect(head > 0 && providesNothing > 0)
+      val before =
+        expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0"), droppable()) and
+          expect(!droppable().contains("refs/heads/main")) and
+          expect(head > 0 && providesNothing > 0)
 
       // The laggard moves on: nothing consumes 1.0.0 any more, so its release is droppable.
       val _ = connection.exec("DELETE FROM package_consumed_by WHERE snapshot_id = ?", laggard)
-      expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0", "refs/tags/v1.0.0"), droppable())
+      before and expect.same(
+        Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0", "refs/tags/v1.0.0"),
+        droppable()
+      )
     }
   }
 
@@ -178,6 +182,29 @@ object RetentionViewsSuite extends SimpleIOSuite {
       rows.provides(library, release)
       rows.consumes(library, release)
       expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
+    }
+  }
+
+  pureTest("an in-flight release snapshot is never reported as droppable") {
+    val database = TestPostgres.migrated("droppable_ingesting")
+    database.withConnection { connection =>
+      val rows = Rows(connection)
+      val repo = rows.repo("acme", "in-flight")
+      val _    = rows.snapshot(
+        repo,
+        commitSha = Rows.sha(1),
+        kind = "release",
+        ref = "refs/tags/v1.0.0",
+        status = "ingesting"
+      )
+      val _ = rows.snapshot(
+        repo,
+        commitSha = Rows.sha(2),
+        kind = "release",
+        ref = "refs/tags/v1.0.1",
+        status = "pending"
+      )
+      expect.same(0L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
     }
   }
 }

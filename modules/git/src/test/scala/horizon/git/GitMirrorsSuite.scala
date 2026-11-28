@@ -167,6 +167,30 @@ object GitMirrorsSuite extends IOSuite {
       }
   }
 
+  test("an already-mirrored commit is served locally without touching upstream") { mirrored =>
+    val upstream = mirrored.upstream
+    freshMirrors.use { onDisk =>
+      val deadRemote =
+        upstream.repo.copy(cloneUrl = "file:///nonexistent/should-not-be-fetched.git")
+      for {
+        _     <- onDisk.open(upstream.repo, upstream.firstCommit).use(_.blob("README.md"))
+        local <- onDisk.open(deadRemote, upstream.firstCommit).use(_.contents("README.md"))
+      } yield expect.same(Some("first\n"), local.flatMap(_.decodeUtf8.toOption))
+    }
+  }
+
+  test("a failed initial clone does not leave behind a wedged mirror directory") { mirrored =>
+    val upstream = mirrored.upstream
+    freshMirrors.use { onDisk =>
+      val badRemote = upstream.repo.copy(cloneUrl = "file:///nonexistent/broken-clone.git")
+      for {
+        failed    <- onDisk.open(badRemote, upstream.firstCommit).use(_ => IO.unit).attempt
+        recovered <- onDisk.open(upstream.repo, upstream.firstCommit).use(_.contents("README.md"))
+      } yield expect(failed.isLeft) and
+        expect.same(Some("first\n"), recovered.flatMap(_.decodeUtf8.toOption))
+    }
+  }
+
   /** Mirrors over a directory of their own, deleted with the resource. */
   private def freshMirrors: Resource[IO, GitMirrors[IO]] =
     Upstream.tempRoot.evalMap(GitMirrors.instance)

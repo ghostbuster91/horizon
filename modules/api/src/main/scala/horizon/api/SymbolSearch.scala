@@ -32,17 +32,37 @@ object SymbolSearch {
   private final case class Row(hash: Digest128, text: String)
 
   private def fetch(env: Env, args: SearchSymbolsArgs): IO[List[Row]] = {
-    val limit = Pagination.pageSize(args.first)
-    env.resources.pool.use(session =>
-      session.execute(Statements.search)((args.query, args.query, limit))
-    )
+    val trimmed = args.query.trim
+    if trimmed.isEmpty then IO.pure(Nil)
+    else {
+      val limit   = Pagination.pageSize(args.first)
+      val escaped = escapeLike(trimmed)
+      env.resources.pool.use(session =>
+        session.execute(Statements.search)((escaped, trimmed, limit))
+      )
+    }
   }
 
+  private def escapeLike(raw: String): String =
+    raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
   private object Statements {
+    // Only surface symbols defined in at least one ready, non-private snapshot so private
+    // repositories' symbol names and package coordinates never leak (spec §5).
     val search: skunk.Query[(String, String, Int), Row] =
-      sql"""SELECT symbol_hash, symbol_text FROM symbol
-             WHERE display_name ILIKE '%' || $text || '%'
-             ORDER BY similarity(display_name, $text) DESC
+      sql"""SELECT sym.symbol_hash, sym.symbol_text
+              FROM symbol sym
+             WHERE sym.display_name ILIKE '%' || $text || '%' ESCAPE '\'
+               AND EXISTS (
+                   SELECT 1
+                     FROM definition d
+                     JOIN snapshot s ON s.id = d.snapshot_id
+                     JOIN repo r ON r.id = s.repo_id
+                    WHERE d.symbol_id = sym.id
+                      AND s.status = 'ready'
+                      AND r.visibility <> 'private'
+               )
+             ORDER BY similarity(sym.display_name, $text) DESC
              LIMIT $int4"""
         .query(Codecs.digest128 *: text)
         .map { case (hash, symbolText) => Row(hash, symbolText) }

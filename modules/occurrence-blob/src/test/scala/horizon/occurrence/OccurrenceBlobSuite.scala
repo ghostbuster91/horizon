@@ -39,8 +39,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
   pureTest("the round trip covers the whole fixture, not a lucky subset") {
     // Guards against the suite above passing because `of` quietly produced nothing.
     val contents = index.documents.map(OccurrenceBlobContents.of)
-    expect.same(848, contents.map(_.occurrences.size).sum)
-    expect.same(75, contents.map(_.localSymbols.size).sum)
+    expect.same(848, contents.map(_.occurrences.size).sum) and
+      expect.same(75, contents.map(_.localSymbols.size).sum)
   }
 
   pureTest("global symbol metadata is not duplicated into the blob") {
@@ -51,11 +51,11 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     expect.same(
       Vector("local 0", "local 1", "local 10"),
       contents.localSymbols.map(_.symbol).sorted.take(3)
-    )
-    expect(contents.localSymbols.forall(_.symbol.startsWith("local ")))
-    // The occurrences themselves keep every symbol, local and global alike — they are the
-    // only record of where anything appears in this file.
-    expect(contents.occurrences.exists(_.symbol.contains("java/lang/String#")))
+    ) and
+      expect(contents.localSymbols.forall(_.symbol.startsWith("local "))) and
+      // The occurrences themselves keep every symbol, local and global alike — they are the
+      // only record of where anything appears in this file.
+      expect(contents.occurrences.exists(_.symbol.contains("java/lang/String#")))
   }
 
   pureTest("a local's metadata survives, because nothing else stores it") {
@@ -66,10 +66,10 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     val local    = decoded.localSymbols
       .find(_.symbol == "local 0")
       .getOrElse(unexpected("local 0 did not survive the round trip"))
-    expect.same(Some("value"), local.displayName)
-    expect.same(Some("int value"), local.signature)
-    expect.same(0, local.kindNum)
-    expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
+    expect.same(Some("value"), local.displayName) and
+      expect.same(Some("int value"), local.signature) and
+      expect.same(0, local.kindNum) and
+      expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
   }
 
   pureTest("locals carry relationships too, and they survive") {
@@ -80,8 +80,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
       .map(OccurrenceBlobContents.of)
       .flatMap(contents => roundTrip(contents).localSymbols)
       .filter(_.relationships.nonEmpty)
-    expect.same(5, withRelationships.size)
-    expect(withRelationships.flatMap(_.relationships).exists(_.isImplementation))
+    expect.same(5, withRelationships.size) and
+      expect(withRelationships.flatMap(_.relationships).exists(_.isImplementation))
   }
 
   pureTest("enclosing ranges survive in both directions") {
@@ -96,23 +96,22 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
       .flatMap(occurrence =>
         occurrence.enclosingRange.map(occurrence.range.startLine -> _.startLine)
       )
-    expect.same(216, enclosing.count((occurrence, range) => range == occurrence))
-    expect.same(33, enclosing.count((occurrence, range) => range < occurrence))
-    expect.same(0, enclosing.count((occurrence, range) => range > occurrence))
-
     val methods = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same(
-      Some(ScipRange(2, 0, 27, 1)),
-      methods.occurrences
-        .find(_.symbol == "scip-java maven . . minimized/Methods#")
-        .flatMap(_.enclosingRange)
-    )
+    expect.same(216, enclosing.count((occurrence, range) => range == occurrence)) and
+      expect.same(33, enclosing.count((occurrence, range) => range < occurrence)) and
+      expect.same(0, enclosing.count((occurrence, range) => range > occurrence)) and
+      expect.same(
+        Some(ScipRange(2, 0, 27, 1)),
+        methods.occurrences
+          .find(_.symbol == "scip-java maven . . minimized/Methods#")
+          .flatMap(_.enclosingRange)
+      )
   }
 
   pureTest("multi-line occurrence ranges survive") {
     val decoded = roundTrip(OccurrenceBlobContents.of(document("minimized/LombokBuilder.java")))
-    expect.same(6, decoded.occurrences.count(!_.range.isSingleLine))
-    expect(decoded.occurrences.exists(_.range == ScipRange(2, 15, 3, 11)))
+    expect.same(6, decoded.occurrences.count(!_.range.isSingleLine)) and
+      expect(decoded.occurrences.exists(_.range == ScipRange(2, 15, 3, 11)))
   }
 
   pureTest("the encoding is a deterministic function of the document") {
@@ -128,8 +127,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // order within a document is not promised either, so the format canonicalizes it.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
     val shuffled = contents.copy(occurrences = contents.occurrences.reverse)
-    expect.same(OccurrenceBlob.encode(contents), OccurrenceBlob.encode(shuffled))
-    expect.same(roundTrip(contents).occurrences, roundTrip(shuffled).occurrences)
+    expect.same(OccurrenceBlob.encode(contents), OccurrenceBlob.encode(shuffled)) and
+      expect.same(roundTrip(contents).occurrences, roundTrip(shuffled).occurrences)
   }
 
   pureTest("the framing is pinned: changing it is a migration") {
@@ -143,10 +142,10 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
 
   pureTest("the header is readable without decompressing anything") {
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same(OccurrenceBlob.Magic, blob.take(4))
-    expect.same(OccurrenceBlob.FormatVersion, blob(4))
-    // zstd earned its place on this document.
-    expect.same(1.toByte, blob(5))
+    expect.same(OccurrenceBlob.Magic, blob.take(4)) and
+      expect.same(OccurrenceBlob.FormatVersion, blob(4)) and
+      // zstd earned its place on this document.
+      expect.same(1.toByte, blob(5))
   }
 
   pureTest("compression is skipped when it would make the blob bigger") {
@@ -158,8 +157,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
       localSymbols = Vector.empty
     )
     val blob = OccurrenceBlob.encode(tiny)
-    expect.same(0.toByte, blob(5))
-    expect.same(Right(tiny), OccurrenceBlob.decode(blob))
+    expect.same(0.toByte, blob(5)) and
+      expect.same(Right(tiny), OccurrenceBlob.decode(blob))
   }
 
   pureTest("an empty document is a valid blob") {
@@ -171,26 +170,29 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
   pureTest("occurrences can be read for one viewport (spec §6)") {
     val decoded  = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
     val viewport = decoded.inLines(7, 9)
-    expect(viewport.nonEmpty)
-    expect(
-      viewport.forall(occurrence =>
-        occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9
-      )
-    )
-    expect.same(
-      decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9),
-      viewport.size
-    )
-    expect.same(Vector.empty, decoded.inLines(1000, 2000))
-    expect.same(decoded.occurrences.size, decoded.inLines(0, 10000).size)
+    expect(viewport.nonEmpty) and
+      expect(
+        viewport.forall(occurrence =>
+          occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9
+        )
+      ) and
+      expect.same(
+        decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9),
+        viewport.size
+      ) and
+      expect.same(Vector.empty, decoded.inLines(1000, 2000)) and
+      expect.same(decoded.occurrences.size, decoded.inLines(0, 10000).size)
   }
 
   pureTest("something that is not a blob is refused, not guessed at") {
-    expect.same(Left(OccurrenceBlobError.NotABlob), OccurrenceBlob.decode(ByteVector.fill(32)(7)))
     expect.same(
-      Left(OccurrenceBlobError.Malformed("shorter than a header")),
-      OccurrenceBlob.decode(ByteVector.empty)
-    )
+      Left(OccurrenceBlobError.NotABlob),
+      OccurrenceBlob.decode(ByteVector.fill(32)(7))
+    ) and
+      expect.same(
+        Left(OccurrenceBlobError.Malformed("shorter than a header")),
+        OccurrenceBlob.decode(ByteVector.empty)
+      )
   }
 
   pureTest("a blob from a newer format says so rather than reporting corruption") {
@@ -241,6 +243,33 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     val payload = (vint.encode(0).require ++ vint.encode(Int.MaxValue).require).bytes
     val decoded = OccurrenceBlob.decode(uncompressed(payload))
     expect(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]))
+  }
+
+  pureTest("a corrupt header payloadSize cannot OOM the zstd decoder") {
+    val valid       = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
+    val hugeHeader  = valid.take(6) ++ ByteVector.fromInt(Int.MaxValue) ++ valid.drop(10)
+    val negHeader   = valid.take(6) ++ ByteVector.fromInt(-1) ++ valid.drop(10)
+    val rawMismatch =
+      OccurrenceBlob.Magic ++ ByteVector(OccurrenceBlob.FormatVersion, 0) ++
+        ByteVector.fromInt(999) ++ ByteVector(1, 2, 3)
+    val validBody = OccurrenceBlob.body(OccurrenceBlobContents(Vector.empty, Vector.empty))
+    val trailing  = uncompressed(validBody ++ ByteVector(0x42))
+
+    expect(
+      OccurrenceBlob.decode(hugeHeader).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
+    ) and
+      expect(
+        OccurrenceBlob.decode(negHeader).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
+      ) and
+      expect(
+        OccurrenceBlob
+          .decode(rawMismatch)
+          .left
+          .exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
+      ) and
+      expect(
+        OccurrenceBlob.decode(trailing).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
+      )
   }
 
   /** A blob carrying `payload` with compression switched off, for the cases a correct

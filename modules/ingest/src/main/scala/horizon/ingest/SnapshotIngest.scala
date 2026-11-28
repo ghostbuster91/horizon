@@ -59,7 +59,7 @@ final class SnapshotIngest private (
                  .evalMap(document => writeDocument(writer, request, repo, snapshot, git, document))
                  .compile
                  .foldMonoid
-      _ <- linkPackages(writer, snapshot, tally)
+      _ <- linkPackages(writer, request.kind, snapshot, tally)
       _ <- writer.markReady(snapshot, repo, request.ref, tally.sentinelRatio)
     } yield IngestSummary(
       documents = tally.documents,
@@ -86,11 +86,10 @@ final class SnapshotIngest private (
       git: GitSnapshot[IO],
       document: ScipDocument
   ): IO[Tally] = {
-    val contents = OccurrenceBlobContents.of(document)
-    val parsed   = ParsedDocument.of(document, repo)
+    val parsed = ParsedDocument.of(document, repo)
 
     for {
-      blobUri <- storeBlob(request.kind, snapshot, document, contents)
+      blobUri <- storeBlob(request.kind, snapshot, document)
       gitBlob <- git.blob(document.relativePath)
       tally   <- writer.transact {
                  for {
@@ -143,15 +142,14 @@ final class SnapshotIngest private (
   private def storeBlob(
       kind: SnapshotKind,
       snapshot: SnapshotId,
-      document: ScipDocument,
-      contents: OccurrenceBlobContents
+      document: ScipDocument
   ): IO[Option[String]] =
     if kind == SnapshotKind.Release then IO.pure(None)
     else
       objects
         .put(
           ObjectKeys.occurrenceBlob(snapshot.value, document.relativePath),
-          OccurrenceBlob.encode(contents)
+          OccurrenceBlob.encode(OccurrenceBlobContents.of(document))
         )
         .map(uri => Some(uri.render))
 
@@ -162,10 +160,22 @@ final class SnapshotIngest private (
     * rejects it outright so that the onboarding queue of §7 stays actionable. A symbol
     * both defined and referenced here counts as provided only: "consumes" should mean a
     * dependency, not a repository's own code.
+    *
+    * Release snapshots populate `package_provided_by` only (spec §3): recording
+    * `package_consumed_by` for a release would cause historical releases to pin their own
+    * dependencies indefinitely in `droppable_release_snapshot` and pollute
+    * `unprovided_package`.
     */
-  private def linkPackages(writer: SnapshotWriter, snapshot: SnapshotId, tally: Tally): IO[Unit] = {
+  private def linkPackages(
+      writer: SnapshotWriter,
+      kind: SnapshotKind,
+      snapshot: SnapshotId,
+      tally: Tally
+  ): IO[Unit] = {
     val provided = tally.provided.toVector
-    val consumed = (tally.consumed -- tally.provided).toVector
+    val consumed =
+      if kind == SnapshotKind.Release then Vector.empty
+      else (tally.consumed -- tally.provided).toVector
     for {
       ids <- writer.upsertPackages(provided ++ consumed)
       _   <- writer.linkPackages(

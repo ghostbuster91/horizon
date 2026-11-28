@@ -22,7 +22,10 @@ object ViewerLayer {
   def fromRequest(request: Request[Task], resources: AppResources): TaskLayer[ViewerContext] =
     ZLayer.fromZIO(resolve(request, resources))
 
-  private def resolve(request: Request[Task], resources: AppResources): Task[ViewerContext] = {
+  private[http] def resolve(
+      request: Request[Task],
+      resources: AppResources
+  ): Task[ViewerContext] = {
     val cookie = request.cookies.find(_.name == SessionCookieName).map(_.content)
     val bearer = request.headers.get[Authorization].collect {
       case Authorization(Credentials.Token(AuthScheme.Bearer, token)) => token

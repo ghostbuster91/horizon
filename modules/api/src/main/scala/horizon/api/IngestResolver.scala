@@ -63,7 +63,9 @@ object IngestResolver {
       args: IngestJobArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[IngestJob]] =
-    ZQuery.fromZIO(Bridge.task(loadJob(env, args.id))(using env.resources.ioRuntime))
+    ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
+      ZQuery.fromZIO(Bridge.task(loadJob(viewer, env, args.id))(using env.resources.ioRuntime))
+    }
 
   private def create(
       viewer: ViewerContext,
@@ -78,27 +80,49 @@ object IngestResolver {
       defaultBranch = input.repo.defaultBranch,
       visibility = Mappings.visibility(input.repo.visibility)
     )
-    val expectedRepo = s"${input.repo.org}/${input.repo.name}"
-    env.resources.pool.use { session =>
-      val uploads = IndexUploads.sql(session, env.resources.objects)
-      for {
-        repoId  <- horizon.ingest.SnapshotWriter.sql(session).upsertRepo(coordinates)
-        _       <- authorizeCi(env, session, viewer.identity, repoId, expectedRepo)
-        created <- uploads.create(
-                     coordinates,
-                     input.commitSha,
-                     input.ref,
-                     Mappings.snapshotKind(input.kind),
-                     input.toolName,
-                     input.sizeBytes.toLong,
-                     PresignTtl
-                   )
-      } yield IndexUpload(
-        created.id.value.toString,
-        created.presigned.url,
-        created.presigned.expiresAt
-      )
-    }
+    for {
+      _       <- validateCreateInput(input)
+      created <- env.resources.pool.use { session =>
+                   val uploads = IndexUploads.sql(session, env.resources.objects)
+                   // Authorize *before* touching the `repo` table: `upsertRepo` updates
+                   // visibility and clone_url on conflict, so running it beforehand would
+                   // let an unauthorized caller declassify a private repo or overwrite its
+                   // clone URL even when authorization rejects the request.
+                   authorizeCiForRepo(
+                     env,
+                     session,
+                     viewer.identity,
+                     input.repo.org,
+                     input.repo.name
+                   ) *>
+                     uploads.create(
+                       coordinates,
+                       input.commitSha,
+                       input.ref,
+                       Mappings.snapshotKind(input.kind),
+                       input.toolName,
+                       input.sizeBytes.toLong,
+                       PresignTtl
+                     )
+                 }
+    } yield IndexUpload(
+      created.id.value.toString,
+      created.presigned.url,
+      created.presigned.expiresAt
+    )
+  }
+
+  private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] = {
+    val cloneUrl = input.repo.cloneUrl
+    val validUrl =
+      cloneUrl.startsWith("https://") ||
+        cloneUrl.startsWith("http://") ||
+        cloneUrl.startsWith("ssh://") ||
+        cloneUrl.startsWith("git@")
+    if input.sizeBytes <= 0 then IO.raiseError(GraphQLError("sizeBytes must be positive"))
+    else if !validUrl then
+      IO.raiseError(GraphQLError("cloneUrl must use an https, http, or ssh git URL"))
+    else IO.unit
   }
 
   private def finalize(
@@ -111,9 +135,15 @@ object IngestResolver {
       job      <- env.resources.pool.use { session =>
                val uploads = IndexUploads.sql(session, env.resources.objects)
                for {
-                 row     <- uploads.load(uploadId)
+                 row <- uploads.loadOption(uploadId).flatMap {
+                          case Some(found) => IO.pure(found)
+                          case None        =>
+                            IO.raiseError(
+                              GraphQLError(describe(horizon.ingest.FinalizeError.UploadNotFound))
+                            )
+                        }
                  expected = s"${row.repo.org}/${row.repo.name}"
-                 _       <- authorizeCi(env, session, viewer.identity, row.repoId, expected)
+                 _       <- authorizeCi(env, session, viewer.identity, Some(row.repoId), expected)
                  result  <- uploads.finalize(uploadId)
                  jobId   <- result match {
                             case Right(id)     => IO.pure(id)
@@ -123,27 +153,28 @@ object IngestResolver {
                } yield loaded
              }
       result <- job match {
-                  case Some(row) => IO.pure(toJob(row, env))
+                  case Some(row) => IO.pure(toJob(row, allowPrivateSnapshot = true, env))
                   case None      =>
                     IO.raiseError(GraphQLError("ingest job vanished immediately after creation"))
                 }
     } yield result
 
-  private def authorizeCi(
+  private def authorizeCiForRepo(
       env: Env,
       session: skunk.Session[IO],
       identity: RequestIdentity,
-      repoId: RepoId,
-      expectedRepo: String
-  ): IO[Unit] =
+      org: String,
+      name: String
+  ): IO[Unit] = {
+    val expectedRepo = s"$org/$name"
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
           case Right(_)   => IO.unit
           case Left(oidc) =>
-            UploadTokens.sql(session).verify(token, repoId).flatMap {
-              case Some(_) => IO.unit
-              case None    =>
+            session.option(Statements.findRepoId)((org, name)).flatMap {
+              case Some(repoId) => verifyUploadToken(session, token, repoId, expectedRepo, oidc)
+              case None         =>
                 IO.raiseError(
                   GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
                 )
@@ -152,6 +183,48 @@ object IngestResolver {
       case _ =>
         IO.raiseError(
           GraphQLError("CI uploads require a CI credential (OIDC token or upload token)")
+        )
+    }
+  }
+
+  private def authorizeCi(
+      env: Env,
+      session: skunk.Session[IO],
+      identity: RequestIdentity,
+      repoId: Option[RepoId],
+      expectedRepo: String
+  ): IO[Unit] =
+    identity match {
+      case RequestIdentity.Bearer(token) =>
+        env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
+          case Right(_)   => IO.unit
+          case Left(oidc) =>
+            repoId match {
+              case Some(id) => verifyUploadToken(session, token, id, expectedRepo, oidc)
+              case None     =>
+                IO.raiseError(
+                  GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
+                )
+            }
+        }
+      case _ =>
+        IO.raiseError(
+          GraphQLError("CI uploads require a CI credential (OIDC token or upload token)")
+        )
+    }
+
+  private def verifyUploadToken(
+      session: skunk.Session[IO],
+      token: String,
+      repoId: RepoId,
+      expectedRepo: String,
+      oidcError: horizon.auth.OidcError
+  ): IO[Unit] =
+    UploadTokens.sql(session).verify(token, repoId).flatMap {
+      case Some(_) => IO.unit
+      case None    =>
+        IO.raiseError(
+          GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidcError)")
         )
     }
 
@@ -178,26 +251,48 @@ object IngestResolver {
       attempts: Int,
       lastError: Option[String],
       createdAt: Instant,
-      updatedAt: Instant
+      updatedAt: Instant,
+      repoId: RepoId,
+      repoOrg: String,
+      repoName: String,
+      repoVisibility: Visibility
   )
 
-  private def loadJob(env: Env, rawId: String): IO[Option[IngestJob]] =
-    rawId.toLongOption match {
-      case None     => IO.pure(None)
-      case Some(id) =>
-        env.resources.pool
-          .use(session => loadJobRow(session, IngestJobId(id)))
-          .map(_.map(toJob(_, env)))
+  private def loadJob(viewer: ViewerContext, env: Env, rawId: String): IO[Option[IngestJob]] =
+    (viewer.identity, rawId.toLongOption) match {
+      case (RequestIdentity.Anonymous, _) => IO.pure(None)
+      case (_, None)                      => IO.pure(None)
+      case (identity, Some(id))           =>
+        env.resources.pool.use { session =>
+          loadJobRow(session, IngestJobId(id)).flatMap {
+            case None      => IO.pure(None)
+            case Some(row) =>
+              identity match {
+                case RequestIdentity.Human(_) =>
+                  if row.repoVisibility == Visibility.Private then IO.pure(None)
+                  else IO.pure(Some(toJob(row, allowPrivateSnapshot = false, env)))
+                case bearer: RequestIdentity.Bearer =>
+                  val expected = s"${row.repoOrg}/${row.repoName}"
+                  authorizeCi(env, session, bearer, Some(row.repoId), expected).attempt.map {
+                    case Right(_) => Some(toJob(row, allowPrivateSnapshot = true, env))
+                    case Left(_)  => None
+                  }
+                case RequestIdentity.Anonymous => IO.pure(None)
+              }
+          }
+        }
     }
 
   private def loadJobRow(session: skunk.Session[IO], id: IngestJobId): IO[Option[JobRow]] =
     session.option(Statements.byId)(id)
 
-  private def toJob(row: JobRow, env: Env): IngestJob =
+  private def toJob(row: JobRow, allowPrivateSnapshot: Boolean, env: Env): IngestJob =
     IngestJob(
       id = row.id.value.toString,
       status = Mappings.jobStatus(row.status),
-      snapshot = row.snapshotId.fold(ZQuery.succeed(Option.empty[Snapshot]))(snapshotOf(_, env)),
+      snapshot = row.snapshotId.fold(ZQuery.succeed(Option.empty[Snapshot]))(
+        snapshotOf(_, row.repoId, allowPrivateSnapshot, env)
+      ),
       documentsIngested = row.documentsIngested,
       attempts = row.attempts,
       lastError = row.lastError,
@@ -207,9 +302,15 @@ object IngestResolver {
 
   private def snapshotOf(
       id: SnapshotId,
+      repoId: RepoId,
+      allowPrivateSnapshot: Boolean,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
-    ZQuery.fromZIO(Bridge.task(fetchSnapshotById(env, id))(using env.resources.ioRuntime))
+    ZQuery.fromZIO(
+      Bridge.task(fetchSnapshotById(env, id, repoId, allowPrivateSnapshot))(using
+        env.resources.ioRuntime
+      )
+    )
 
   private final case class FullSnapshotRow(
       repoId: RepoId,
@@ -224,9 +325,17 @@ object IngestResolver {
       sentinelRatio: Option[Double]
   )
 
-  private def fetchSnapshotById(env: Env, id: SnapshotId): IO[Option[Snapshot]] =
+  private def fetchSnapshotById(
+      env: Env,
+      id: SnapshotId,
+      repoId: RepoId,
+      allowPrivateSnapshot: Boolean
+  ): IO[Option[Snapshot]] = {
+    val query =
+      if allowPrivateSnapshot then Statements.readySnapshotByIdForRepo
+      else Statements.visibleReadySnapshotByIdForRepo
     env.resources.pool
-      .use(session => session.option(Statements.snapshotById)(id))
+      .use(session => session.option(query)((id, repoId)))
       .map(_.map { row =>
         SnapshotResolver.build(
           SnapshotRow(
@@ -244,19 +353,55 @@ object IngestResolver {
           env
         )
       })
+  }
 
   private object Statements {
+    val findRepoId: skunk.Query[(String, String), RepoId] =
+      sql"""SELECT id FROM repo
+             WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""
+        .query(Codecs.repoId)
+
     private val jobDecoder: skunk.Decoder[JobRow] =
       (Codecs.ingestJobId *: Codecs.jobStatus *: Codecs.snapshotId.opt *: int4 *: int4 *: text.opt *:
-        Codecs.instant *: Codecs.instant).map {
-        case (id, status, snapshotId, documents, attempts, lastError, createdAt, updatedAt) =>
-          JobRow(id, status, snapshotId, documents, attempts, lastError, createdAt, updatedAt)
-      }
+        Codecs.instant *: Codecs.instant *: Codecs.repoId *: text *: text *: Codecs.visibility)
+        .map {
+          case (
+                id,
+                status,
+                snapshotId,
+                documents,
+                attempts,
+                lastError,
+                createdAt,
+                updatedAt,
+                repoId,
+                org,
+                name,
+                visibility
+              ) =>
+            JobRow(
+              id,
+              status,
+              snapshotId,
+              documents,
+              attempts,
+              lastError,
+              createdAt,
+              updatedAt,
+              repoId,
+              org,
+              name,
+              visibility
+            )
+        }
 
     val byId: skunk.Query[IngestJobId, JobRow] =
-      sql"""SELECT id, status, snapshot_id, documents_ingested, attempts, last_error,
-                   created_at, updated_at
-              FROM ingest_job WHERE id = ${Codecs.ingestJobId}"""
+      sql"""SELECT j.id, j.status, j.snapshot_id, j.documents_ingested, j.attempts, j.last_error,
+                   j.created_at, j.updated_at, r.id, r.ghe_org, r.ghe_name, r.visibility
+              FROM ingest_job j
+              JOIN index_upload iu ON iu.id = j.upload_id
+              JOIN repo r ON r.id = iu.repo_id
+             WHERE j.id = ${Codecs.ingestJobId}"""
         .query(jobDecoder)
 
     private val fullSnapshotDecoder: skunk.Decoder[FullSnapshotRow] =
@@ -288,11 +433,23 @@ object IngestResolver {
           )
       }
 
-    val snapshotById: skunk.Query[SnapshotId, FullSnapshotRow] =
+    val readySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
                    s.commit_sha, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
-             WHERE s.id = ${Codecs.snapshotId}"""
+             WHERE s.id = ${Codecs.snapshotId}
+               AND s.repo_id = ${Codecs.repoId}
+               AND s.status = 'ready'"""
+        .query(fullSnapshotDecoder)
+
+    val visibleReadySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
+      sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
+                   s.commit_sha, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+              FROM snapshot s JOIN repo r ON r.id = s.repo_id
+             WHERE s.id = ${Codecs.snapshotId}
+               AND s.repo_id = ${Codecs.repoId}
+               AND s.status = 'ready'
+               AND r.visibility <> 'private'"""
         .query(fullSnapshotDecoder)
   }
 }

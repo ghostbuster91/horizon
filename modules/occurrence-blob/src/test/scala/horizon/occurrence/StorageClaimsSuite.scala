@@ -27,14 +27,14 @@ object StorageClaimsSuite extends SimpleIOSuite {
     val occurrences = contents.map(_.occurrences.size).sum
     val postings    = contents.map(_.occurrences.map(_.symbol).distinct.size).sum
 
-    expect.same(848, occurrences)
-    expect.same(467, postings)
-    // 1.82x on this corpus. Honest reading: the direction is confirmed, the magnitude is
-    // not — these are minimized test files where most symbols appear once or twice. A
-    // service with real call sites repeats symbols far more, and the tier-1 win grows with
-    // exactly that. What the test actually guarantees is that tier 1 is never *larger*
-    // than the occurrence list, which is the property the schema depends on.
-    expect(postings < occurrences)
+    expect.same(848, occurrences) and
+      expect.same(467, postings) and
+      // 1.82x on this corpus. Honest reading: the direction is confirmed, the magnitude is
+      // not — these are minimized test files where most symbols appear once or twice. A
+      // service with real call sites repeats symbols far more, and the tier-1 win grows with
+      // exactly that. What the test actually guarantees is that tier 1 is never *larger*
+      // than the occurrence list, which is the property the schema depends on.
+      expect(postings < occurrences)
   }
 
   pureTest("interning symbols within a document is the biggest single win (notes §10)") {
@@ -45,10 +45,10 @@ object StorageClaimsSuite extends SimpleIOSuite {
       .map(_.occurrences.map(_.symbol).distinct.map(_.getBytes(UTF_8).length.toLong).sum)
       .sum
 
-    expect.same(34907L, repeated)
-    expect.same(20079L, distinct)
-    // 42.5% of the symbol bytes are pure repetition, before compression touches them.
-    expect(distinct * 100 / repeated < 70)
+    expect.same(34907L, repeated) and
+      expect.same(20079L, distinct) and
+      // 42.5% of the symbol bytes are pure repetition, before compression touches them.
+      expect(distinct * 100 / repeated < 70)
   }
 
   pureTest("the blob is a fraction of the document it came from") {
@@ -60,15 +60,15 @@ object StorageClaimsSuite extends SimpleIOSuite {
     val blob    = OccurrenceBlob.encode(largest)
     val body    = OccurrenceBlob.body(largest)
 
-    expect.same(149, largest.occurrences.size)
-    // Measured: 4,151 bytes framed, 1,470 after zstd, against 14,309 bytes for the
-    // indexer's own encoding of the same document with its embedded text removed. Part of
-    // that gap is global `SymbolInformation` that Horizon stores in Postgres rather than
-    // here, so it is not all compression — see docs/scip-notes.md §10. The bounds below
-    // are regression guards with headroom, not the measurement.
-    expect(body.length < 5000)
-    expect(blob.length < 2000)
-    expect(blob.length < body.length / 2)
+    expect.same(149, largest.occurrences.size) and
+      // Measured: 4,151 bytes framed, 1,470 after zstd, against 14,309 bytes for the
+      // indexer's own encoding of the same document with its embedded text removed. Part of
+      // that gap is global `SymbolInformation` that Horizon stores in Postgres rather than
+      // here, so it is not all compression — see docs/scip-notes.md §10. The bounds below
+      // are regression guards with headroom, not the measurement.
+      expect(body.length < 5000) and
+      expect(blob.length < 2000) and
+      expect(blob.length < body.length / 2)
   }
 
   pureTest("every document's blob is smaller than its repeated symbol text alone") {

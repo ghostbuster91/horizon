@@ -71,6 +71,10 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
   def load(id: UploadId): IO[UploadRow] =
     session.unique(IndexUploadsStatements.loadForWorker)(id)
 
+  /** Nullable variant for callers handling untrusted client-supplied upload ids. */
+  def loadOption(id: UploadId): IO[Option[UploadRow]] =
+    session.option(IndexUploadsStatements.loadForWorker)(id)
+
   /** The size check spec §6 describes: the signature covers `host` alone, so the one thing
     * that proves the upload is *complete* is a `stat` whose size agrees with what was
     * declared at `createIndexUpload` — which also catches a truncated upload.

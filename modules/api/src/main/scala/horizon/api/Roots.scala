@@ -1,7 +1,13 @@
 package horizon.api
 
+import cats.effect.IO
+import skunk.codec.all.*
+import skunk.implicits.*
 import zio.ZIO
 import zio.query.ZQuery
+
+import horizon.db.Codecs
+import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** Spec §6's `Query` root. `viewer` is the one field that reads [[ViewerContext]] for
   * itself rather than delegating to a resolver that happens to need it (it has nothing
@@ -71,19 +77,55 @@ object Roots {
       args: SymbolArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Symbol]] = {
-    import horizon.scip.ScipSymbol
-
     val hash = ScipSymbol.parse(args.text) match {
       case Right(global: ScipSymbol.Global) if !global.isSentinelPackage =>
-        Some(horizon.scip.SymbolKeys.symbolHash(global, horizon.scip.RepoId(0L)))
+        Some(SymbolKeys.symbolHash(global, RepoId(0L)))
       case _ => None
     }
     hash match {
       case None       => ZQuery.succeed(None)
       case Some(hash) =>
-        env.symbolMetaDataSource
-          .query(horizon.api.datasources.SymbolMetaRequest(hash))
-          .map(_.map(_ => SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env)))
+        // Spec §5: never confirm the existence of a symbol that lives exclusively in
+        // private or non-ready snapshots.
+        ZQuery
+          .fromZIO(Bridge.task(isVisibleSymbol(env, hash))(using env.resources.ioRuntime))
+          .map {
+            case true  => Some(SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env))
+            case false => None
+          }
     }
+  }
+
+  private def isVisibleSymbol(env: Env, hash: Digest128): IO[Boolean] =
+    env.resources.pool.use(session => session.unique(SymbolVisibilityStatements.isVisible)(hash))
+
+  private object SymbolVisibilityStatements {
+    val isVisible: skunk.Query[Digest128, Boolean] =
+      sql"""SELECT EXISTS (
+              SELECT 1
+                FROM symbol sym
+               WHERE sym.symbol_hash = ${Codecs.digest128}
+                 AND (
+                   EXISTS (
+                     SELECT 1
+                       FROM definition d
+                       JOIN snapshot s ON s.id = d.snapshot_id
+                       JOIN repo r ON r.id = s.repo_id
+                      WHERE d.symbol_id = sym.id
+                        AND s.status = 'ready'
+                        AND r.visibility <> 'private'
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                       FROM symbol_document sd
+                       JOIN snapshot s ON s.id = sd.snapshot_id
+                       JOIN repo r ON r.id = s.repo_id
+                      WHERE sd.symbol_id = sym.id
+                        AND s.status = 'ready'
+                        AND r.visibility <> 'private'
+                   )
+                 )
+            )"""
+        .query(bool)
   }
 }

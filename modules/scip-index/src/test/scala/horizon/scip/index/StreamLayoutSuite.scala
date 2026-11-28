@@ -33,31 +33,30 @@ object StreamLayoutSuite extends SimpleIOSuite {
       .takeWhile(_ != 0)
       .map { tag =>
         val field = WireFormat.getTagFieldNumber(tag)
-        in.skipField(tag)
+        val _     = in.skipField(tag)
         field
       }
       .toVector
 
-    expect.same(1, fields.head)
-    expect.same(1, fields.count(_ == 1))
-    expect.same(26, fields.count(_ == 2))
-    expect.same(Vector(1, 2), fields.distinct.sorted)
+    expect.same(1, fields.head) and
+      expect.same(1, fields.count(_ == 1)) and
+      expect.same(26, fields.count(_ == 2)) and
+      expect.same(Vector(1, 2), fields.distinct.sorted)
   }
 
   pureTest("the streamed parse sees exactly what a whole-message parse sees") {
-    expect.same(whole.getDocumentsCount, streamed.documents.size)
-    expect.same(whole.getMetadata.getProjectRoot, streamed.metadata.projectRoot)
-    expect.same(whole.getMetadata.getToolInfo.getName, streamed.metadata.tool.name)
-    expect.same(whole.getMetadata.getToolInfo.getVersion, streamed.metadata.tool.version)
-    expect.same(whole.getExternalSymbolsCount, streamed.externalSymbolCount)
-
     val expected = whole.getDocumentsList.asScala.toVector
       .map(d => (d.getRelativePath, d.getOccurrencesCount, d.getSymbolsCount))
       .sorted
     val actual = streamed.documents
       .map(d => (d.relativePath, d.occurrences.size, d.symbols.size))
       .sorted
-    expect.same(expected, actual)
+    expect.same(whole.getDocumentsCount, streamed.documents.size) and
+      expect.same(whole.getMetadata.getProjectRoot, streamed.metadata.projectRoot) and
+      expect.same(whole.getMetadata.getToolInfo.getName, streamed.metadata.tool.name) and
+      expect.same(whole.getMetadata.getToolInfo.getVersion, streamed.metadata.tool.version) and
+      expect.same(whole.getExternalSymbolsCount, streamed.externalSymbolCount) and
+      expect.same(expected, actual)
   }
 
   pureTest("every occurrence of every document maps to the same range and symbol") {
@@ -130,7 +129,7 @@ object StreamLayoutSuite extends SimpleIOSuite {
   pureTest("a shard's symbols are unqualified, which is why refusing it is the right call") {
     val shard   = wire.Index.parseFrom(Fixtures.bytes("Methods.java.shard.scip"))
     val symbols = shard.getDocuments(0).getOccurrencesList.asScala.map(_.getSymbol).distinct
-    expect(symbols.exists(_ == "minimized/Methods#"))
-    expect(!symbols.exists(_.startsWith("scip-java ")))
+    expect(symbols.exists(_ == "minimized/Methods#")) and
+      expect(!symbols.exists(_.startsWith("scip-java ")))
   }
 }

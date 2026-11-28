@@ -1,16 +1,15 @@
 package horizon.api
 
 import caliban.*
-import caliban.execution.Field
+import caliban.execution.{ExecutionRequest, Field}
+import caliban.parsing.Parser
+import caliban.parsing.adt.Document
 import caliban.schema.ArgBuilder.auto.*
 import caliban.schema.Schema.auto.*
 import caliban.wrappers.CostEstimation.maxCost
 import caliban.wrappers.Wrappers.{maxDepth, maxFields}
-import caliban.wrappers.{
-  ApolloPersistedQueries,
-  Wrapper
-}
-import zio.{Task, ZIO}
+import caliban.wrappers.{ApolloPersistedQueries, Wrapper}
+import zio.{Task, UIO, ZIO}
 
 /** Assembles spec §6's schema and spec §6's "operational rules — not optional" around it,
   * in one place so the three limits and persisted-query support are visibly part of
@@ -41,49 +40,122 @@ object GraphQLApi {
     */
   val MaxCost: Double = 10000.0
 
+  private val CiAllowedRootFields: Set[String] =
+    Set("createIndexUpload", "finalizeIndexUpload", "ingestJob")
+
   private def fieldCost(field: Field): Double = 1.0
 
-  def build(env: Env): Task[GraphQL[ViewerContext]] =
-    ApolloPersistedQueries.ApolloPersistence.live.map { persistence =>
+  def build(
+      env: Env,
+      persistedQueries: Map[String, String] = Map.empty
+  ): Task[GraphQL[ViewerContext]] =
+    staticPersistence(persistedQueries).map { persistence =>
       val api = graphQL[ViewerContext, Query, Mutation, Unit](
         RootResolver(Roots.query(env), Roots.mutation(env))
       )
       api
         .withWrapper(maxDepth(MaxDepth))
         .withWrapper(maxFields(MaxFields))
-        .withWrapper(maxCost(MaxCost, skipForPersistedQueries = true)(fieldCost))
+        // Never skip cost estimation for persisted queries: every executed document stays
+        // bounded by MaxDepth, MaxFields and MaxCost alike.
+        .withWrapper(maxCost(MaxCost, skipForPersistedQueries = false)(fieldCost))
+        .withWrapper(ciOperationGate)
         .withWrapper(ApolloPersistedQueries.wrapper(persistence))
         .withWrapper(adHocGate)
     }
 
+  /** Pre-registered persisted-query store only: untrusted callers must never be able to
+    * self-register arbitrary query text under a persisted-query hash at runtime.
+    */
+  private def staticPersistence(
+      queries: Map[String, String]
+  ): Task[ApolloPersistedQueries.ApolloPersistence] =
+    ZIO
+      .foreach(queries.toList) { case (hash, text) =>
+        ZIO.fromEither(Parser.parseQuery(text)).map(hash -> _)
+      }
+      .map(_.toMap)
+      .map { docs =>
+        new ApolloPersistedQueries.ApolloPersistence {
+          override def get(hash: String): UIO[Option[Document]]      = ZIO.succeed(docs.get(hash))
+          override def add(hash: String, query: Document): UIO[Unit] = ZIO.unit
+        }
+      }
+
   /** Spec §6: "persisted queries for the frontend; ad-hoc queries only for authenticated
-    * humans, at a lower rate limit." The rate limit itself is a seam (no request-rate
-    * tracking exists yet — a later addition, not a correctness requirement this module
-    * can fake convincingly); the identity gate enforced here is not.
+    * humans, at a lower rate limit."
+    *
+    * Any request carrying raw `query` text is treated as ad-hoc even when
+    * `extensions.persistedQuery` is also present — otherwise an anonymous client could
+    * attach a `persistedQuery` extension alongside arbitrary query text to bypass this
+    * gate. Pure hash-only lookups (`query` absent + `persistedQuery` extension present)
+    * resolve only against the pre-registered allowlist above.
+    *
+    * Unvalidated `Bearer` requests are allowed past this gate *only* into
+    * [[ciOperationGate]], which restricts them to the three CI control-plane operations
+    * that authenticate the bearer token before touching data.
     */
   private val adHocGate: Wrapper.OverallWrapper[ViewerContext] =
     new Wrapper.OverallWrapper[ViewerContext] {
+      override val priority: Int = 100
+
       override def wrap[R1 <: ViewerContext](
           f: GraphQLRequest => ZIO[R1, Nothing, GraphQLResponse[CalibanError]]
       ): GraphQLRequest => ZIO[R1, Nothing, GraphQLResponse[CalibanError]] =
         request => {
-          val isAdHoc =
-            request.query.isDefined && !request.extensions.exists(_.contains("persistedQuery"))
-          ZIO.service[ViewerContext].flatMap { viewer =>
-            if isAdHoc && !viewer.adHocQueriesAllowed then
-              ZIO.succeed(
-                GraphQLResponse(
-                  Value.NullValue,
-                  List(
-                    CalibanError.ValidationError(
-                      "Ad-hoc queries require an authenticated human session; the frontend must use a persisted query.",
-                      ""
+          val isPersistedLookup =
+            request.query.isEmpty && request.extensions.exists(_.contains("persistedQuery"))
+          if isPersistedLookup then f(request)
+          else
+            ZIO.service[ViewerContext].flatMap { viewer =>
+              viewer.identity match {
+                case RequestIdentity.Human(_)  => f(request)
+                case RequestIdentity.Bearer(_) => f(request)
+                case RequestIdentity.Anonymous =>
+                  ZIO.succeed(
+                    GraphQLResponse(
+                      Value.NullValue,
+                      List(
+                        CalibanError.ValidationError(
+                          "Ad-hoc queries require an authenticated human session; the frontend must use a persisted query.",
+                          ""
+                        )
+                      )
                     )
                   )
-                )
-              )
-            else f(request)
-          }
+              }
+            }
         }
+    }
+
+  /** Restricts `Bearer` callers (whose token is validated per-repository inside
+    * [[IngestResolver]]) to the CI ingest control-plane operations so an attacker cannot
+    * bypass [[adHocGate]] on navigation queries simply by sending an arbitrary
+    * `Authorization: Bearer ...` header.
+    */
+  private val ciOperationGate: Wrapper.ValidationWrapper[ViewerContext] =
+    new Wrapper.ValidationWrapper[ViewerContext] {
+      override def wrap[R1 <: ViewerContext](
+          f: Document => ZIO[R1, CalibanError.ValidationError, ExecutionRequest]
+      ): Document => ZIO[R1, CalibanError.ValidationError, ExecutionRequest] =
+        document =>
+          f(document).flatMap { executionRequest =>
+            ZIO.service[ViewerContext].flatMap { viewer =>
+              viewer.identity match {
+                case RequestIdentity.Bearer(_) =>
+                  val roots = executionRequest.field.fields.map(_.name)
+                  if roots.nonEmpty && roots.forall(CiAllowedRootFields.contains) then
+                    ZIO.succeed(executionRequest)
+                  else
+                    ZIO.fail(
+                      CalibanError.ValidationError(
+                        "CI bearer credentials may only invoke ingest control-plane operations.",
+                        ""
+                      )
+                    )
+                case _ => ZIO.succeed(executionRequest)
+              }
+            }
+          }
     }
 }

@@ -62,6 +62,12 @@ object OccurrenceBlob {
 
   private val HeaderSize: Long = Magic.size + 1 + 1 + 4
 
+  /** Hard ceiling on the uncompressed body a blob header may claim. Guards the read path
+    * against a corrupt or malicious 4-byte `payloadSize` triggering `OutOfMemoryError` in
+    * `Zstd.decompress` before any bytes are even validated.
+    */
+  val MaxUncompressedBytes: Int = 64 * 1024 * 1024
+
   def encode(contents: OccurrenceBlobContents): ByteVector = {
     val payload    = body(contents)
     val compressed = ByteVector.view(Zstd.compress(payload.toArray))
@@ -106,12 +112,12 @@ object OccurrenceBlob {
     if (blob.size < HeaderSize) Left(OccurrenceBlobError.Malformed("shorter than a header"))
     else if (blob.take(Magic.size) != Magic) Left(OccurrenceBlobError.NotABlob)
     else {
-      val version = blob(Magic.size)
-      if (version != FormatVersion) Left(OccurrenceBlobError.UnsupportedVersion(version.toInt))
+      val version = blob(Magic.size) & 0xff
+      if (version != (FormatVersion & 0xff)) Left(OccurrenceBlobError.UnsupportedVersion(version))
       else
         Right(
           Header(
-            codec = blob(Magic.size + 1).toInt,
+            codec = blob(Magic.size + 1) & 0xff,
             payloadSize = blob.slice(Magic.size + 2, HeaderSize).toInt(),
             stored = blob.drop(HeaderSize)
           )
@@ -119,21 +125,52 @@ object OccurrenceBlob {
     }
 
   private def decompress(header: Header): Either[OccurrenceBlobError, ByteVector] =
-    header.codec match {
-      case CodecRaw  => Right(header.stored)
-      case CodecZstd =>
-        // zstd-jni signals corruption by exception; everything else here returns a value,
-        // so this is where that boundary is crossed.
-        try Right(ByteVector.view(Zstd.decompress(header.stored.toArray, header.payloadSize)))
-        catch {
-          case failure: Exception =>
-            Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
-        }
-      case other => Left(OccurrenceBlobError.UnsupportedCodec(other))
-    }
+    if (header.payloadSize < 0 || header.payloadSize > MaxUncompressedBytes)
+      Left(
+        OccurrenceBlobError.Malformed(
+          s"uncompressed payload size ${header.payloadSize} outside 0..$MaxUncompressedBytes"
+        )
+      )
+    else
+      header.codec match {
+        case CodecRaw =>
+          if (header.stored.size != header.payloadSize.toLong)
+            Left(
+              OccurrenceBlobError.Malformed(
+                s"raw payload size ${header.stored.size} does not match header ${header.payloadSize}"
+              )
+            )
+          else Right(header.stored)
+        case CodecZstd =>
+          val compressed = header.stored.toArray
+          val frameSize  = Zstd.getFrameContentSize(compressed)
+          if (frameSize >= 0 && frameSize != header.payloadSize.toLong)
+            Left(
+              OccurrenceBlobError.Malformed(
+                s"zstd frame size $frameSize does not match header ${header.payloadSize}"
+              )
+            )
+          else
+            // zstd-jni signals corruption by exception; everything else here returns a value,
+            // so this is where that boundary is crossed.
+            try {
+              val decoded = Zstd.decompress(compressed, header.payloadSize)
+              if (decoded.length != header.payloadSize)
+                Left(
+                  OccurrenceBlobError.Malformed(
+                    s"zstd decoded ${decoded.length} bytes, expected ${header.payloadSize}"
+                  )
+                )
+              else Right(ByteVector.view(decoded))
+            } catch {
+              case failure: Exception =>
+                Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
+            }
+        case other => Left(OccurrenceBlobError.UnsupportedCodec(other))
+      }
 
   private def decodeBody(payload: ByteVector): Either[OccurrenceBlobError, WireBody] =
-    WireBody.codec.decodeValue(payload.bits) match {
+    WireBody.codec.complete.decodeValue(payload.bits) match {
       case Attempt.Successful(wire) => Right(wire)
       case Attempt.Failure(error)   =>
         Left(OccurrenceBlobError.Malformed(error.messageWithContext))

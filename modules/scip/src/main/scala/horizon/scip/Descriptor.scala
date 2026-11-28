@@ -71,7 +71,7 @@ object Descriptor {
 
     def parseAll(): List[Descriptor] = {
       if s.isEmpty then throw Failure(0)
-      readChar()
+      advance()
       var acc = List.empty[Descriptor]
       var go  = true
       while go do {
@@ -82,6 +82,10 @@ object Descriptor {
     }
 
     private def fail(): Nothing = throw Failure(i)
+
+    private def advance(): Unit = {
+      val _ = readChar()
+    }
 
     private def readChar(): Char = {
       if i < 0 then fail()
@@ -99,7 +103,7 @@ object Descriptor {
       if cur == '`' then {
         val end = i
         while readChar() != '`' do ()
-        readChar()
+        advance()
         s.substring(i + 2, end)
       } else {
         val end = i + 1
@@ -113,34 +117,34 @@ object Descriptor {
       val end = i + 1
       if cur != ')' then fail()
       while readChar() != '(' do ()
-      readChar()
+      advance()
       s.substring(i + 1, end)
     }
 
     private def parseDescriptor(): Descriptor = cur match {
       case '.' =>
-        readChar()
+        advance()
         if cur == ')' then {
           val disambiguator = parseDisambiguator()
           Descriptor(Kind.Method, parseValue(), disambiguator)
         } else Descriptor(Kind.Term, parseValue())
       case '#' =>
-        readChar()
+        advance()
         Descriptor(Kind.Type, parseValue())
       case '/' =>
-        readChar()
+        advance()
         Descriptor(Kind.Package, parseValue())
       case ')' =>
-        readChar()
+        advance()
         val value = parseValue()
         if cur != '(' then fail()
-        readChar()
+        advance()
         Descriptor(Kind.Parameter, value)
       case ']' =>
-        readChar()
+        advance()
         val value = parseValue()
         if cur != '[' then fail()
-        readChar()
+        advance()
         Descriptor(Kind.TypeParameter, value)
       case _ => fail()
     }

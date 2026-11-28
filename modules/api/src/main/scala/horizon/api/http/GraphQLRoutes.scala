@@ -2,11 +2,14 @@ package horizon.api.http
 
 import caliban.interop.tapir.HttpInterpreter
 import caliban.{GraphQLInterpreter, Http4sAdapter}
-import org.http4s.HttpRoutes
+import cats.data.{Kleisli, OptionT}
+import org.http4s.dsl.Http4sDsl
+import org.http4s.headers.Location
+import org.http4s.{HttpRoutes, Request, Uri}
 import zio.interop.catz.*
 import zio.{Task, ZIO}
 
-import horizon.api.{AppResources, Env, GraphQLApi, ViewerContext}
+import horizon.api.{AppResources, Env, GraphQLApi, RequestIdentity, ViewerContext}
 
 /** Spec §6's schema, as the two routes `Http4sAdapter` builds directly from a
   * `GraphQLInterpreter` — mounted under `/api/graphql` and `/graphiql` by
@@ -22,6 +25,9 @@ object GraphQLRoutes {
   val DefaultApiPath: String = "api/graphql"
 
   final case class Mounted(graphql: HttpRoutes[Task], graphiql: HttpRoutes[Task])
+
+  private val dsl = Http4sDsl[Task]
+  import dsl.*
 
   def build(resources: AppResources, env: Env, apiPath: String): Task[Mounted] =
     for {
@@ -41,6 +47,15 @@ object GraphQLRoutes {
         zioRoute,
         request => ViewerLayer.fromRequest(request, resources)
       )
-    Mounted(graphqlRoute, Http4sAdapter.makeGraphiqlService[Task](s"/$apiPath"))
+    val rawGraphiql                     = Http4sAdapter.makeGraphiqlService[Task](s"/$apiPath")
+    val gatedGraphiql: HttpRoutes[Task] = Kleisli { (request: Request[Task]) =>
+      OptionT.liftF(ViewerLayer.resolve(request, resources)).flatMap { viewer =>
+        viewer.identity match {
+          case RequestIdentity.Human(_) => rawGraphiql(request)
+          case _                        => OptionT.liftF(TemporaryRedirect(Location(Uri.unsafeFromString("/login"))))
+        }
+      }
+    }
+    Mounted(graphqlRoute, gatedGraphiql)
   }
 }
