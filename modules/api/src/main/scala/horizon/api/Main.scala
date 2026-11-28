@@ -1,0 +1,101 @@
+package horizon.api
+
+import scala.concurrent.duration.*
+
+import cats.effect.{ExitCode, IO, IOApp, Resource}
+import com.comcast.ip4s.*
+import fs2.io.net.Network
+import org.http4s.HttpRoutes
+import org.http4s.client.Client
+import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.server.Router
+import skunk.Session
+import zio.interop.catz.*
+import zio.{Runtime, Task, Unsafe}
+
+import horizon.api.http.{GraphQLRoutes, LoginRoutes}
+import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
+import horizon.db.Sessions
+import horizon.git.GitMirrors
+import horizon.objects.{ObjectStore, S3ObjectStore}
+
+/** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
+  * other). Loads [[ApiConfig]] from the environment, builds the resources spec §6's
+  * schema needs the same way `ingest.Main` builds the worker's, and serves HTTP forever.
+  *
+  * Caliban's core is ZIO; everything this process otherwise builds (the session pool, git
+  * mirrors, the object store, the ember client) is cats-effect, same as every other module
+  * in this codebase. Rather than rewrite any of that in ZIO, the whole server runs as one
+  * `zio.Task` (`http4s-ember-server` works over any `F[_]: Async`, and `zio-interop-cats`
+  * supplies `Async[Task]`) and this `IOApp` crosses into it exactly once, at the boundary,
+  * via `Runtime.default.unsafe.run` — the one direction `horizon.api.Bridge` does not
+  * cover, since everywhere else in this module the crossing runs the other way (a
+  * resolver lifting one `IO` call into the `ZQuery`/`Task` Caliban is already running).
+  */
+object Main extends IOApp {
+
+  override def run(args: List[String]): IO[ExitCode] =
+    ApiConfig.fromEnv.load[IO].flatMap(startServer)
+
+  private def startServer(config: ApiConfig): IO[ExitCode] =
+    resources(config)
+      .use { appResources =>
+        val env                = Env.live(appResources)
+        val server: Task[Unit] =
+          GraphQLRoutes
+            .build(appResources, env, GraphQLRoutes.DefaultApiPath)
+            .flatMap(mounted => serve(config, appResources, mounted))
+        IO.blocking {
+          Unsafe.unsafe { implicit u =>
+            Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
+          }
+        }
+      }
+      .as(ExitCode.Success)
+
+  private def serve(
+      config: ApiConfig,
+      appResources: AppResources,
+      mounted: GraphQLRoutes.Mounted
+  ): Task[Unit] = {
+    given Network[Task]          = Network.forAsync[Task]
+    val routes: HttpRoutes[Task] = Router(
+      s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql,
+      "/graphiql"                         -> mounted.graphiql,
+      "/"                                 -> LoginRoutes.routes(appResources)
+    )
+    EmberServerBuilder
+      .default[Task]
+      .withHost(host"0.0.0.0")
+      .withPort(Port.fromInt(config.httpPort).get)
+      .withHttpApp(routes.orNotFound)
+      .build
+      .useForever
+  }
+
+  private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], GitMirrors[IO], Client[IO])
+
+  private def resources(config: ApiConfig): Resource[IO, AppResources] =
+    for {
+      (pool, objects, git, client) <- bundled(config)
+      jwks                         <- Resource.eval(
+                JwksSource.instance(client, config.gheActionsOidc.jwksUri, 10.minutes)
+              )
+    } yield AppResources(
+      pool,
+      git,
+      objects,
+      GheActionsOidc.instance(jwks, config.gheActionsOidc),
+      GheOAuth.instance(client, config.gheOAuth),
+      TokenCipher.instance(config.sessionCipherKey)
+    )(using runtime)
+
+  private def bundled(config: ApiConfig): Resource[IO, Resources] =
+    for {
+      pool    <- Sessions.pooled(config.db)
+      objects <- S3ObjectStore.instance(config.s3)
+      git     <- Resource.eval(GitMirrors.instance(config.mirrorRoot))
+      client  <- EmberClientBuilder.default[IO].build
+    } yield (pool, objects, git, client)
+}

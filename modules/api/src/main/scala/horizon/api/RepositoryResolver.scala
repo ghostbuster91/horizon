@@ -1,0 +1,209 @@
+package horizon.api
+
+import cats.effect.IO
+import skunk.codec.all.*
+import skunk.implicits.*
+import zio.query.ZQuery
+
+import horizon.db.*
+import horizon.scip.RepoId
+
+final case class Repository(
+    owner: String,
+    name: String,
+    defaultBranch: String,
+    visibility: GqlVisibility,
+    snapshot: SnapshotArgs => ZQuery[ViewerContext, Throwable, Option[Snapshot]],
+    snapshots: SnapshotsArgs => ZQuery[ViewerContext, Throwable, SnapshotConnection]
+)
+
+private final case class RepoRow(
+    id: RepoId,
+    org: String,
+    name: String,
+    cloneUrl: String,
+    defaultBranch: String,
+    visibility: Visibility
+)
+
+object RepositoryResolver {
+
+  def build(row: RepoRow, env: Env): Repository =
+    Repository(
+      owner = row.org,
+      name = row.name,
+      defaultBranch = row.defaultBranch,
+      visibility = Mappings.visibility(row.visibility),
+      snapshot = args => snapshotQuery(row, args, env),
+      snapshots = args => snapshotsQuery(row, args, env)
+    )
+
+  def repository(
+      args: RepositoryArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[Repository]] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchOne(env, args.owner, args.name))(using env.resources.ioRuntime))
+      .map(_.filter(_.visibility != Visibility.Private).map(build(_, env)))
+
+  /** Spec §6's "mandatory Relay cursor pagination", filtered in SQL (spec §5) — a `private`
+    * repo never appears here, which for the humans/CI identities this module currently
+    * supports is the same set a real per-user GHE check would additionally narrow, not
+    * widen (see `ViewerAccess`'s own note on why that narrowing isn't built yet).
+    */
+  def repositories(
+      args: RepositoriesArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, RepositoryConnection] =
+    ZQuery.fromZIO(Bridge.task(fetchPage(env, args))(using env.resources.ioRuntime)).map {
+      case (page, hasMore) =>
+        RepositoryConnection(
+          page.map(build(_, env)),
+          Pagination.pageInfo(page, hasMore, args.after)(_.id.value)
+        )
+    }
+
+  private def fetchOne(env: Env, owner: String, name: String): IO[Option[RepoRow]] =
+    env.resources.pool.use(session => session.option(Statements.byOwnerAndName)((owner, name)))
+
+  private def fetchPage(env: Env, args: RepositoriesArgs): IO[(List[RepoRow], Boolean)] = {
+    val pageSize = Pagination.pageSize(args.first)
+    val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
+    env.resources.pool
+      .use(session =>
+        session.execute(Statements.page)((after, args.query, args.query, pageSize + 1))
+      )
+      .map(rows => Pagination.splitOverfetch(rows, pageSize))
+  }
+
+  private def snapshotQuery(
+      repo: RepoRow,
+      args: SnapshotArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchSnapshot(env, repo, args.revision))(using env.resources.ioRuntime))
+      .map(_.map(SnapshotResolver.build(_, env)))
+
+  private def fetchSnapshot(
+      env: Env,
+      repo: RepoRow,
+      revision: Option[String]
+  ): IO[Option[SnapshotRow]] =
+    env.resources.pool
+      .use { session =>
+        revision match {
+          case Some(rev) =>
+            session.option(Statements.snapshotByRevision)((repo.id, rev, s"refs/heads/$rev"))
+          case None =>
+            session.option(Statements.snapshotByRef)((repo.id, s"refs/heads/${repo.defaultBranch}"))
+        }
+      }
+      .map(_.map(toSnapshotRow(repo, _)))
+
+  private def snapshotsQuery(
+      repo: RepoRow,
+      args: SnapshotsArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, SnapshotConnection] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchSnapshots(env, repo, args))(using env.resources.ioRuntime))
+      .map { case (page, hasMore) =>
+        SnapshotConnection(
+          page.map(row => SnapshotResolver.build(toSnapshotRow(repo, row), env)),
+          Pagination.pageInfo(page, hasMore, args.after)(_.snapshotId.value)
+        )
+      }
+
+  private def fetchSnapshots(
+      env: Env,
+      repo: RepoRow,
+      args: SnapshotsArgs
+  ): IO[(List[SnapshotRowData], Boolean)] = {
+    val pageSize = Pagination.pageSize(args.first)
+    val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(Long.MaxValue)
+    env.resources.pool
+      .use(session => session.execute(Statements.snapshotsPage)((repo.id, after, pageSize + 1)))
+      .map(rows => Pagination.splitOverfetch(rows, pageSize))
+  }
+
+  /** The raw columns every snapshot-producing statement selects; turned into the
+    * `SnapshotRow` `SnapshotResolver` consumes once the owning repo (already in hand) is
+    * attached — see [[toSnapshotRow]].
+    */
+  private final case class SnapshotRowData(
+      snapshotId: SnapshotId,
+      commitSha: String,
+      toolName: String,
+      toolVersion: String,
+      indexedAt: Option[java.time.Instant],
+      sentinelRatio: Option[Double]
+  )
+
+  private def toSnapshotRow(repo: RepoRow, data: SnapshotRowData): SnapshotRow =
+    SnapshotRow(
+      id = data.snapshotId,
+      repoId = repo.id,
+      repoOrg = repo.org,
+      repoName = repo.name,
+      cloneUrl = repo.cloneUrl,
+      commitSha = data.commitSha,
+      toolName = data.toolName,
+      toolVersion = data.toolVersion,
+      indexedAt = data.indexedAt,
+      sentinelRatio = data.sentinelRatio
+    )
+
+  private object Statements {
+    private val repoRowDecoder: skunk.Decoder[RepoRow] =
+      (Codecs.repoId *: text *: text *: text *: text *: Codecs.visibility).map {
+        case (id, org, name, cloneUrl, defaultBranch, visibility) =>
+          RepoRow(id, org, name, cloneUrl, defaultBranch, visibility)
+      }
+
+    val byOwnerAndName: skunk.Query[(String, String), RepoRow] =
+      sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
+             WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""
+        .query(repoRowDecoder)
+
+    // `args.query` is bound twice — once for the `IS NULL` short-circuit, once for the
+    // `ILIKE` — because each `$hole` in the interpolator is its own parameter slot; skunk
+    // has no way to know two of them are "the same value" without being told twice.
+    val page: skunk.Query[(Long, Option[String], Option[String], Int), RepoRow] =
+      sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
+             WHERE visibility <> 'private'
+               AND id > $int8
+               AND (${text.opt} IS NULL OR (ghe_org || '/' || ghe_name) ILIKE '%' || ${text.opt} || '%')
+             ORDER BY id
+             LIMIT $int4"""
+        .query(repoRowDecoder)
+
+    private val snapshotRowDecoder: skunk.Decoder[SnapshotRowData] =
+      (Codecs.snapshotId *: text *: text *: text *: Codecs.instant.opt *: float8.opt).map {
+        case (id, commitSha, toolName, toolVersion, indexedAt, sentinelRatio) =>
+          SnapshotRowData(id, commitSha, toolName, toolVersion, indexedAt, sentinelRatio)
+      }
+
+    val snapshotByRevision: skunk.Query[(RepoId, String, String), SnapshotRowData] =
+      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+             WHERE repo_id = ${Codecs.repoId} AND status = 'ready'
+               AND (commit_sha = $text OR ref = $text)
+             ORDER BY indexed_at DESC NULLS LAST
+             LIMIT 1"""
+        .query(snapshotRowDecoder)
+
+    val snapshotByRef: skunk.Query[(RepoId, String), SnapshotRowData] =
+      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+             WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND ref = $text
+             ORDER BY indexed_at DESC NULLS LAST
+             LIMIT 1"""
+        .query(snapshotRowDecoder)
+
+    val snapshotsPage: skunk.Query[(RepoId, Long, Int), SnapshotRowData] =
+      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+             WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND id < $int8
+             ORDER BY id DESC
+             LIMIT $int4"""
+        .query(snapshotRowDecoder)
+  }
+}

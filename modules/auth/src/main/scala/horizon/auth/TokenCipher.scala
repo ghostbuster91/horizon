@@ -1,10 +1,7 @@
 package horizon.auth
 
 import javax.crypto.spec.{GCMParameterSpec, SecretKeySpec}
-import javax.crypto.{
-  AEADBadTagException,
-  Cipher
-}
+import javax.crypto.{AEADBadTagException, Cipher}
 
 import cats.effect.IO
 import scodec.bits.ByteVector

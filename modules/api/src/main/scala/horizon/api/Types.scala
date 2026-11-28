@@ -1,0 +1,115 @@
+package horizon.api
+
+import java.time.Instant
+
+import zio.query.ZQuery
+
+/** The leaf and connection types of spec §6's schema that carry no resolution logic of
+  * their own — everything with real behaviour (`Symbol`, `Document`, `Snapshot`,
+  * `Repository`, the ingest control plane) gets its own file next to the reads it does.
+  */
+final case class User(login: String)
+
+final case class ToolInfo(name: String, version: String)
+
+final case class Package(name: String, version: String)
+
+/** 0-based lines, 0-based characters, end-exclusive (notes §6, spec §6). */
+final case class Range(startLine: Int, startCharacter: Int, endLine: Int, endCharacter: Int)
+
+final case class Location(repoOwner: String, repoName: String, path: String, range: Range)
+
+final case class LocationConnection(
+    nodes: List[Location],
+    pageInfo: PageInfo
+)
+
+final case class Hover(
+    displayName: Option[String],
+    signature: Option[String],
+    documentation: List[String]
+)
+
+final case class SnapshotWarning(kind: String, detail: String)
+
+final case class Relationship(
+    symbol: ZQuery[ViewerContext, Throwable, Symbol],
+    isReference: Boolean,
+    isImplementation: Boolean,
+    isTypeDefinition: Boolean,
+    isDefinition: Boolean
+)
+
+final case class TreeEntry(path: String, isDirectory: Boolean)
+
+/** Tier-1 postings, grouped (spec §6): cheap, from Postgres, no blob decode. */
+final case class FileReferenceGroup(repoOwner: String, repoName: String, path: String, count: Int)
+
+final case class ReferenceConnection(
+    totalCount: Int,
+    groups: List[FileReferenceGroup],
+    nodes: List[Location],
+    pageInfo: PageInfo
+)
+
+final case class RepositoryConnection(nodes: List[Repository], pageInfo: PageInfo)
+
+final case class SnapshotConnection(nodes: List[Snapshot], pageInfo: PageInfo)
+
+final case class SymbolConnection(nodes: List[Symbol], pageInfo: PageInfo)
+
+final case class UnprovidedPackage(
+    @caliban.schema.Annotations.GQLName("package") pkg: Package,
+    consumerSnapshots: Int,
+    consumerRepos: Int
+)
+
+final case class UnprovidedPackageConnection(nodes: List[UnprovidedPackage], pageInfo: PageInfo)
+
+// ---------------------------------------------------------------------------------------
+// Field arguments. Caliban represents `field(arg: T): X` as `ArgsCaseClass => X` on the
+// parent type, with `ArgBuilder` derived the same way `Schema` is for output types.
+// ---------------------------------------------------------------------------------------
+
+final case class RepositoryArgs(owner: String, name: String)
+final case class RepositoriesArgs(first: Option[Int], after: Option[String], query: Option[String])
+final case class SnapshotArgs(revision: Option[String])
+final case class SnapshotsArgs(first: Option[Int], after: Option[String])
+final case class TreeArgs(path: Option[String])
+final case class DocumentArgs(path: String)
+final case class OccurrencesArgs(startLine: Option[Int], endLine: Option[Int])
+final case class PositionArgs(line: Int, character: Int)
+final case class ReferencesArgs(
+    line: Option[Int],
+    character: Option[Int],
+    first: Option[Int],
+    after: Option[String],
+    scope: Option[GqlReferenceScope]
+)
+final case class ImplementationsArgs(first: Option[Int], after: Option[String])
+final case class SymbolArgs(text: String)
+final case class SearchSymbolsArgs(query: String, first: Option[Int])
+final case class UnprovidedPackagesArgs(first: Option[Int], after: Option[String])
+final case class IngestJobArgs(id: String)
+
+final case class RepoInput(
+    org: String,
+    name: String,
+    cloneUrl: String,
+    defaultBranch: String,
+    visibility: GqlVisibility
+)
+
+final case class CreateIndexUploadInput(
+    repo: RepoInput,
+    commitSha: String,
+    ref: String,
+    kind: GqlSnapshotKind,
+    sizeBytes: Int,
+    toolName: String
+)
+
+final case class CreateIndexUploadArgs(input: CreateIndexUploadInput)
+final case class FinalizeIndexUploadArgs(uploadId: String)
+
+final case class IndexUpload(uploadId: String, presignedPutUrl: String, expiresAt: Instant)

@@ -1,0 +1,181 @@
+package horizon.api
+
+import java.time.Instant
+
+import cats.effect.IO
+import skunk.codec.all.*
+import skunk.implicits.*
+import zio.query.ZQuery
+
+import horizon.db.*
+import horizon.scip.RepoId
+
+final case class Snapshot(
+    commitSha: String,
+    indexedAt: Option[Instant],
+    tool: ToolInfo,
+    tree: TreeArgs => ZQuery[ViewerContext, Throwable, List[TreeEntry]],
+    document: DocumentArgs => ZQuery[ViewerContext, Throwable, Option[Document]],
+    provides: ZQuery[ViewerContext, Throwable, List[Package]],
+    consumes: ZQuery[ViewerContext, Throwable, List[Package]],
+    sentinelRatio: Float,
+    warnings: ZQuery[ViewerContext, Throwable, List[SnapshotWarning]]
+)
+
+/** A row from `snapshot` plus the identity its `Document`/`TreeEntry` children need —
+  * `repoOrg`/`repoName`/`cloneUrl` for the git mirror, since a `Document.text` reaches
+  * `GitMirrors.open` straight from here with no further lookup.
+  */
+final case class SnapshotRow(
+    id: SnapshotId,
+    repoId: RepoId,
+    repoOrg: String,
+    repoName: String,
+    cloneUrl: String,
+    commitSha: String,
+    toolName: String,
+    toolVersion: String,
+    indexedAt: Option[Instant],
+    sentinelRatio: Option[Double]
+)
+
+object SnapshotResolver {
+
+  def build(row: SnapshotRow, env: Env): Snapshot =
+    Snapshot(
+      commitSha = row.commitSha,
+      indexedAt = row.indexedAt,
+      tool = ToolInfo(row.toolName, row.toolVersion),
+      tree = args => treeQuery(row, args, env),
+      document = args => documentQuery(row, args, env),
+      provides = packagesQuery(row.id, Statements.provides, env),
+      consumes = packagesQuery(row.id, Statements.consumes, env),
+      sentinelRatio = row.sentinelRatio.map(_.toFloat).getOrElse(0.0f),
+      warnings = warningsQuery(row.id, env)
+    )
+
+  private def documentHandle(row: SnapshotRow, document: DocumentRow): DocumentHandle =
+    DocumentHandle(
+      documentId = document.id,
+      snapshotId = row.id,
+      repoId = row.repoId,
+      repoOrg = row.repoOrg,
+      repoName = row.repoName,
+      cloneUrl = row.cloneUrl,
+      commitSha = row.commitSha,
+      relativePath = document.relativePath,
+      language = document.language,
+      occurrenceBlobUri = document.occurrenceBlobUri
+    )
+
+  private def documentQuery(
+      row: SnapshotRow,
+      args: DocumentArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[Document]] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchDocument(env, row.id, args.path))(using env.resources.ioRuntime))
+      .map(_.map(document => DocumentResolver.build(documentHandle(row, document), env)))
+
+  /** A one-level directory listing under `path` (spec §6: a plain list, not a connection —
+    * a repository's file tree is not the "no unbounded list" concern a reference list is).
+    * Capped defensively regardless, since nothing else here bounds it.
+    */
+  private def treeQuery(
+      row: SnapshotRow,
+      args: TreeArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[TreeEntry]] =
+    ZQuery.fromZIO(Bridge.task(fetchTree(env, row.id, args.path))(using env.resources.ioRuntime))
+
+  private def fetchTree(
+      env: Env,
+      snapshot: SnapshotId,
+      path: Option[String]
+  ): IO[List[TreeEntry]] = {
+    val prefix = path.map(p => if p.endsWith("/") then p else s"$p/").getOrElse("")
+    env.resources.pool
+      .use(session => session.execute(Statements.pathsUnder)((snapshot, s"$prefix%")))
+      .map(paths => entriesOf(prefix, paths))
+  }
+
+  private def entriesOf(prefix: String, paths: List[String]): List[TreeEntry] =
+    paths
+      .map(_.stripPrefix(prefix))
+      .filter(_.nonEmpty)
+      .map { remainder =>
+        val slash = remainder.indexOf('/')
+        if slash < 0 then TreeEntry(prefix + remainder, isDirectory = false)
+        else TreeEntry(prefix + remainder.take(slash), isDirectory = true)
+      }
+      .distinct
+
+  private def fetchDocument(env: Env, snapshot: SnapshotId, path: String): IO[Option[DocumentRow]] =
+    env.resources.pool.use(session => session.option(Statements.documentByPath)((snapshot, path)))
+
+  private def packagesQuery(
+      snapshot: SnapshotId,
+      statement: skunk.Query[SnapshotId, Package],
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[Package]] =
+    ZQuery.fromZIO(
+      Bridge.task(env.resources.pool.use(session => session.execute(statement)(snapshot)))(using
+        env.resources.ioRuntime
+      )
+    )
+
+  private def warningsQuery(
+      snapshot: SnapshotId,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[SnapshotWarning]] =
+    ZQuery.fromZIO(
+      Bridge.task(
+        env.resources.pool.use(session => session.execute(Statements.warnings)(snapshot))
+      )(using env.resources.ioRuntime)
+    )
+
+  private final case class DocumentRow(
+      id: DocumentId,
+      relativePath: String,
+      language: Option[String],
+      occurrenceBlobUri: Option[String]
+  )
+
+  private object Statements {
+    private val documentRowDecoder: skunk.Decoder[DocumentRow] =
+      (Codecs.documentId *: text *: text.opt *: text.opt).map {
+        case (id, path, language, blobUri) => DocumentRow(id, path, language, blobUri)
+      }
+
+    val documentByPath: skunk.Query[(SnapshotId, String), DocumentRow] =
+      sql"""SELECT id, relative_path, language, occurrence_blob_uri
+              FROM document WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path = $text"""
+        .query(documentRowDecoder)
+
+    val pathsUnder: skunk.Query[(SnapshotId, String), String] =
+      sql"""SELECT relative_path FROM document
+             WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path LIKE $text
+             LIMIT 2000"""
+        .query(text)
+
+    val provides: skunk.Query[SnapshotId, Package] =
+      sql"""SELECT p.name, p.version FROM package_provided_by pb
+              JOIN package p ON p.id = pb.package_id
+             WHERE pb.snapshot_id = ${Codecs.snapshotId}"""
+        .query(text *: text)
+        .map { case (name, version) => Package(name, version) }
+
+    val consumes: skunk.Query[SnapshotId, Package] =
+      sql"""SELECT p.name, p.version FROM package_consumed_by pc
+              JOIN package p ON p.id = pc.package_id
+             WHERE pc.snapshot_id = ${Codecs.snapshotId}"""
+        .query(text *: text)
+        .map { case (name, version) => Package(name, version) }
+
+    val warnings: skunk.Query[SnapshotId, SnapshotWarning] =
+      sql"""SELECT kind, detail FROM snapshot_warning WHERE snapshot_id = ${Codecs.snapshotId}
+             ORDER BY id"""
+        .query(text *: text)
+        .map { case (kind, detail) => SnapshotWarning(kind, detail) }
+  }
+}

@@ -54,7 +54,18 @@ lazy val skunkVersion = "1.0.0"
 lazy val ciris = "is.cir" %% "ciris" % "3.15.2"
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest, resolution, auth)
+  .aggregate(
+    scip,
+    scipIndex,
+    db,
+    occurrenceBlob,
+    git,
+    objectStore,
+    ingest,
+    resolution,
+    auth,
+    api
+  )
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -304,6 +315,63 @@ lazy val auth = (project in file("modules/auth"))
       // unlike the usual argon2-jvm wrapper, which matters for a sandboxed test/CI image.
       "org.bouncycastle" % "bcprov-jdk18on" % "1.87",
       scodecBits,
+      weaver
+    )
+  )
+
+// Caliban version, pinned once: the GraphQL schema (api), its http4s binding, and the
+// zio-query version `ZQuery`'s batched `DataSource`s are built against all come from the
+// same release line, and caliban-http4s pulls in zio-interop-cats and caliban-cats at a
+// matching version transitively — declaring them again here would just be a second place
+// for that pin to drift.
+lazy val calibanVersion = "3.2.1"
+
+// The GraphQL API (spec §6): Caliban for its ZQuery-based batching and built-in
+// complexity/depth analysis and persisted-query support (Sangria would mean hand-rolling
+// all three). Depends on every read model it serves rather than inventing its own: `db`
+// for the schema's ids/codecs, `resolution` for "where is this defined", `auth` for
+// sessions and GHE Actions OIDC, `git` for file contents, `objectStore`/`occurrenceBlob`
+// for tier 2, `ingest` for the control plane this module puts a GraphQL face on
+// (`IndexUploads`, `IngestJobs`).
+//
+// Caliban's core is ZIO; everything else in this codebase is cats-effect `IO`. Rather than
+// pushing ZIO through the modules above, the boundary is kept at the edge: resolvers bridge
+// a cats-effect call into `Task` with one helper (`horizon.api.Bridge`), and the only ZIO
+// environment the schema itself carries is `ViewerContext` — who is asking, extracted from
+// the incoming request by `caliban.Http4sAdapter.provideSomeLayerFromRequest` — so the
+// server can still run on `http4s-ember-server` under `Task` without turning the database
+// pool, git mirrors or object store into ZIO services.
+lazy val api = (project in file("modules/api"))
+  .dependsOn(
+    scip,
+    db % "compile->compile;test->test",
+    resolution,
+    auth % "compile->compile;test->test",
+    git,
+    objectStore % "compile->compile;test->test",
+    occurrenceBlob,
+    ingest
+  )
+  .settings(
+    name := "horizon-api",
+    // Inherited from db's tests: they boot a Postgres cluster whose shutdown hook only
+    // runs if the JVM exits.
+    Test / fork         := true,
+    Compile / mainClass := Some("horizon.api.Main"),
+    libraryDependencies ++= Seq(
+      "com.github.ghostdogpr" %% "caliban"             % calibanVersion,
+      "com.github.ghostdogpr" %% "caliban-http4s"      % calibanVersion,
+      "org.http4s"            %% "http4s-ember-server" % http4sVersion,
+      "org.http4s"            %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"            %% "http4s-dsl"          % http4sVersion,
+      // Pinned to what caliban-http4s 3.2.1 itself depends on (`cellar deps`), so the
+      // classes this module imports directly (`zio.query.DataSource`, `ZQuery`) are
+      // exactly the ones caliban's own `Schema` instances were compiled against.
+      "dev.zio"       %% "zio"         % "2.1.27",
+      "dev.zio"       %% "zio-query"   % "0.7.8",
+      "org.tpolecat"  %% "skunk-core"  % skunkVersion,
+      "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      ciris,
       weaver
     )
   )

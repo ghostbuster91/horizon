@@ -1,0 +1,30 @@
+package horizon.api
+
+import zio.query.DataSource
+
+import horizon.api.datasources.{DefinitionRequest, DocumentMetaRequest, SymbolMetaRequest}
+
+/** Everything a resolver closes over that does not vary per request: [[AppResources]]
+  * plus the `ZQuery` `DataSource`s built once from its pool. Threaded as a plain
+  * constructor argument, not as Caliban's `R` environment — `R` carries exactly
+  * [[ViewerContext]], the one thing that *does* vary per request (see `ViewerContext`'s
+  * own scaladoc for why that split is drawn there).
+  */
+final case class Env(
+    resources: AppResources,
+    symbolMetaDataSource: DataSource[Any, SymbolMetaRequest],
+    definitionDataSource: DataSource[Any, DefinitionRequest],
+    documentMetaDataSource: DataSource[Any, DocumentMetaRequest]
+)
+
+object Env {
+  def live(resources: AppResources): Env = {
+    given cats.effect.unsafe.IORuntime = resources.ioRuntime
+    Env(
+      resources,
+      horizon.api.datasources.SymbolMetaDataSource.live(resources.pool),
+      horizon.api.datasources.DefinitionDataSource.live(resources.pool),
+      horizon.api.datasources.DocumentMetaDataSource.live(resources.pool)
+    )
+  }
+}
