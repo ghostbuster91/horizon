@@ -619,7 +619,10 @@ The premise in §1 is falsifiable, so test it before building anything.
    replaced the old onboarding risk, and leaf repos make it the common path.
 3. **Validate the tier-1 compression claim** (§3): count total occurrences versus
    distinct `(symbol, document)` pairs in a real index, and measure the
-   symbol-dictionary win on one large document.
+   symbol-dictionary win on one large document. *Done, with a caveat — see
+   [notes §10](scip-notes.md). The direction of both claims holds on real indexer output;
+   the tier-1 magnitude (1.82×) is measured over minimized test files and says little
+   about a monorepo, so it is weak confirmation rather than strong.*
 4. **Confirm the stream layout** *(notes §1)* by parsing a real `index.scip`
    incrementally and checking the document count against a whole-message parse.
 5. **Confirm the GHE surface** that §5 depends on: an OAuth app can be created,

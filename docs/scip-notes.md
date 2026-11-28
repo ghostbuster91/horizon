@@ -236,6 +236,25 @@ index lands in the tens-to-hundreds of MB.
 to Horizon, both in Postgres and inside the occurrence blobs (see
 [spec.md §3](spec.md#3-storage)).
 
+**Measured against the two claims of spec §8 item 3**, over the aggregated `java/common`
+index committed under `modules/scip-index`'s test resources
+(`modules/occurrence-blob`'s `StorageClaimsTest` keeps these honest):
+
+| | |
+|---|---|
+| Occurrences, versus distinct `(symbol, document)` pairs | 848 → 467, a **1.82×** tier-1 reduction |
+| Symbol text repeated across occurrences, versus distinct per document | 34,907 → 20,079 bytes, **42.5%** of it pure repetition |
+| All 26 documents' occurrence data in Horizon's blob format | 29,910 bytes framed, **11,787** after zstd |
+| The largest document (149 occurrences, 13 locals) | 4,151 bytes framed, **1,470** after zstd |
+
+Two cautions about reading those numbers. The tier-1 ratio is **weak confirmation**: these
+are minimized test files where most symbols occur once or twice, and the claim in spec §3
+is about a monorepo where a hot symbol has thousands of call sites — the direction holds,
+the magnitude says nothing yet. And the blob figures are not purely compression: a SCIP
+document also carries `SymbolInformation` for its global symbols, which Horizon stores in
+Postgres instead, so some of the difference against the indexer's 14,309 bytes for that
+same document (text removed) is data moved rather than data saved.
+
 ## 11. A repo's own symbols only get coordinates if the build is configured for it
 
 `WriteDependencies` adds the project's own `MavenPublication` coordinates paired with

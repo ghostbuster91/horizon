@@ -31,13 +31,16 @@ end to end yet.
 | `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and the two hash keys of [spec §2](docs/spec.md#2-domain-model) |
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip` — one document at a time, never the whole file *(notes §1, §6)* |
 | `modules/db` | The Postgres schema: migrations for the symbol graph, the ingest control plane, and the two retention rules as views *(spec §3, §7)* |
+| `modules/occurrence-blob` | Horizon's own persisted format for a document's occurrences — per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3, tier 2)* |
 
-[spec §8](docs/spec.md#8-verification-plan) item 4, the stream layout, is verified by a
-test against a committed real index rather than taken on trust.
+[spec §8](docs/spec.md#8-verification-plan) items 3 and 4 — the storage claims and the
+stream layout — are verified by tests against a committed real index rather than taken on
+trust. The measured figures, including where they only weakly support the claim, are in
+[notes §10](docs/scip-notes.md).
 
-Next: the ingest worker that joins the three modules — intern symbols, write definitions
-and postings, re-encode occurrence blobs against a per-document symbol dictionary
-*(spec §4)*.
+Next: the ingest worker that joins these modules — clone and read the git mirror, intern
+symbols, write definitions and postings, put blobs to object storage, flip the snapshot to
+`ready` *(spec §4)*.
 
 ## Building
 

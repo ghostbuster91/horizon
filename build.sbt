@@ -15,7 +15,7 @@ ThisBuild / scalacOptions ++= Seq(
 lazy val munit = "org.scalameta" %% "munit" % "1.3.6" % Test
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db)
+  .aggregate(scip, scipIndex, db, occurrenceBlob)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -79,6 +79,31 @@ lazy val db = (project in file("modules/db"))
       "org.flywaydb"   % "flyway-core"                % "13.13.0",
       "org.flywaydb"   % "flyway-database-postgresql" % "13.13.0",
       "org.postgresql" % "postgresql"                 % "42.7.15",
+      munit
+    )
+  )
+
+// Tier 2 of spec §3: a document's occurrences, re-encoded against a per-document symbol
+// dictionary and zstd-compressed.
+//
+// Its own module rather than part of scip-index, because the two formats have opposite
+// obligations: the reader must accept whatever the indexer emits, while this is *our*
+// persisted format and changing it is a migration. Depends on scip-index for the shape of
+// an occurrence and on scip for telling a `local N` apart from a global symbol.
+//
+// protobuf-java is declared explicitly even though scip-index already brings it: this
+// module uses only its varint and length-prefixed-string codecs, which is a different
+// dependency from "the SCIP schema" and should survive scip-index changing its mind.
+// The `test->test` edge is for the real aggregated index committed under scip-index's test
+// resources: this format's whole job is to survive a round trip of what the indexer
+// actually emits, and a second copy of that fixture would be 97 KB of guaranteed drift.
+lazy val occurrenceBlob = (project in file("modules/occurrence-blob"))
+  .dependsOn(scip, scipIndex % "compile->compile;test->test")
+  .settings(
+    name := "horizon-occurrence-blob",
+    libraryDependencies ++= Seq(
+      "com.github.luben"    % "zstd-jni"      % "1.5.7-29",
+      "com.google.protobuf" % "protobuf-java" % "4.34.2",
       munit
     )
   )
