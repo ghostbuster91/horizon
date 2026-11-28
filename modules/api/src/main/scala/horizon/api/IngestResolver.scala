@@ -101,7 +101,7 @@ object IngestResolver {
                        input.ref,
                        Mappings.snapshotKind(input.kind),
                        input.toolName,
-                       input.sizeBytes.toLong,
+                       input.sizeBytes,
                        PresignTtl
                      )
                  }

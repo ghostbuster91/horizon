@@ -2,7 +2,15 @@ package horizon.api
 
 import zio.query.DataSource
 
-import horizon.api.datasources.{DefinitionRequest, DocumentMetaRequest, SymbolMetaRequest}
+import horizon.api.datasources.{
+  DefinitionRequest,
+  DocumentMetaRequest,
+  SymbolDefinitionsRequest,
+  SymbolImplementationsRequest,
+  SymbolMetaRequest,
+  SymbolReferencesRequest,
+  SymbolRelationshipsRequest
+}
 
 /** Everything a resolver closes over that does not vary per request: [[AppResources]]
   * plus the `ZQuery` `DataSource`s built once from its pool. Threaded as a plain
@@ -14,7 +22,11 @@ final case class Env(
     resources: AppResources,
     symbolMetaDataSource: DataSource[Any, SymbolMetaRequest],
     definitionDataSource: DataSource[Any, DefinitionRequest],
-    documentMetaDataSource: DataSource[Any, DocumentMetaRequest]
+    documentMetaDataSource: DataSource[Any, DocumentMetaRequest],
+    symbolDefinitionsDataSource: DataSource[Any, SymbolDefinitionsRequest],
+    symbolRelationshipsDataSource: DataSource[Any, SymbolRelationshipsRequest],
+    symbolReferencesDataSource: DataSource[Any, SymbolReferencesRequest],
+    symbolImplementationsDataSource: DataSource[Any, SymbolImplementationsRequest]
 )
 
 object Env {
@@ -24,7 +36,11 @@ object Env {
       resources,
       horizon.api.datasources.SymbolMetaDataSource.live(resources.pool),
       horizon.api.datasources.DefinitionDataSource.live(resources.pool),
-      horizon.api.datasources.DocumentMetaDataSource.live(resources.pool)
+      horizon.api.datasources.DocumentMetaDataSource.live(resources.pool),
+      horizon.api.datasources.SymbolDefinitionsDataSource.live(resources.pool),
+      horizon.api.datasources.SymbolRelationshipsDataSource.live(resources.pool),
+      horizon.api.datasources.SymbolReferencesDataSource.live(resources.pool),
+      horizon.api.datasources.SymbolImplementationsDataSource.live(resources.pool)
     )
   }
 }

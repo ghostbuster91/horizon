@@ -39,17 +39,42 @@ object ApiConfig {
       env("HORIZON_DB_PORT").as[Int].default(5432),
       env("HORIZON_DB_NAME").default("horizon"),
       env("HORIZON_DB_USER").default("horizon"),
-      env("HORIZON_DB_PASSWORD").option,
+      // `.secret` redacts the password from any error ciris reports while loading or
+      // decoding this value — unwrapped immediately after since `DbConfig.password`'s
+      // own type (owned by `modules/db`) isn't part of this change.
+      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
       // Many short queries, not ingest's handful of long transactions (`DbConfig`'s own
       // comment on this field) — the api role wants a wider pool.
       env("HORIZON_DB_MAX_SESSIONS").as[Int].default(20)
     ).parMapN(DbConfig.apply)
 
+  /** `(Option, Option).mapN` on `Option` itself only ever combines two `Some`s — one key
+    * set without the other silently collapses to `None` ("no credentials configured")
+    * instead of the half-configured pair it actually is, which would make Horizon start
+    * up access-denied against S3 rather than failing fast at config load.
+    */
   private def credentials: ConfigValue[Effect, Option[S3Credentials]] =
-    (env("HORIZON_S3_ACCESS_KEY_ID").option, env("HORIZON_S3_SECRET_ACCESS_KEY").option)
-      .parMapN((accessKeyId, secretAccessKey) =>
-        (accessKeyId, secretAccessKey).mapN(S3Credentials.apply)
-      )
+    (
+      env("HORIZON_S3_ACCESS_KEY_ID").option,
+      env("HORIZON_S3_SECRET_ACCESS_KEY").secret.option
+    ).parTupled
+      .flatMap {
+        case (Some(accessKeyId), Some(secretAccessKey)) =>
+          ConfigValue.default(Some(S3Credentials(accessKeyId, secretAccessKey.value)))
+        case (None, None)    => ConfigValue.default(None)
+        case (Some(_), None) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_SECRET_ACCESS_KEY must be set when HORIZON_S3_ACCESS_KEY_ID is"
+            )
+          )
+        case (None, Some(_)) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_ACCESS_KEY_ID must be set when HORIZON_S3_SECRET_ACCESS_KEY is"
+            )
+          )
+      }
 
   private def s3Config: ConfigValue[Effect, S3Config] =
     (
@@ -65,7 +90,7 @@ object ApiConfig {
     (
       env("HORIZON_GHE_HOST").map(uri),
       env("HORIZON_GHE_OAUTH_CLIENT_ID"),
-      env("HORIZON_GHE_OAUTH_CLIENT_SECRET"),
+      env("HORIZON_GHE_OAUTH_CLIENT_SECRET").secret.map(_.value),
       env("HORIZON_GHE_OAUTH_REDIRECT_URI").map(uri),
       env("HORIZON_GHE_OAUTH_SCOPES").default("read:user,read:org,repo").map(_.split(',').toList)
     ).parMapN(GheOAuthConfig.apply)
@@ -78,16 +103,27 @@ object ApiConfig {
     ).parMapN(GheActionsOidcConfig.apply)
 
   private def sessionCipherKey: ConfigValue[Effect, ByteVector] =
-    env("HORIZON_SESSION_CIPHER_KEY").map(value =>
-      ByteVector.fromBase64(value).getOrElse(throw IllegalArgumentException("not valid base64"))
-    )
+    env("HORIZON_SESSION_CIPHER_KEY").secret
+      .map(_.value)
+      .map(value =>
+        ByteVector.fromBase64(value).getOrElse(throw IllegalArgumentException("not valid base64"))
+      )
 
   def fromEnv: ConfigValue[Effect, ApiConfig] =
     (
       dbConfig,
       s3Config,
       env("HORIZON_GIT_MIRROR_ROOT").map(Path(_)),
-      env("HORIZON_HTTP_PORT").as[Int].default(8080),
+      env("HORIZON_HTTP_PORT")
+        .as[Int]
+        .default(8080)
+        .flatMap(port =>
+          if port > 0 && port <= 65535 then ConfigValue.default(port)
+          else
+            ConfigValue.failed(
+              ConfigError(s"HORIZON_HTTP_PORT must be between 1 and 65535, got $port")
+            )
+        ),
       gheOAuthConfig,
       gheActionsOidcConfig,
       sessionCipherKey

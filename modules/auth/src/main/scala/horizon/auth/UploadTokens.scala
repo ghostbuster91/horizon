@@ -35,17 +35,22 @@ final class UploadTokens private (session: Session[IO]) {
     // the check safe regardless of where in a chain this call sits.
     IO.defer {
       require(repoIds.nonEmpty, "an upload token bound to no repos can never authorize an upload")
+      val distinctRepoIds = repoIds.distinct
       for {
         secret <- RandomTokens.bytes(32)
         salt   <- RandomTokens.bytes(Argon2Hasher.SaltBytes)
-        hashed  = Argon2Hasher.hash(secret, salt)
+        hashed <- IO.blocking(Argon2Hasher.hash(secret, salt))
         lookup  = Sha256.of(secret)
-        id     <- session.unique(UploadTokensStatements.insertToken)(
-                (name, lookup, hashed.salt, hashed.output, expiresAt)
-              )
-        _ <- repoIds.traverse_(repoId =>
-               session.execute(UploadTokensStatements.bindRepo)((id, repoId))
-             )
+        id     <- session.transaction.use { _ =>
+                for {
+                  id <- session.unique(UploadTokensStatements.insertToken)(
+                          (name, lookup, hashed.salt, hashed.output, expiresAt)
+                        )
+                  _ <- distinctRepoIds.traverse_(repoId =>
+                         session.execute(UploadTokensStatements.bindRepo)((id, repoId))
+                       )
+                } yield id
+              }
       } yield (id, RandomTokens.encode(secret))
     }
 

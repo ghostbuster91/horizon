@@ -95,9 +95,15 @@ object SnapshotResolver {
   ): IO[List[TreeEntry]] = {
     val prefix = path.map(p => if p.endsWith("/") then p else s"$p/").getOrElse("")
     env.resources.pool
-      .use(session => session.execute(Statements.pathsUnder)((snapshot, s"$prefix%")))
+      .use(session => session.execute(Statements.pathsUnder)((snapshot, s"${escapeLike(prefix)}%")))
       .map(paths => entriesOf(prefix, paths))
   }
+
+  // A literal `%` or `_` inside a directory/file name (e.g. "100%_done/") must match
+  // literally in `pathsUnder`'s LIKE prefix, not act as a wildcard — same escaping
+  // SymbolSearch applies to its own pattern input.
+  private def escapeLike(raw: String): String =
+    raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
   private def entriesOf(prefix: String, paths: List[String]): List[TreeEntry] =
     paths
@@ -154,7 +160,8 @@ object SnapshotResolver {
 
     val pathsUnder: skunk.Query[(SnapshotId, String), String] =
       sql"""SELECT relative_path FROM document
-             WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path LIKE $text
+             WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path LIKE $text ESCAPE '\'
+             ORDER BY relative_path
              LIMIT 2000"""
         .query(text)
 

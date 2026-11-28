@@ -69,12 +69,16 @@ object RepositoryResolver {
   private def fetchPage(env: Env, args: RepositoriesArgs): IO[(List[RepoRow], Boolean)] = {
     val pageSize = Pagination.pageSize(args.first)
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
+    val escaped  = args.query.map(escapeLike)
     env.resources.pool
-      .use(session =>
-        session.execute(Statements.page)((after, args.query, args.query, pageSize + 1))
-      )
+      .use(session => session.execute(Statements.page)((after, escaped, escaped, pageSize + 1)))
       .map(rows => Pagination.splitOverfetch(rows, pageSize))
   }
+
+  // A literal `%` or `_` in a repo name search (e.g. "foo_bar") must match literally, not
+  // act as an ILIKE wildcard — same escaping SymbolSearch applies to its own ILIKE input.
+  private def escapeLike(raw: String): String =
+    raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
   private def snapshotQuery(
       repo: RepoRow,
@@ -173,7 +177,8 @@ object RepositoryResolver {
       sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
              WHERE visibility <> 'private'
                AND id > $int8
-               AND (${text.opt} IS NULL OR (ghe_org || '/' || ghe_name) ILIKE '%' || ${text.opt} || '%')
+               AND (${text.opt} IS NULL
+                    OR (ghe_org || '/' || ghe_name) ILIKE '%' || ${text.opt} || '%' ESCAPE '\')
              ORDER BY id
              LIMIT $int4"""
         .query(repoRowDecoder)

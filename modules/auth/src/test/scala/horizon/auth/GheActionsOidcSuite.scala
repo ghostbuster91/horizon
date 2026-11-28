@@ -37,7 +37,8 @@ object GheActionsOidcSuite extends SimpleIOSuite {
 
   private def fixedJwks(set: JWKSet): JwksSource[IO] =
     new JwksSource[IO] {
-      def current: IO[JWKSet] = IO.pure(set)
+      def current: IO[JWKSet]      = IO.pure(set)
+      def forceRefresh: IO[JWKSet] = IO.pure(set)
     }
 
   private def token(

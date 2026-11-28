@@ -17,7 +17,19 @@ final case class Package(name: String, version: String)
 /** 0-based lines, 0-based characters, end-exclusive (notes §6, spec §6). */
 final case class Range(startLine: Int, startCharacter: Int, endLine: Int, endCharacter: Int)
 
-final case class Location(repoOwner: String, repoName: String, path: String, range: Range)
+/** `commitSha`/`ref` are the revision this location was resolved against — carried so a
+  * client jumping across repos (e.g. into a dependency's definition) can open the exact
+  * commit or release tag the location came from, rather than guessing at the target
+  * repo's default branch.
+  */
+final case class Location(
+    repoOwner: String,
+    repoName: String,
+    path: String,
+    range: Range,
+    commitSha: String,
+    ref: Option[String]
+)
 
 final case class LocationConnection(
     nodes: List[Location],
@@ -79,9 +91,25 @@ final case class TreeArgs(path: Option[String])
 final case class DocumentArgs(path: String)
 final case class OccurrencesArgs(startLine: Option[Int], endLine: Option[Int])
 final case class PositionArgs(line: Int, character: Int)
-final case class ReferencesArgs(
-    line: Option[Int],
-    character: Option[Int],
+
+/** `Document.references(line, character)`: a position-based lookup, so unlike
+  * [[SymbolReferencesArgs]] both coordinates are required — there is no symbol to fall
+  * back to without them, and defaulting a missing position to `(0, 0)` would silently
+  * return references for whatever happens to sit at the document's start instead of a
+  * client error.
+  */
+final case class DocumentReferencesArgs(
+    line: Int,
+    character: Int,
+    first: Option[Int],
+    after: Option[String]
+)
+
+/** `Symbol.references`: the symbol is already known from how this `Symbol` value was
+  * reached, so — unlike [[DocumentReferencesArgs]] — there is no document position to
+  * require.
+  */
+final case class SymbolReferencesArgs(
     first: Option[Int],
     after: Option[String],
     scope: Option[GqlReferenceScope]
@@ -105,7 +133,7 @@ final case class CreateIndexUploadInput(
     commitSha: String,
     ref: String,
     kind: GqlSnapshotKind,
-    sizeBytes: Int,
+    sizeBytes: Long,
     toolName: String
 )
 

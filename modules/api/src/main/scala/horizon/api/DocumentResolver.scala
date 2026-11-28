@@ -34,7 +34,7 @@ final case class Document(
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
     hover: PositionArgs => ZQuery[ViewerContext, Throwable, Option[Hover]],
     definition: PositionArgs => ZQuery[ViewerContext, Throwable, List[Location]],
-    references: ReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection]
+    references: DocumentReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection]
 )
 
 final case class Occurrence(
@@ -60,8 +60,8 @@ object DocumentResolver {
         )
           .map(_.getOrElse(Nil)),
       references = args =>
-        withOccurrenceAt(handle, env, args.line.getOrElse(0), args.character.getOrElse(0))(
-          (_, symbol) => symbol.references(args)
+        withOccurrenceAt(handle, env, args.line, args.character)((_, symbol) =>
+          symbol.references(SymbolReferencesArgs(args.first, args.after, scope = None))
         ).map(_.getOrElse(ReferencesResolver.empty))
     )
 

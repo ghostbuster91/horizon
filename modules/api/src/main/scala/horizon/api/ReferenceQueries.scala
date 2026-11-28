@@ -3,20 +3,17 @@ package horizon.api
 import cats.effect.IO
 import cats.syntax.all.*
 import scodec.bits.ByteVector
-import skunk.codec.all.*
-import skunk.implicits.*
 import zio.query.ZQuery
 
 import horizon.api.datasources.*
-import horizon.db.*
 import horizon.objects.ObjectUri
 import horizon.occurrence.OccurrenceBlob
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** `Symbol.references` (spec §6): the version-stripped `symbol_key` aggregation, grouped
-  * from tier-1 postings (cheap, Postgres-only) with precise `nodes` decoded from tier-2
-  * blobs only for the page actually requested — spec §6's own two deliberate shapes for
-  * `ReferenceConnection`.
+  * from tier-1 postings (cheap, Postgres-only, batched per [[SymbolReferencesDataSource]])
+  * with precise `nodes` decoded from tier-2 blobs only for the page actually requested —
+  * spec §6's own two deliberate shapes for `ReferenceConnection`.
   *
   * `totalCount` is summed in SQL over every visible posting, not just the current page —
   * spec §5's leak-vector example is exactly this number ("reporting '847 references' to a
@@ -27,13 +24,21 @@ object ReferencesResolver {
 
   def forGlobal(
       global: SymbolHandle.Global,
-      args: ReferencesArgs,
+      args: SymbolReferencesArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, ReferenceConnection] =
     env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)).flatMap {
       case None       => ZQuery.succeed(empty)
       case Some(meta) =>
-        ZQuery.fromZIO(Bridge.task(fetch(env, meta.symbolKey, args))(using env.resources.ioRuntime))
+        env.symbolReferencesDataSource
+          .query(SymbolReferencesRequest(meta.symbolKey, args))
+          .flatMap { result =>
+            ZQuery.fromZIO(
+              Bridge.task(toConnection(env, meta.symbolKey, args, result))(using
+                env.resources.ioRuntime
+              )
+            )
+          }
     }
 
   val empty: ReferenceConnection =
@@ -44,33 +49,21 @@ object ReferencesResolver {
       PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
     )
 
-  private final case class PostingRow(
-      repoId: RepoId,
-      org: String,
-      name: String,
-      documentId: DocumentId,
-      path: String,
-      blobUri: Option[String],
-      refCount: Int
-  )
-
-  private def fetch(env: Env, key: Digest128, args: ReferencesArgs): IO[ReferenceConnection] = {
-    val pageSize = Pagination.pageSize(args.first)
-    val after    = args.after.flatMap(Pagination.decodeCursor)
-    env.resources.pool.use { session =>
-      for {
-        total          <- session.unique(Statements.totalCount)(key)
-        rows           <- session.execute(Statements.page)((key, after.getOrElse(-1L), pageSize + 1))
-        (page, hasMore) = Pagination.splitOverfetch(rows, pageSize)
-        nodes          <- decodeNodes(env, key, page)
-      } yield ReferenceConnection(
-        totalCount = total,
-        groups = page.map(row => FileReferenceGroup(row.org, row.name, row.path, row.refCount)),
+  private def toConnection(
+      env: Env,
+      key: Digest128,
+      args: SymbolReferencesArgs,
+      result: SymbolReferencesPage
+  ): IO[ReferenceConnection] =
+    decodeNodes(env, key, result.page).map { nodes =>
+      ReferenceConnection(
+        totalCount = result.totalCount,
+        groups =
+          result.page.map(row => FileReferenceGroup(row.org, row.name, row.path, row.refCount)),
         nodes = nodes,
-        pageInfo = Pagination.pageInfo(page, hasMore, args.after)(_.documentId.value)
+        pageInfo = Pagination.pageInfo(result.page, result.hasMore, args.after)(_.documentId.value)
       )
     }
-  }
 
   /** Tier 2, decoded only for the documents on this one page — "fetched only when a file
     * is opened or a reference group is expanded" (spec §3).
@@ -80,7 +73,11 @@ object ReferencesResolver {
     * own key (parse + hash, scoped to *its* document's repo, per `SymbolKeys`) rather than
     * comparing raw strings.
     */
-  private def decodeNodes(env: Env, key: Digest128, page: List[PostingRow]): IO[List[Location]] =
+  private def decodeNodes(
+      env: Env,
+      key: Digest128,
+      page: List[ReferencePostingRow]
+  ): IO[List[Location]] =
     page.flatTraverse { row =>
       row.blobUri match {
         case None      => IO.pure(Nil)
@@ -110,7 +107,9 @@ object ReferencesResolver {
                   occurrence.range.startCharacter,
                   occurrence.range.endLine,
                   occurrence.range.endCharacter
-                )
+                ),
+                row.commitSha,
+                Some(row.ref)
               )
             }
           }
@@ -122,41 +121,14 @@ object ReferencesResolver {
       case Right(global: ScipSymbol.Global) => SymbolKeys.symbolKey(global, repo)
       case _                                => Digest128.sha256(ByteVector.view(rawText.getBytes("UTF-8")))
     }
-
-  private object Statements {
-    val totalCount: skunk.Query[Digest128, Int] =
-      sql"""SELECT COALESCE(SUM(sd.ref_count), 0)::int
-              FROM symbol_document sd
-              JOIN repo r ON r.id = sd.repo_id
-             WHERE sd.symbol_key = ${Codecs.digest128} AND r.visibility <> 'private'"""
-        .query(int4)
-
-    private val pageDecoder: skunk.Decoder[PostingRow] =
-      (Codecs.repoId *: text *: text *: Codecs.documentId *: text *: text.opt *: int4).map {
-        case (repoId, org, name, documentId, path, blobUri, refCount) =>
-          PostingRow(repoId, org, name, documentId, path, blobUri, refCount)
-      }
-
-    val page: skunk.Query[(Digest128, Long, Int), PostingRow] =
-      sql"""SELECT r.id, r.ghe_org, r.ghe_name, doc.id, doc.relative_path,
-                   doc.occurrence_blob_uri, sd.ref_count
-              FROM symbol_document sd
-              JOIN document doc ON doc.id = sd.document_id
-              JOIN repo r ON r.id = sd.repo_id
-             WHERE sd.symbol_key = ${Codecs.digest128}
-               AND r.visibility <> 'private'
-               AND doc.id > $int8
-             ORDER BY doc.id
-             LIMIT $int4"""
-        .query(pageDecoder)
-  }
 }
 
 /** `Symbol.implementations` (spec §6): "what implements this" reads `symbol_relationship`
   * backwards — `to_symbol_id = X` with the `is_implementation` bit set — deduplicated
-  * across every ready, visible snapshot the edge was recorded in, then each implementor
-  * resolved to its best definition the same way `Symbol.definition` is (the "exact" step,
-  * via [[Env.definitionDataSource]], so a page of implementors batches exactly like a
+  * across every ready, visible snapshot the edge was recorded in (batched per
+  * [[SymbolImplementationsDataSource]]), then each implementor resolved to its best
+  * definition the same way `Symbol.definition` is (the "exact" step, via
+  * [[Env.definitionDataSource]], so a page of implementors batches exactly like a
   * document's occurrences do).
   */
 object ImplementationsResolver {
@@ -169,13 +141,11 @@ object ImplementationsResolver {
     env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)).flatMap {
       case None       => ZQuery.succeed(LocationConnection(Nil, emptyPageInfo))
       case Some(meta) =>
-        ZQuery
-          .fromZIO(
-            Bridge.task(fetchImplementors(env, meta.id, args))(using env.resources.ioRuntime)
-          )
-          .flatMap { case (page, hasMore) =>
+        env.symbolImplementationsDataSource
+          .query(SymbolImplementationsRequest(meta.id, args))
+          .flatMap { result =>
             ZQuery
-              .foreach(page)(id =>
+              .foreach(result.page)(id =>
                 env.definitionDataSource
                   .query(DefinitionRequest(id, fromSnapshot = None))
                   .flatMap(LocationBuilder.ofResolved(_, env))
@@ -183,38 +153,11 @@ object ImplementationsResolver {
               .map { locations =>
                 LocationConnection(
                   locations.flatten,
-                  Pagination.pageInfo(page, hasMore, args.after)(_.value)
+                  Pagination.pageInfo(result.page, result.hasMore, args.after)(_.value)
                 )
               }
           }
     }
 
   private val emptyPageInfo = PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
-
-  private def fetchImplementors(
-      env: Env,
-      symbolId: SymbolId,
-      args: ImplementationsArgs
-  ): IO[(List[SymbolId], Boolean)] = {
-    val pageSize = Pagination.pageSize(args.first)
-    val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
-    env.resources.pool
-      .use(session => session.execute(Statements.implementors)((symbolId, after, pageSize + 1)))
-      .map(rows => Pagination.splitOverfetch(rows, pageSize))
-  }
-
-  private object Statements {
-    val implementors: skunk.Query[(SymbolId, Long, Int), SymbolId] =
-      sql"""SELECT DISTINCT sr.from_symbol_id
-              FROM symbol_relationship sr
-              JOIN snapshot s ON s.id = sr.snapshot_id
-              JOIN repo r ON r.id = s.repo_id
-             WHERE sr.to_symbol_id = ${Codecs.symbolId}
-               AND (sr.flags & 2) <> 0
-               AND s.status = 'ready' AND r.visibility <> 'private'
-               AND sr.from_symbol_id > $int8
-             ORDER BY sr.from_symbol_id
-             LIMIT $int4"""
-        .query(Codecs.symbolId)
-  }
 }

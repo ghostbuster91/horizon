@@ -80,6 +80,7 @@ object ApiHarness {
   private object NoJwks extends JwksSource[IO] {
     override def current: IO[com.nimbusds.jose.jwk.JWKSet] =
       IO.raiseError(new UnsupportedOperationException("ApiHarness has no JWKS to fetch"))
+    override def forceRefresh: IO[com.nimbusds.jose.jwk.JWKSet] = current
   }
 
   private val OAuthConfig = GheOAuthConfig(

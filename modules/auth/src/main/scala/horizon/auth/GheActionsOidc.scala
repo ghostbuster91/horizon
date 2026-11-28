@@ -1,12 +1,14 @@
 package horizon.auth
 
+import java.text.ParseException as JoseParseException
+
 import scala.jdk.CollectionConverters.*
 
 import cats.effect.{Clock, IO}
-import com.nimbusds.jose.JWSVerifier
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
 import com.nimbusds.jose.jwk.{ECKey, JWK, RSAKey}
-import com.nimbusds.jwt.SignedJWT
+import com.nimbusds.jose.{JOSEException, JWSVerifier}
+import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
 import org.http4s.Uri
 
 /** GHE's own OIDC issuer and audience, and where its JWKS lives — the GHE Actions
@@ -33,8 +35,10 @@ enum OidcError {
   case WrongIssuer(claimed: Option[String])
   case WrongAudience(claimed: List[String])
   case Expired
+  case NotYetValid
   case MissingRepositoryClaim
   case RepositoryMismatch(claimed: String, expected: String)
+  case MissingSubjectClaim
 }
 
 /** Spec §5's primary CI authentication path: "CI presents the OIDC token minted by GHE
@@ -56,21 +60,40 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
       case Right(signed) => verify(signed, expectedRepo)
     }
 
-  private def verify(signed: SignedJWT, expectedRepo: String): IO[Either[OidcError, OidcClaims]] =
-    jwks.current.flatMap { keySet =>
-      val keyId      = Option(signed.getHeader.getKeyID)
-      val candidates = keyId match {
+  private def verify(signed: SignedJWT, expectedRepo: String): IO[Either[OidcError, OidcClaims]] = {
+    val keyId = Option(signed.getHeader.getKeyID)
+
+    def candidatesOf(keySet: com.nimbusds.jose.jwk.JWKSet): List[JWK] =
+      keyId match {
         case Some(kid) => Option(keySet.getKeyByKeyId(kid)).toList
         case None      => keySet.getKeys.asScala.toList
       }
-      candidates match {
-        case Nil  => IO.pure(Left(OidcError.UnknownSigningKey(keyId)))
-        case keys =>
-          verifierFor(keys) match {
-            case Left(error)      => IO.pure(Left(error))
-            case Right(verifiers) => checkSignatureAndClaims(signed, verifiers, expectedRepo)
+
+    jwks.current.flatMap { keySet =>
+      candidatesOf(keySet) match {
+        case Nil =>
+          // An unknown kid is exactly what mid-rotation looks like: the cache still
+          // holds the set GHE is retiring. Force one refresh before failing closed,
+          // rather than rejecting every job token until the TTL happens to lapse.
+          jwks.forceRefresh.flatMap { refreshed =>
+            candidatesOf(refreshed) match {
+              case Nil  => IO.pure(Left(OidcError.UnknownSigningKey(keyId)))
+              case keys => verifyWithKeys(signed, keys, expectedRepo)
+            }
           }
+        case keys => verifyWithKeys(signed, keys, expectedRepo)
       }
+    }
+  }
+
+  private def verifyWithKeys(
+      signed: SignedJWT,
+      keys: List[JWK],
+      expectedRepo: String
+  ): IO[Either[OidcError, OidcClaims]] =
+    verifierFor(keys) match {
+      case Left(error)      => IO.pure(Left(error))
+      case Right(verifiers) => checkSignatureAndClaims(signed, verifiers, expectedRepo)
     }
 
   private def verifierFor(keys: List[JWK]): Either[OidcError, List[JWSVerifier]] =
@@ -86,12 +109,22 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
       } yield head :: tail
     }
 
+  /** A verifier built from a key whose algorithm doesn't match the JWS header (e.g. an
+    * RSA verifier tried against an EC-signed token in a JWKS that mixes both families,
+    * with no `kid` to pick the right one up front) makes Nimbus's `verify` throw
+    * [[JOSEException]] rather than return `false` — caught here so one mismatched key
+    * just fails over to the next candidate instead of aborting the whole attempt.
+    */
+  private def triesToVerify(signed: SignedJWT, verifier: JWSVerifier): Boolean =
+    try signed.verify(verifier)
+    catch case _: JOSEException => false
+
   private def checkSignatureAndClaims(
       signed: SignedJWT,
       verifiers: List[JWSVerifier],
       expectedRepo: String
   ): IO[Either[OidcError, OidcClaims]] =
-    if !verifiers.exists(signed.verify) then IO.pure(Left(OidcError.InvalidSignature))
+    if !verifiers.exists(triesToVerify(signed, _)) then IO.pure(Left(OidcError.InvalidSignature))
     else
       Clock[IO].realTimeInstant.map { now =>
         val claims = signed.getJWTClaimsSet
@@ -104,8 +137,12 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
           _ <- Option(claims.getExpirationTime)
                  .filter(_.toInstant.isAfter(now))
                  .toRight(OidcError.Expired)
-          repository <-
-            Option(claims.getStringClaim("repository")).toRight(OidcError.MissingRepositoryClaim)
+          _ <- Option(claims.getNotBeforeTime) match {
+                 case Some(nbf) if nbf.toInstant.isAfter(now) => Left(OidcError.NotYetValid)
+                 case _                                       => Right(())
+               }
+          repositoryClaim <- stringClaim(claims, "repository")
+          repository      <- repositoryClaim.toRight(OidcError.MissingRepositoryClaim)
           // The spec's own emphasis: *exactly* this repository, nothing looser than
           // string equality — a prefix or case-insensitive match would let one
           // repository's job claim to be a different one.
@@ -114,8 +151,20 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
                  (),
                  OidcError.RepositoryMismatch(repository, expectedRepo)
                )
-        } yield OidcClaims(repository = repository, subject = claims.getSubject)
+          subject <- Option(claims.getSubject).toRight(OidcError.MissingSubjectClaim)
+        } yield OidcClaims(repository = repository, subject = subject)
       }
+
+  /** [[JWTClaimsSet.getStringClaim]] throws a checked `ParseException` when the named
+    * claim is present but isn't a JSON string (e.g. `repository` sent as a number or
+    * object) — caught here so a malformed claim fails closed with a defined
+    * [[OidcError]] instead of an unhandled exception escaping the `Either` chain above.
+    */
+  private def stringClaim(claims: JWTClaimsSet, name: String): Either[OidcError, Option[String]] =
+    try Right(Option(claims.getStringClaim(name)))
+    catch
+      case e: JoseParseException =>
+        Left(OidcError.Malformed(s"claim '$name' is not a string: ${e.getMessage}"))
 }
 
 object GheActionsOidc {

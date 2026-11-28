@@ -34,18 +34,43 @@ object WorkerConfig {
       env("HORIZON_DB_PORT").as[Int].default(5432),
       env("HORIZON_DB_NAME").default("horizon"),
       env("HORIZON_DB_USER").default("horizon"),
-      env("HORIZON_DB_PASSWORD").option,
+      // `.secret` redacts the password from any error ciris reports while loading or
+      // decoding this value — unwrapped immediately after since `DbConfig.password`'s
+      // own type (owned by `modules/db`) isn't part of this change.
+      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
       // One session per job doing a long transaction (spec §4): a handful of concurrent
       // jobs is the realistic ceiling for one worker process, unlike the API's many
       // short-lived queries, which is why this doesn't just take DbConfig's own default.
       env("HORIZON_DB_MAX_SESSIONS").as[Int].default(4)
     ).parMapN(DbConfig.apply)
 
+  /** `(Option, Option).mapN` on `Option` itself only ever combines two `Some`s — one key
+    * set without the other silently collapses to `None` ("no credentials configured")
+    * instead of the half-configured pair it actually is, which would make the worker
+    * start up access-denied against S3 rather than failing fast at config load.
+    */
   private def credentials: ConfigValue[Effect, Option[S3Credentials]] =
-    (env("HORIZON_S3_ACCESS_KEY_ID").option, env("HORIZON_S3_SECRET_ACCESS_KEY").option)
-      .parMapN((accessKeyId, secretAccessKey) =>
-        (accessKeyId, secretAccessKey).mapN(S3Credentials.apply)
-      )
+    (
+      env("HORIZON_S3_ACCESS_KEY_ID").option,
+      env("HORIZON_S3_SECRET_ACCESS_KEY").secret.option
+    ).parTupled
+      .flatMap {
+        case (Some(accessKeyId), Some(secretAccessKey)) =>
+          ConfigValue.default(Some(S3Credentials(accessKeyId, secretAccessKey.value)))
+        case (None, None)    => ConfigValue.default(None)
+        case (Some(_), None) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_SECRET_ACCESS_KEY must be set when HORIZON_S3_ACCESS_KEY_ID is"
+            )
+          )
+        case (None, Some(_)) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_ACCESS_KEY_ID must be set when HORIZON_S3_SECRET_ACCESS_KEY is"
+            )
+          )
+      }
 
   private def s3Config: ConfigValue[Effect, S3Config] =
     (

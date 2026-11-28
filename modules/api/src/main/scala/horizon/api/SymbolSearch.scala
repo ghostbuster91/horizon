@@ -31,9 +31,15 @@ object SymbolSearch {
 
   private final case class Row(hash: Digest128, text: String)
 
+  // Below this, `sym.display_name ILIKE '%...%'` can't use the trigram GIN index (it
+  // needs at least one 3-character trigram to probe) and falls back to a full table
+  // scan over `symbol` — a query this short returns results too broad to be useful
+  // anyway, so it's rejected rather than left to degrade performance silently.
+  private val MinQueryLength = 3
+
   private def fetch(env: Env, args: SearchSymbolsArgs): IO[List[Row]] = {
     val trimmed = args.query.trim
-    if trimmed.isEmpty then IO.pure(Nil)
+    if trimmed.length < MinQueryLength then IO.pure(Nil)
     else {
       val limit   = Pagination.pageSize(args.first)
       val escaped = escapeLike(trimmed)

@@ -26,7 +26,7 @@ final case class Symbol(
     definition: ZQuery[ViewerContext, Throwable, Option[Location]],
     definitions: ZQuery[ViewerContext, Throwable, List[Location]],
     resolution: ZQuery[ViewerContext, Throwable, Option[GqlResolutionPrecision]],
-    references: ReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection],
+    references: SymbolReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection],
     implementations: ImplementationsArgs => ZQuery[ViewerContext, Throwable, LocationConnection],
     relationships: ZQuery[ViewerContext, Throwable, List[Relationship]]
 )

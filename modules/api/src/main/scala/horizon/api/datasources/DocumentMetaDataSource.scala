@@ -12,12 +12,20 @@ import horizon.api.Bridge
 import horizon.db.{Codecs, DocumentId}
 
 /** What a `Location` needs to render that a resolved definition doesn't already carry:
-  * the repository's GHE `(org, name)` and the document's repo-relative path. Batched by
+  * the repository's GHE `(org, name)`, the document's repo-relative path, and the
+  * snapshot's revision (`commitSha`/`ref`) so a client jumping across repos opens the
+  * exact commit or release tag the location was resolved against. Batched by
   * `document_id` for the same reason `SymbolMetaDataSource` is batched by `symbol_hash` —
   * a view that resolves many symbols' definitions turns many scattered document ids into
   * `Location`s, and that should not be one join per definition.
   */
-final case class DocumentMetaRow(org: String, name: String, path: String)
+final case class DocumentMetaRow(
+    org: String,
+    name: String,
+    path: String,
+    commitSha: String,
+    ref: String
+)
 
 final case class DocumentMetaRequest(documentId: DocumentId)
     extends Request[Throwable, Option[DocumentMetaRow]]
@@ -41,12 +49,14 @@ object DocumentMetaDataSource {
 
   private object Statements {
     def byId(size: Int): skunk.Query[List[DocumentId], (DocumentId, DocumentMetaRow)] =
-      sql"""SELECT doc.id, r.ghe_org, r.ghe_name, doc.relative_path
+      sql"""SELECT doc.id, r.ghe_org, r.ghe_name, doc.relative_path, s.commit_sha, s.ref
               FROM document doc
               JOIN snapshot s ON s.id = doc.snapshot_id
               JOIN repo r ON r.id = s.repo_id
              WHERE doc.id IN (${Codecs.documentId.list(size)})"""
-        .query(Codecs.documentId *: text *: text *: text)
-        .map { case (id, org, name, path) => id -> DocumentMetaRow(org, name, path) }
+        .query(Codecs.documentId *: text *: text *: text *: text *: text)
+        .map { case (id, org, name, path, commitSha, ref) =>
+          id -> DocumentMetaRow(org, name, path, commitSha, ref)
+        }
   }
 }
