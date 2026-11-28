@@ -1,6 +1,5 @@
 package horizon.ingest
 
-import cats.effect.IO
 import scodec.bits.ByteVector
 
 /** Where occurrence blobs and raw uploads live (spec §3: MinIO or S3).
@@ -10,7 +9,9 @@ import scodec.bits.ByteVector
   * this too — the API fetches a blob when a file is opened — so when a second consumer
   * appears this moves to a module they can share.
   */
-trait ObjectStore {
+// Parameterized in `F` because an interface should not decide the caller's effect type;
+// the implementations are `IO`.
+trait ObjectStore[F[_]] {
 
   /** Stores `bytes` under `key` and returns the URI to record in
     * `document.occurrence_blob_uri`.
@@ -19,7 +20,7 @@ trait ObjectStore {
     * re-upload writes the same keys again, and with a deterministic blob format those are
     * the same bytes.
     */
-  def put(key: String, bytes: ByteVector): IO[String]
+  def put(key: String, bytes: ByteVector): F[String]
 
-  def get(uri: String): IO[ByteVector]
+  def get(uri: String): F[ByteVector]
 }

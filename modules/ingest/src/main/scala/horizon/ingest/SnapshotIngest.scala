@@ -24,15 +24,18 @@ import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
   * real database without either, and so that "the commit does not exist" fails before any
   * row is written rather than halfway through.
   */
-final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectStore) {
+final class SnapshotIngest private (
+    sessions: Resource[IO, Session[IO]],
+    objects: ObjectStore[IO]
+) {
 
   def run(
       request: SnapshotRequest,
-      git: GitSnapshot,
+      git: GitSnapshot[IO],
       documents: Stream[IO, ScipDocument]
   ): IO[IngestSummary] =
     sessions.use { session =>
-      val writer = SnapshotWriter(session)
+      val writer = SnapshotWriter.sql(session)
       for {
         repo     <- writer.upsertRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
@@ -46,7 +49,7 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
       request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
-      git: GitSnapshot,
+      git: GitSnapshot[IO],
       documents: Stream[IO, ScipDocument]
   ): IO[IngestSummary] =
     for {
@@ -78,7 +81,7 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
       request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
-      git: GitSnapshot,
+      git: GitSnapshot[IO],
       document: ScipDocument
   ): IO[Tally] = {
     val contents = OccurrenceBlobContents.of(document)
@@ -176,6 +179,12 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
 }
 
 object SnapshotIngest {
+
+  /** `instance`, per the house naming for a trait-shaped thing you construct once at
+    * startup. The constructor is private so there is one way to build it.
+    */
+  def instance(sessions: Resource[IO, Session[IO]], objects: ObjectStore[IO]): SnapshotIngest =
+    new SnapshotIngest(sessions, objects)
 
   /** Blob keys are derived, not stored: a snapshot's blobs can be listed and deleted by
     * prefix when retention drops it, without reading the `document` rows first.

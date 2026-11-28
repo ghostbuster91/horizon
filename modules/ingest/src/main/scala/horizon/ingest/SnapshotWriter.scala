@@ -23,7 +23,12 @@ import horizon.scip.{Digest128, RepoId}
   * Statements are values rather than inline SQL so that the parameter list and the decoder
   * sit next to each other, which is where a mismatch becomes obvious.
   */
-final class SnapshotWriter(session: Session[IO]) {
+/** The Skunk implementation is the only one there will be — tests run against a real
+  * database, because the statements are the thing under test — so this is a class with a
+  * private constructor rather than a trait with one implementation. [[SnapshotWriter.sql]]
+  * is how you get one.
+  */
+final class SnapshotWriter private (session: Session[IO]) {
 
   /** Rows per `VALUES` batch.
     *
@@ -31,7 +36,7 @@ final class SnapshotWriter(session: Session[IO]) {
     * Skunk caches prepared statements by SQL text — so a fixed size means one cached
     * statement per shape, plus one for each remainder a document happens to produce.
     */
-  private val BatchSize = 256
+  private val BatchSize: Int = 256
 
   /** Runs `work` in a transaction on this writer's session.
     *
@@ -42,7 +47,7 @@ final class SnapshotWriter(session: Session[IO]) {
     session.transaction.use(_ => work)
 
   def upsertRepo(repo: RepoCoordinates): IO[RepoId] =
-    one(SnapshotWriter.upsertRepo, repo)
+    one(SnapshotWriterStatements.upsertRepo, repo)
 
   /** Creates the snapshot row, replacing any previous index of the same commit by the same
     * tool.
@@ -54,8 +59,11 @@ final class SnapshotWriter(session: Session[IO]) {
     */
   def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotId] =
     session.transaction.use { _ =>
-      run(SnapshotWriter.deleteSnapshot, (repo, request.commitSha, request.metadata.tool.name)) *>
-        one(SnapshotWriter.insertSnapshot, (repo, request))
+      run(
+        SnapshotWriterStatements.deleteSnapshot,
+        (repo, request.commitSha, request.metadata.tool.name)
+      ) *>
+        one(SnapshotWriterStatements.insertSnapshot, (repo, request))
     }
 
   /** Interns symbols, filling in metadata for the ones this document defines.
@@ -71,9 +79,9 @@ final class SnapshotWriter(session: Session[IO]) {
     if rows.isEmpty then IO.pure(Map.empty)
     else {
       val distinct = rows.distinctBy(_.hash)
-      batched(distinct)(chunk => run(SnapshotWriter.insertSymbols(chunk.size), chunk)) *>
+      batched(distinct)(chunk => run(SnapshotWriterStatements.insertSymbols(chunk.size), chunk)) *>
         batched(distinct.map(_.hash))(chunk =>
-          all(SnapshotWriter.selectSymbolIds(chunk.size), chunk)
+          all(SnapshotWriterStatements.selectSymbolIds(chunk.size), chunk)
         )
           .map(_.flatten.toMap)
     }
@@ -85,20 +93,23 @@ final class SnapshotWriter(session: Session[IO]) {
       git: Option[GitBlob],
       blobUri: Option[String]
   ): IO[DocumentId] =
-    one(SnapshotWriter.insertDocument, (snapshot, path, language, git, blobUri))
+    one(SnapshotWriterStatements.insertDocument, (snapshot, path, language, git, blobUri))
 
   def insertDefinitions(rows: Vector[DefinitionRow]): IO[Int] =
-    batched(rows)(chunk => run(SnapshotWriter.insertDefinitions(chunk.size), chunk)).as(rows.size)
+    batched(rows)(chunk => run(SnapshotWriterStatements.insertDefinitions(chunk.size), chunk))
+      .as(rows.size)
 
   def insertPostings(rows: Vector[PostingRow]): IO[Int] =
-    batched(rows)(chunk => run(SnapshotWriter.insertPostings(chunk.size), chunk)).as(rows.size)
+    batched(rows)(chunk => run(SnapshotWriterStatements.insertPostings(chunk.size), chunk))
+      .as(rows.size)
 
   /** Relationship flags are OR-ed on conflict, as the schema's comment promises: the same
     * pair can arrive twice in one snapshot from two documents, each knowing a different
     * half of the edge.
     */
   def insertRelationships(rows: Vector[RelationshipRow]): IO[Int] =
-    batched(rows)(chunk => run(SnapshotWriter.insertRelationships(chunk.size), chunk)).as(rows.size)
+    batched(rows)(chunk => run(SnapshotWriterStatements.insertRelationships(chunk.size), chunk))
+      .as(rows.size)
 
   /** Resolves package coordinates to ids, creating rows as needed.
     *
@@ -108,7 +119,9 @@ final class SnapshotWriter(session: Session[IO]) {
     */
   def upsertPackages(coordinates: Vector[(String, String)]): IO[Map[(String, String), PackageId]] =
     coordinates.distinct
-      .traverse(coordinate => one(SnapshotWriter.upsertPackage, coordinate).map(coordinate -> _))
+      .traverse(coordinate =>
+        one(SnapshotWriterStatements.upsertPackage, coordinate).map(coordinate -> _)
+      )
       .map(_.toMap)
 
   def linkPackages(
@@ -117,16 +130,16 @@ final class SnapshotWriter(session: Session[IO]) {
       consumed: Vector[PackageId]
   ): IO[Unit] = {
     val writeProvided = batched(provided.distinct.map(_ -> snapshot)) { chunk =>
-      run(SnapshotWriter.insertProvided(chunk.size), chunk)
+      run(SnapshotWriterStatements.insertProvided(chunk.size), chunk)
     }
     val writeConsumed = batched(consumed.distinct.map(_ -> snapshot)) { chunk =>
-      run(SnapshotWriter.insertConsumed(chunk.size), chunk)
+      run(SnapshotWriterStatements.insertConsumed(chunk.size), chunk)
     }
     (writeProvided *> writeConsumed).void
   }
 
   def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
-    run(SnapshotWriter.insertWarning, (snapshot, kind, detail)).void
+    run(SnapshotWriterStatements.insertWarning, (snapshot, kind, detail)).void
 
   /** The visibility flip of spec §4 item 3, plus the supersede of item 4.
     *
@@ -137,8 +150,8 @@ final class SnapshotWriter(session: Session[IO]) {
     */
   def markReady(snapshot: SnapshotId, repo: RepoId, ref: String, sentinelRatio: Double): IO[Unit] =
     session.transaction.use { _ =>
-      run(SnapshotWriter.supersedePrevious, (repo, ref, snapshot)) *>
-        run(SnapshotWriter.markReady, (sentinelRatio, snapshot)).void
+      run(SnapshotWriterStatements.supersedePrevious, (repo, ref, snapshot)) *>
+        run(SnapshotWriterStatements.markReady, (sentinelRatio, snapshot)).void
     }
 
   /** Leaves the snapshot's rows in place, invisible.
@@ -151,7 +164,7 @@ final class SnapshotWriter(session: Session[IO]) {
     */
   def markFailed(snapshot: SnapshotId, error: String): IO[Unit] =
     warn(snapshot, "ingest_failed", error) *>
-      run(SnapshotWriter.markFailed, snapshot).void
+      run(SnapshotWriterStatements.markFailed, snapshot).void
 
   /** Runs `use` over fixed-size chunks. See [[BatchSize]] for why the size is fixed. */
   private def batched[A, B](rows: Vector[A])(use: List[A] => IO[B]): IO[Vector[B]] =
@@ -217,7 +230,13 @@ final case class RelationshipRow(
     flags: Int
 )
 
-private object SnapshotWriter {
+object SnapshotWriter {
+
+  /** `sql`, because that is all this layer is: the statements ingest writes. */
+  def sql(session: Session[IO]): SnapshotWriter = new SnapshotWriter(session)
+}
+
+private object SnapshotWriterStatements {
 
   private val repoEncoder: Encoder[RepoCoordinates] =
     (text *: text *: text *: text *: Codecs.visibility).contramap { repo =>

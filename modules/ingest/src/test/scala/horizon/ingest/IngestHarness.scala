@@ -18,11 +18,13 @@ final class IngestHarness(val database: TestPostgres.Database, val objects: InMe
   def ingest(
       request: SnapshotRequest,
       documents: Vector[ScipDocument],
-      git: GitSnapshot = GitHasEverything
+      git: GitSnapshot[IO] = GitHasEverything
   ): IO[IngestSummary] =
     Sessions
       .pooled(database.config)
-      .use(sessions => SnapshotIngest(sessions, objects).run(request, git, Stream.emits(documents)))
+      .use(sessions =>
+        SnapshotIngest.instance(sessions, objects).run(request, git, Stream.emits(documents))
+      )
 
   def count(table: String): IO[Long] =
     // The table name is a literal from the test, never input: Skunk parameterizes values,

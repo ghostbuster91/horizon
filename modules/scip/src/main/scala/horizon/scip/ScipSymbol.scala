@@ -89,7 +89,7 @@ object ScipSymbol {
   /** The space is load-bearing — it disambiguates from a package literally named
     * `local` (notes §7). Matches `ScipSymbols.isLocal`.
     */
-  private val LocalPrefix = "local "
+  private val LocalPrefix: String = "local "
 
   def parse(text: String): Either[ScipSymbolError, ScipSymbol] =
     if text.isEmpty then Left(ScipSymbolError.Empty)

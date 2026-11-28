@@ -175,9 +175,9 @@ private final class Frames(source: CodedInputStream) {
 
 private object Frames {
   // scip.proto: Index { metadata = 1, documents = 2, external_symbols = 3 }
-  private[index] val MetadataField        = 1
-  private[index] val DocumentsField       = 2
-  private[index] val ExternalSymbolsField = 3
+  private[index] val MetadataField: Int        = 1
+  private[index] val DocumentsField: Int       = 2
+  private[index] val ExternalSymbolsField: Int = 3
 }
 
 /** Wire → domain, and the only place in Horizon that sees a generated protobuf class.

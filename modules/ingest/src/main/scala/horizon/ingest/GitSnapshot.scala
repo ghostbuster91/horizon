@@ -1,7 +1,5 @@
 package horizon.ingest
 
-import cats.effect.IO
-
 /** A file as the git mirror has it at the indexed commit. */
 final case class GitBlob(sha: String, lineCount: Int)
 
@@ -17,6 +15,6 @@ final case class GitBlob(sha: String, lineCount: Int)
   * warning. An absent *commit* is a different matter and fails the job before any of this
   * is reached.
   */
-trait GitSnapshot {
-  def blob(path: String): IO[Option[GitBlob]]
+trait GitSnapshot[F[_]] {
+  def blob(path: String): F[Option[GitBlob]]
 }

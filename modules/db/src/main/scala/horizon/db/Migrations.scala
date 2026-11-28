@@ -21,7 +21,7 @@ import org.flywaydb.core.api.FlywayException
 object Migrations {
 
   /** Where the migration scripts live, inside this module's jar. */
-  val Location = "classpath:db/migration"
+  val Location: String = "classpath:db/migration"
 
   /** What a migration run did, and where the schema stands afterwards.
     *

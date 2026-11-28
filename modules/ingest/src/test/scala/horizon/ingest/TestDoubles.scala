@@ -11,7 +11,7 @@ import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
   * write path records a URI that resolves to the bytes it wrote, which is also the only
   * promise ingest relies on.
   */
-final class InMemoryObjectStore(state: Ref[IO, Map[String, ByteVector]]) extends ObjectStore {
+final class InMemoryObjectStore(state: Ref[IO, Map[String, ByteVector]]) extends ObjectStore[IO] {
 
   override def put(key: String, bytes: ByteVector): IO[String] =
     state.update(_.updated(key, bytes)).as(s"memory://$key")
@@ -44,7 +44,7 @@ object InMemoryObjectStore {
   * Enough for the write path: ingest only asks whether the file exists and what its blob
   * sha is. JGit against a real bare mirror comes with the rest of spec §4.
   */
-object GitHasEverything extends GitSnapshot {
+object GitHasEverything extends GitSnapshot[IO] {
   override def blob(path: String): IO[Option[GitBlob]] =
     IO.pure(
       Some(GitBlob(sha = f"${path.hashCode.toLong & 0xffffffffL}%040x", lineCount = path.length))
@@ -52,7 +52,7 @@ object GitHasEverything extends GitSnapshot {
 }
 
 /** A mirror missing one path, for the dirty-tree case spec §4 makes a warning. */
-final class GitMissing(missing: String) extends GitSnapshot {
+final class GitMissing(missing: String) extends GitSnapshot[IO] {
   override def blob(path: String): IO[Option[GitBlob]] =
     if path == missing then IO.pure(None) else GitHasEverything.blob(path)
 }
