@@ -16,7 +16,7 @@ import horizon.scip.index.SymbolInformation
   * dictionary — and therefore the whole blob — a deterministic function of the document,
   * so re-ingesting an unchanged file produces identical bytes.
   */
-private[occurrence] final class SymbolDictionary private (val symbols: Vector[String]):
+private[occurrence] final class SymbolDictionary private (val symbols: Vector[String]) {
 
   private val refs: Map[String, Int] = symbols.iterator.zipWithIndex.toMap
 
@@ -28,8 +28,9 @@ private[occurrence] final class SymbolDictionary private (val symbols: Vector[St
   def symbolAt(ref: Int): Either[OccurrenceBlobError, String] =
     if ref >= 0 && ref < symbols.size then Right(symbols(ref))
     else Left(OccurrenceBlobError.Malformed(s"symbol ref $ref outside dictionary of $size"))
+}
 
-private[occurrence] object SymbolDictionary:
+private[occurrence] object SymbolDictionary {
 
   def of(symbols: Vector[String]): SymbolDictionary = SymbolDictionary(symbols)
 
@@ -40,23 +41,27 @@ private[occurrence] object SymbolDictionary:
     * and a relationship target is very often a *global* symbol (`java/lang/Object#`), so
     * the dictionary is not just "the locals and the referenced globals of this file".
     */
-  def build(contents: OccurrenceBlobContents): SymbolDictionary =
+  def build(contents: OccurrenceBlobContents): SymbolDictionary = {
     val counts = scala.collection.mutable.LinkedHashMap.empty[String, Int]
 
-    def seen(symbol: String): Unit =
+    def seen(symbol: String): Unit = {
       val _ = counts.updateWith(symbol)(previous => Some(previous.getOrElse(0) + 1))
+    }
 
     contents.occurrences.foreach(occurrence => seen(occurrence.symbol))
-    contents.localSymbols.foreach: local =>
+    contents.localSymbols.foreach { local =>
       seen(local.symbol)
       local.enclosingSymbol.foreach(seen)
       local.relationships.foreach(relationship => seen(relationship.symbol))
+    }
 
     SymbolDictionary(
       counts.toVector.sortBy((symbol, count) => (-count, symbol)).map((symbol, _) => symbol)
     )
+  }
 
   /** Which of a document's symbols belong to the blob at all. Exposed for the encoder's
     * sanity check; see [[OccurrenceBlobContents.of]] for the split itself.
     */
   def isCarried(symbol: SymbolInformation): Boolean = OccurrenceBlobContents.isLocal(symbol.symbol)
+}

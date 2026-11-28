@@ -9,7 +9,7 @@ package horizon.scip
   * aborts a whole snapshot over one bad string would be strictly worse: the snapshot
   * never reaches `ready`, so the repository silently loses all navigation.
   */
-enum ScipSymbolError:
+enum ScipSymbolError {
   case Empty
   case MalformedLocal(text: String)
   case MissingField(text: String, field: String)
@@ -17,10 +17,12 @@ enum ScipSymbolError:
   case EmptyDescriptors(text: String)
   case MalformedDescriptor(descriptors: String, at: Int)
 
-  def message: String = this match
+  def message: String = this match {
     case Empty                       => "empty symbol string"
     case MalformedLocal(text)        => s"expected `local <n>`, got: $text"
     case MissingField(text, field)   => s"symbol ends before its $field field: $text"
     case UnterminatedQuote(text, at) => s"unterminated backtick quote at $at: $text"
     case EmptyDescriptors(text)      => s"symbol has package coordinates but no descriptors: $text"
     case MalformedDescriptor(d, at)  => s"invalid descriptor:\n$d\n${" " * at.max(0)}^"
+  }
+}

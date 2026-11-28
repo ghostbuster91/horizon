@@ -15,7 +15,7 @@ import skunk.Session
   * real ones is a deployment concern that belongs where the binary starts up, not buried
   * in a pool constructor — and a no-op here is honest about nothing exporting spans yet.
   */
-object Sessions:
+object Sessions {
 
   private given Tracer[IO] = Tracer.noop
   private given Meter[IO]  = Meter.noop
@@ -30,10 +30,12 @@ object Sessions:
   def single(config: DbConfig): Resource[IO, Session[IO]] =
     builder(config).single
 
-  private def builder(config: DbConfig): Session.Builder[IO] =
+  private def builder(config: DbConfig): Session.Builder[IO] = {
     val base = Session
       .Builder[IO]
       .withHost(config.host)
       .withPort(config.port)
       .withDatabase(config.database)
     config.password.fold(base.withUser(config.user))(base.withUserAndPassword(config.user, _))
+  }
+}

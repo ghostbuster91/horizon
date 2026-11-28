@@ -13,7 +13,7 @@ import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, Tool
   * Reads go through Skunk, like the API will — these tests are the first thing to exercise
   * the whole stack the way production does: real indexer bytes in, real Postgres out.
   */
-final class IngestHarness(val database: TestPostgres.Database, val objects: InMemoryObjectStore):
+final class IngestHarness(val database: TestPostgres.Database, val objects: InMemoryObjectStore) {
 
   def ingest(
       request: SnapshotRequest,
@@ -34,8 +34,9 @@ final class IngestHarness(val database: TestPostgres.Database, val objects: InMe
 
   def one[A](statement: Query[Void, A]): IO[A] =
     Sessions.single(database.config).use(_.unique(statement))
+}
 
-object IngestHarness:
+object IngestHarness {
 
   def create(name: String): IO[IngestHarness] =
     InMemoryObjectStore.create.map(IngestHarness(TestPostgres.migrated(name), _))
@@ -75,6 +76,7 @@ object IngestHarness:
       root: String = "file:///build/repo/"
   ): ScipMetadata =
     ScipMetadata(projectRoot = root, tool = ToolInfo(tool, version))
+}
 
 /** One ingest, shared by a suite through weaver's `sharedResource`. */
 final case class Ingested(harness: IngestHarness, summary: IngestSummary)

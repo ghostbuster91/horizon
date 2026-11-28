@@ -11,7 +11,7 @@ import horizon.scip.{RepoId, ScipSymbol, SymbolKeys}
   * repo-scoping of sentinel symbols are only meaningful if the thing that produces the
   * keys and the thing that stores them agree.
   */
-final class Rows(connection: Connection):
+final class Rows(connection: Connection) {
   import Jdbc.*
 
   def repo(org: String, name: String, visibility: String = "internal"): Long =
@@ -57,10 +57,11 @@ final class Rows(connection: Connection):
   /** Interns a symbol the way ingest will: parse the string, derive both keys against the
     * owning repository, store the parsed fields alongside them.
     */
-  def symbol(symbolText: String, repoId: Long): Long =
-    val global = ScipSymbol.parse(symbolText) match
+  def symbol(symbolText: String, repoId: Long): Long = {
+    val global = ScipSymbol.parse(symbolText) match {
       case Right(g: ScipSymbol.Global) => g
       case other                       => throw AssertionError(s"not a global symbol: $symbolText ($other)")
+    }
     val keys = SymbolKeys.of(global, RepoId(repoId))
     connection.insertId(
       """INSERT INTO symbol
@@ -77,11 +78,12 @@ final class Rows(connection: Connection):
       7,
       global.isSentinelPackage
     )
+  }
 
   def symbolKeyOf(symbolId: Long): Array[Byte] =
     connection.queryOne("SELECT symbol_key FROM symbol WHERE id = ?", symbolId)(_.getBytes(1))
 
-  def definition(symbolId: Long, snapshotId: Long, documentId: Long): Unit =
+  def definition(symbolId: Long, snapshotId: Long, documentId: Long): Unit = {
     val _ = connection.exec(
       """INSERT INTO definition
            (symbol_id, snapshot_id, document_id, sl, sc, el, ec,
@@ -91,6 +93,7 @@ final class Rows(connection: Connection):
       snapshotId,
       documentId
     )
+  }
 
   def posting(
       symbolId: Long,
@@ -99,7 +102,7 @@ final class Rows(connection: Connection):
       repoId: Long,
       refCount: Int = 1,
       hasDefinition: Boolean = false
-  ): Unit =
+  ): Unit = {
     val _ = connection.exec(
       """INSERT INTO symbol_document
            (symbol_id, symbol_key, document_id, snapshot_id, repo_id, ref_count, has_definition)
@@ -112,8 +115,9 @@ final class Rows(connection: Connection):
       refCount,
       hasDefinition
     )
+  }
 
-  def relationship(snapshotId: Long, from: Long, to: Long, flags: Int = 3): Unit =
+  def relationship(snapshotId: Long, from: Long, to: Long, flags: Int = 3): Unit = {
     val _ = connection.exec(
       "INSERT INTO symbol_relationship (snapshot_id, from_symbol_id, to_symbol_id, flags) VALUES (?, ?, ?, ?)",
       snapshotId,
@@ -121,6 +125,7 @@ final class Rows(connection: Connection):
       to,
       flags
     )
+  }
 
   def pkg(name: String, version: String): Long =
     connection.insertId(
@@ -129,22 +134,27 @@ final class Rows(connection: Connection):
       version
     )
 
-  def provides(packageId: Long, snapshotId: Long): Unit =
+  def provides(packageId: Long, snapshotId: Long): Unit = {
     val _ = connection.exec(
       "INSERT INTO package_provided_by (package_id, snapshot_id) VALUES (?, ?)",
       packageId,
       snapshotId
     )
+  }
 
-  def consumes(packageId: Long, snapshotId: Long): Unit =
+  def consumes(packageId: Long, snapshotId: Long): Unit = {
     val _ = connection.exec(
       "INSERT INTO package_consumed_by (package_id, snapshot_id) VALUES (?, ?)",
       packageId,
       snapshotId
     )
+  }
+}
 
-object Rows:
+object Rows {
+
   /** A syntactically valid commit sha. Digits are hex, so zero-padding a number is enough
     * and the number shows which one it is.
     */
   def sha(seed: Int): String = f"$seed%040d"
+}

@@ -16,6 +16,10 @@ ThisBuild / scalacOptions ++= Seq(
   "-deprecation",
   "-feature",
   "-unchecked",
+  // Braces, not significant indentation — and enforced by the compiler rather than
+  // remembered, so the style cannot drift back one file at a time. The conversion itself
+  // was done by scalac: `-rewrite -no-indent` rewrites the sources in place.
+  "-no-indent",
   "-Werror",
   "-Wunused:all",
   "-Wvalue-discard",

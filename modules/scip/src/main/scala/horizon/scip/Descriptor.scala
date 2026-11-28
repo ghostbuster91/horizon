@@ -9,21 +9,24 @@ package horizon.scip
   * dependent (notes §12), so it is a tie-breaker and not a signature. Anything that
   * reads meaning into the number is reading something the indexer never wrote down.
   */
-final case class Descriptor(kind: Descriptor.Kind, name: String, disambiguator: String = ""):
+final case class Descriptor(kind: Descriptor.Kind, name: String, disambiguator: String = "") {
 
   /** Canonical SCIP encoding, mirroring `ScipSymbols.Descriptor.encode`. */
-  def encode: String = kind match
+  def encode: String = kind match {
     case Descriptor.Kind.Term          => Descriptor.encodeName(name) + "."
     case Descriptor.Kind.Method        => Descriptor.encodeName(name) + disambiguator + "."
     case Descriptor.Kind.Type          => Descriptor.encodeName(name) + "#"
     case Descriptor.Kind.Package       => Descriptor.encodeName(name) + "/"
     case Descriptor.Kind.Parameter     => "(" + Descriptor.encodeName(name) + ")"
     case Descriptor.Kind.TypeParameter => "[" + Descriptor.encodeName(name) + "]"
+  }
+}
 
-object Descriptor:
+object Descriptor {
 
-  enum Kind:
+  enum Kind {
     case Term, Method, Type, Package, Parameter, TypeParameter
+  }
 
   /** Parses a full descriptor suffix, outermost first.
     *
@@ -45,11 +48,12 @@ object Descriptor:
     */
   private[scip] def encodeName(name: String): String =
     if name.isEmpty then "``"
-    else
+    else {
       val plain =
         Character.isJavaIdentifierStart(name.charAt(0)) &&
           (1 until name.length).forall(k => Character.isJavaIdentifierPart(name.charAt(k)))
       if plain then name else s"`$name`"
+    }
 
   /** A port of scip-java's `SymbolDescriptor.Parser`, extended to peel every descriptor
     * rather than stopping at the innermost one.
@@ -59,61 +63,67 @@ object Descriptor:
     * indexer emits, and a line-by-line correspondence with the Java is what keeps that
     * claim checkable when the indexer is upgraded.
     */
-  private final class Parser(s: String):
+  private final class Parser(s: String) {
     import Parser.{BOF, EOF, Failure}
 
     private var i: Int    = s.length
     private var cur: Char = EOF
 
-    def parseAll(): List[Descriptor] =
+    def parseAll(): List[Descriptor] = {
       if s.isEmpty then throw Failure(0)
       readChar()
       var acc = List.empty[Descriptor]
       var go  = true
-      while go do
+      while go do {
         acc = parseDescriptor() :: acc
         if i < 0 then go = false
+      }
       acc
+    }
 
     private def fail(): Nothing = throw Failure(i)
 
-    private def readChar(): Char =
+    private def readChar(): Char = {
       if i < 0 then fail()
-      if i == 0 then
+      if i == 0 then {
         i = -1
         cur = BOF
-      else
+      } else {
         i -= 1
         cur = s.charAt(i)
+      }
       cur
+    }
 
     private def parseValue(): String =
-      if cur == '`' then
+      if cur == '`' then {
         val end = i
         while readChar() != '`' do ()
         readChar()
         s.substring(i + 2, end)
-      else
+      } else {
         val end = i + 1
         if !Character.isJavaIdentifierPart(cur) then fail()
         while Character.isJavaIdentifierPart(readChar()) && cur != BOF do ()
         s.substring(i + 1, end)
+      }
 
     /** Returns the disambiguator *including* its parentheses: `"()"`, `"(+1)"`. */
-    private def parseDisambiguator(): String =
+    private def parseDisambiguator(): String = {
       val end = i + 1
       if cur != ')' then fail()
       while readChar() != '(' do ()
       readChar()
       s.substring(i + 1, end)
+    }
 
-    private def parseDescriptor(): Descriptor = cur match
+    private def parseDescriptor(): Descriptor = cur match {
       case '.' =>
         readChar()
-        if cur == ')' then
+        if cur == ')' then {
           val disambiguator = parseDisambiguator()
           Descriptor(Kind.Method, parseValue(), disambiguator)
-        else Descriptor(Kind.Term, parseValue())
+        } else Descriptor(Kind.Term, parseValue())
       case '#' =>
         readChar()
         Descriptor(Kind.Type, parseValue())
@@ -133,8 +143,10 @@ object Descriptor:
         readChar()
         Descriptor(Kind.TypeParameter, value)
       case _ => fail()
+    }
+  }
 
-  private object Parser:
+  private object Parser {
 
     /** What `readChar` reports once it steps off the front of the string. It has to be a
       * distinct sentinel rather than just `i < 0`, because `Character.isJavaIdentifierPart`
@@ -149,3 +161,5 @@ object Descriptor:
       */
     private[Descriptor] final class Failure(val at: Int)
         extends RuntimeException(null, null, false, false)
+  }
+}

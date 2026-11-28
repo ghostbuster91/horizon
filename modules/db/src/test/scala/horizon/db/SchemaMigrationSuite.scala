@@ -11,15 +11,16 @@ import Jdbc.*
   * a sequential scan over the largest table in the system, and a missing partition is a
   * GC that takes a table lock. Neither shows up in a test that only inserts and selects.
   */
-object SchemaMigrationSuite extends SimpleIOSuite:
+object SchemaMigrationSuite extends SimpleIOSuite {
 
-  pureTest("every migration applies to an empty database"):
+  pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
     expect.same(1, summary.applied)
     expect.same(Some("1"), summary.schemaVersion)
+  }
 
-  pureTest("migrating an already-migrated database does nothing"):
+  pureTest("migrating an already-migrated database does nothing") {
     // The api and worker roles are one binary (spec §4) and both will run this on
     // startup, so a second run has to be a no-op rather than an error — and must still
     // report where the schema stands, which is the point of reading the version back from
@@ -30,17 +31,19 @@ object SchemaMigrationSuite extends SimpleIOSuite:
     expect.same(1, first.applied)
     expect.same(0, second.applied)
     expect.same(Some("1"), second.schemaVersion)
+  }
 
-  pureTest("a migration can be driven from an existing DataSource"):
+  pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
     expect.same(1, Migrations.run(database.dataSource).applied)
     expect.same(0, Migrations.run(database.dataSource).applied)
+  }
 
   private val database = TestPostgres.migrated("schema")
 
-  pureTest("the tables spec §3 names all exist"):
-    val tables = database.withConnection:
+  pureTest("the tables spec §3 names all exist") {
+    val tables = database.withConnection {
       _.query(
         """SELECT table_name FROM information_schema.tables
             WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
@@ -48,6 +51,7 @@ object SchemaMigrationSuite extends SimpleIOSuite:
               AND table_name <> 'flyway_schema_history'
             ORDER BY table_name"""
       )(_.getString(1))
+    }
     expect.same(
       Vector(
         "definition",
@@ -66,19 +70,22 @@ object SchemaMigrationSuite extends SimpleIOSuite:
       ),
       tables
     )
+  }
 
-  pureTest("both retention rules exist as views"):
-    val views = database.withConnection:
+  pureTest("both retention rules exist as views") {
+    val views = database.withConnection {
       _.query(
         "SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name"
       )(_.getString(1))
+    }
     expect.same(Vector("droppable_release_snapshot", "unprovided_package"), views)
+  }
 
-  pureTest("symbol_document is hash-partitioned by repo_id into 16 partitions"):
+  pureTest("symbol_document is hash-partitioned by repo_id into 16 partitions") {
     // §3: so that snapshot GC is a partition-local delete rather than a table-wide vacuum
     // storm. The modulus is physical layout — changing it later means moving rows — so it
     // is worth pinning.
-    val strategy = database.withConnection:
+    val strategy = database.withConnection {
       _.queryOne(
         """SELECT pt.partstrat, string_agg(a.attname, ',') AS columns
              FROM pg_partitioned_table pt
@@ -87,20 +94,24 @@ object SchemaMigrationSuite extends SimpleIOSuite:
             WHERE c.relname = 'symbol_document'
             GROUP BY pt.partstrat"""
       )(r => (r.getString(1), r.getString(2)))
+    }
     expect.same(("h", "repo_id"), strategy)
 
-    val partitions = database.withConnection:
+    val partitions = database.withConnection {
       _.count(
         """SELECT count(*) FROM pg_class c
              JOIN pg_inherits i ON i.inhrelid = c.oid
              JOIN pg_class parent ON parent.oid = i.inhparent
             WHERE parent.relname = 'symbol_document'"""
       )
+    }
     expect.same(16L, partitions)
+  }
 
-  pureTest("the indexes spec §3 calls load-bearing exist"):
-    val indexes = database.withConnection:
+  pureTest("the indexes spec §3 calls load-bearing exist") {
+    val indexes = database.withConnection {
       _.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")(_.getString(1)).toSet
+    }
     val required = Set(
       "symbol_document_by_key",      // cross-repo "who references this symbol"
       "symbol_document_by_document", // the references panel, grouped by file
@@ -112,24 +123,30 @@ object SchemaMigrationSuite extends SimpleIOSuite:
       "ingest_job_queue"             // the SKIP LOCKED claim
     )
     expect.same(Set.empty[String], required.diff(indexes))
+  }
 
-  pureTest("the display-name index is a trigram index, not a btree"):
+  pureTest("the display-name index is a trigram index, not a btree") {
     // A btree on display_name would answer prefix queries and silently fail the infix
     // ones searchSymbols is for.
-    val definition = database.withConnection:
+    val definition = database.withConnection {
       _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'symbol_display_name_trgm'")(
         _.getString(1)
       )
+    }
     expect(definition.contains("gin"))
     expect(definition.contains("gin_trgm_ops"))
+  }
 
-  pureTest("the partitioned table's indexes reach every partition"):
+  pureTest("the partitioned table's indexes reach every partition") {
     // An index created on the parent is only useful if Postgres propagated it; a query
     // against one repository must not fall back to a sequential scan of its partition.
-    val perPartition = database.withConnection:
+    val perPartition = database.withConnection {
       _.count(
         """SELECT count(*) FROM pg_indexes
             WHERE schemaname = 'public' AND tablename LIKE 'symbol_document_p%'
               AND indexdef LIKE '%symbol_key%'"""
       )
+    }
     expect.same(16L, perPartition)
+  }
+}

@@ -12,7 +12,7 @@ import weaver.{Expectations, SimpleIOSuite}
   * wire format, so a change in any of them is a change in what the indexer emits, and
   * that is precisely the event [[docs/scip-notes.md]] exists to catch.
   */
-object ScipIndexReaderSuite extends SimpleIOSuite:
+object ScipIndexReaderSuite extends SimpleIOSuite {
 
   private val index: ScipIndex = Fixtures.readAll("java-common.index.scip")
 
@@ -21,38 +21,44 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
       .find(_.relativePath.endsWith(suffix))
       .getOrElse(unexpected(s"no document ending in $suffix"))
 
-  pureTest("the metadata-only leading Index becomes the snapshot identity"):
+  pureTest("the metadata-only leading Index becomes the snapshot identity") {
     expect.same("scip-java", index.metadata.tool.name)
     expect(index.metadata.tool.version.nonEmpty)
     // Kept verbatim, as the build machine wrote it: resolving it against a repo root is
     // ingest's job (spec §4), and a reader that normalized it would hide the guess.
     expect(index.metadata.projectRoot.startsWith("file:///"))
+  }
 
-  pureTest("external_symbols is empty — Horizon is the join (notes §2)"):
+  pureTest("external_symbols is empty — Horizon is the join (notes §2)") {
     // The tripwire for the product thesis. If this ever fires, the indexer started
     // resolving cross-repo symbols itself and spec §1 needs rereading.
     expect.same(0, index.externalSymbolCount)
+  }
 
-  pureTest("every document in the stream is read"):
+  pureTest("every document in the stream is read") {
     expect.same(26, index.documents.size)
     expect.same(848, index.documents.map(_.occurrences.size).sum)
     expect.same(276, index.documents.map(_.symbols.size).sum)
     expect.same(48, index.documents.flatMap(_.symbols).map(_.relationships.size).sum)
+  }
 
-  pureTest("documents carry a language string, not the Language enum (notes §15)"):
+  pureTest("documents carry a language string, not the Language enum (notes §15)") {
     expect.same(Vector("java"), index.documents.flatMap(_.language).distinct)
+  }
 
-  pureTest("only the Definition role bit is ever set (notes §5)"):
+  pureTest("only the Definition role bit is ever set (notes §5)") {
     val roles = index.documents.flatMap(_.occurrences).map(_.symbolRoles).distinct.sorted
     expect.same(Vector(0, 1), roles)
     expect.same(276, index.documents.flatMap(_.occurrences).count(_.isDefinition))
+  }
 
-  pureTest("ranges come back as the two typed forms, mostly single-line (notes §6)"):
+  pureTest("ranges come back as the two typed forms, mostly single-line (notes §6)") {
     val ranges = index.documents.flatMap(_.occurrences).map(_.range)
     expect.same(842, ranges.count(_.isSingleLine))
     expect.same(6, ranges.count(!_.isSingleLine))
+  }
 
-  pureTest("a multi-line range keeps both of its lines"):
+  pureTest("a multi-line range keeps both of its lines") {
     // Lombok's generated builder: the whole annotation spans two lines, so every symbol
     // it generates is attributed to the same multi-line range.
     val multiLine = document("minimized/LombokBuilder.java").occurrences
@@ -63,8 +69,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
       multiLine.head.range
     )
     expect.same("scip-java maven . . minimized/Hello#HelloBuilder#", multiLine.head.symbol)
+  }
 
-  pureTest("a definition occurrence carries its symbol, role and enclosing range"):
+  pureTest("a definition occurrence carries its symbol, role and enclosing range") {
     val occurrences = document("minimized/Methods.java").occurrences
     expect.same(48, occurrences.size)
     val classDefinition = occurrences.head
@@ -74,8 +81,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     // The class body, which is what makes "jump to the definition and show its extent"
     // possible without re-parsing the source.
     expect.same(Some(ScipRange(2, 0, 27, 1)), classDefinition.enclosingRange)
+  }
 
-  pureTest("a reference into a dependency carries full coordinates and no enclosing range"):
+  pureTest("a reference into a dependency carries full coordinates and no enclosing range") {
     // The outbound half of spec §7: this repo has no maven-publish, so its own symbols
     // are sentinels — but its references out to the JDK are fully qualified, and that is
     // what makes a leaf repo navigable into its dependencies.
@@ -85,8 +93,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     expect.same("scip-java maven jdk 21 java/lang/String#", jdkReference.symbol)
     expect(!jdkReference.isDefinition)
     expect.same(None, jdkReference.enclosingRange)
+  }
 
-  pureTest("SymbolInformation keeps the numeric kind, display name and signature (notes §14)"):
+  pureTest("SymbolInformation keeps the numeric kind, display name and signature (notes §14)") {
     val symbols = document("minimized/Methods.java").symbols
     expect.same(18, symbols.size)
     val methods = symbols
@@ -97,8 +106,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     expect.same(Some("public class Methods"), methods.signature)
     expect.same(Vector.empty, methods.documentation)
     expect.same(Vector.empty, methods.relationships)
+  }
 
-  pureTest("overloads are distinguished only by their (+N) ordinal (notes §12)"):
+  pureTest("overloads are distinguished only by their (+N) ordinal (notes §12)") {
     // No parameter types anywhere in the symbol: the two signatures differ, the symbols
     // differ only by the ordinal. This is the renumbering hazard spec §2 answers with
     // exact resolution against immutable releases.
@@ -120,8 +130,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
       ),
       overloads
     )
+  }
 
-  pureTest("enclosing_symbol is set for locals and for nothing else (notes §13)"):
+  pureTest("enclosing_symbol is set for locals and for nothing else (notes §13)") {
     // Which makes it a cheap, parse-free test for "this symbol is document-scoped and
     // must not reach the global symbol table" (notes §7, spec §2).
     val misattributed = index.documents
@@ -129,16 +140,18 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
       .filter(s => s.enclosingSymbol.isDefined != s.symbol.startsWith("local "))
       .map(_.symbol)
     expect.same(Vector.empty, misattributed)
+  }
 
-  pureTest("a local's enclosing symbol is the definition it belongs to"):
+  pureTest("a local's enclosing symbol is the definition it belongs to") {
     val local = document("minimized/Methods.java").symbols
       .find(_.symbol == "local 0")
       .getOrElse(unexpected("no SymbolInformation for local 0"))
     expect.same(Some("value"), local.displayName)
     expect.same(Some("int value"), local.signature)
     expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
+  }
 
-  pureTest("relationships model supertypes, overrides and the synthesized inverses (notes §13)"):
+  pureTest("relationships model supertypes, overrides and the synthesized inverses (notes §13)") {
     val overrides = document("minimized/Overrides.java").symbols
 
     val subclass = overrides
@@ -175,53 +188,63 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
       ),
       parentMethod.relationships
     )
+  }
 
-  pureTest("documentation is read when the source had javadoc"):
+  pureTest("documentation is read when the source had javadoc") {
     val documented = document("minimized/Docstrings.java").symbols
       .find(_.symbol == "scip-java maven . . minimized/Docstrings#")
       .getOrElse(unexpected("no SymbolInformation for Docstrings#"))
     expect.same(Vector("Example class docstring. "), documented.documentation)
+  }
 
-  pureTest("Document.text is surfaced when the build enabled it (notes §4)"):
+  pureTest("Document.text is surfaced when the build enabled it (notes §4)") {
     // Horizon reads contents from the git mirror regardless — but the field being
     // readable keeps the door open for the blob-sha cross-check of spec §4.
     expect.same(26, index.documents.count(_.text.isDefined))
     expect(document("minimized/Methods.java").text.exists(_.contains("class Methods")))
+  }
 
-  pureTest("documents are pulled one at a time, not materialized up front"):
+  pureTest("documents are pulled one at a time, not materialized up front") {
     // The guarantee that makes a hundreds-of-megabyte index ingestible (notes §1, §10):
     // a reader that needed the whole stream could not return a document from a prefix of
     // it. Truncating mid-stream must therefore still yield documents, and then fail
     // loudly rather than report a short index as complete.
     val bytes  = Fixtures.bytes("java-common.index.scip")
     val prefix = bytes.take(bytes.length / 2)
-    val reader = ScipIndexReader.open(ByteArrayInputStream(prefix)) match
+    val reader = ScipIndexReader.open(ByteArrayInputStream(prefix)) match {
       case Right(reader) => reader
       case Left(error)   => unexpected(s"metadata should still be readable: ${error.message}")
+    }
 
     var read  = 0
     var error = Option.empty[ScipIndexError]
     while error.isEmpty && read < 26 do
-      reader.nextDocument() match
+      reader.nextDocument() match {
         case Right(Some(_)) => read += 1
         case Right(None)    => unexpected("truncated stream reported a clean end of input")
         case Left(failure)  => error = Some(failure)
+      }
 
     expect(read > 0)
     expect(read < 26)
     expect(error.exists(_.isInstanceOf[ScipIndexError.Malformed]))
+  }
+}
 
-object Fixtures:
+object Fixtures {
 
   def bytes(name: String): Array[Byte] =
     Using.resource(stream(name))(_.readAllBytes())
 
-  def stream(name: String): InputStream =
+  def stream(name: String): InputStream = {
     val in = getClass.getResourceAsStream(s"/$name")
     require(in != null, s"missing test resource: $name")
     in
+  }
 
   def readAll(name: String): ScipIndex =
-    Using.resource(stream(name))(ScipIndexReader.readAll) match
+    Using.resource(stream(name))(ScipIndexReader.readAll) match {
       case Right(index) => index
       case Left(error)  => throw AssertionError(s"$name did not parse: ${error.message}")
+    }
+}

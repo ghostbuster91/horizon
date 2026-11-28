@@ -25,7 +25,7 @@ import java.nio.charset.StandardCharsets.UTF_8
   * So the stripped key is right for `Symbol.references` and wrong for
   * `Symbol.definition`.
   */
-object SymbolKeys:
+object SymbolKeys {
 
   /** Exact symbol identity, version included. Unique key of the `symbol` table. */
   opaque type SymbolHash <: Digest128 = Digest128
@@ -77,11 +77,12 @@ object SymbolKeys:
   /** Domain separators. Distinct per (which key, how it is scoped) so that no two of the
     * four constructions can ever produce the same digest for related inputs.
     */
-  private object Tag:
+  private object Tag {
     val HashGlobal: Byte     = 0x01
     val HashRepoScoped: Byte = 0x02
     val KeyGlobal: Byte      = 0x11
     val KeyRepoScoped: Byte  = 0x12
+  }
 
   /** Builds the pre-image.
     *
@@ -90,18 +91,20 @@ object SymbolKeys:
     * the key's inputs are exactly a package name followed by a descriptor string. The
     * last field needs no length, so it terminates the builder.
     */
-  private final class Framed(tag: Byte):
+  private final class Framed(tag: Byte) {
     private val out = new ByteArrayOutputStream(96)
     out.write(tag.toInt)
 
-    def long(value: Long): this.type =
+    def long(value: Long): this.type = {
       var shift = 56
-      while shift >= 0 do
+      while shift >= 0 do {
         out.write(((value >>> shift) & 0xff).toInt)
         shift -= 8
+      }
       this
+    }
 
-    def field(value: String): this.type =
+    def field(value: String): this.type = {
       val bytes = value.getBytes(UTF_8)
       out.write((bytes.length >>> 24) & 0xff)
       out.write((bytes.length >>> 16) & 0xff)
@@ -109,7 +112,11 @@ object SymbolKeys:
       out.write(bytes.length & 0xff)
       out.write(bytes)
       this
+    }
 
-    def rest(value: String): Digest128 =
+    def rest(value: String): Digest128 = {
       out.write(value.getBytes(UTF_8))
       Digest128.sha256(out.toByteArray)
+    }
+  }
+}

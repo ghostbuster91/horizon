@@ -18,7 +18,7 @@ import org.flywaydb.core.api.FlywayException
   * deliberately stops there: no connection pool, no query layer, no effect type. Those
   * choices belong to the code that runs queries, and nothing about the DDL depends on them.
   */
-object Migrations:
+object Migrations {
 
   /** Where the migration scripts live, inside this module's jar. */
   val Location = "classpath:db/migration"
@@ -43,7 +43,7 @@ object Migrations:
 
   private def migrate(
       configuration: org.flywaydb.core.api.configuration.FluentConfiguration
-  ): Summary =
+  ): Summary = {
     val flyway = configuration
       .locations(Location)
       // Horizon has no legitimate reason to be able to drop its own schema. The symbol
@@ -65,8 +65,10 @@ object Migrations:
         .flatMap(current => Option(current.getVersion))
         .map(_.getVersion)
     )
+  }
 
   /** Thrown by [[run]] when migration fails. Re-exported so callers need not import
     * Flyway's own exception type to catch it.
     */
   type Failure = FlywayException
+}

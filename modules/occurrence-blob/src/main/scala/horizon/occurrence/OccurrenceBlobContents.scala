@@ -22,7 +22,7 @@ import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 final case class OccurrenceBlobContents(
     occurrences: Vector[ScipOccurrence],
     localSymbols: Vector[SymbolInformation]
-):
+) {
 
   /** The occurrences that start within a line range, for the viewport-scoped
     * `Document.occurrences(startLine, endLine)` of spec §6.
@@ -30,18 +30,21 @@ final case class OccurrenceBlobContents(
     * `endLine` is inclusive, matching the GraphQL field: a viewport is a pair of visible
     * lines, not a half-open interval.
     */
-  def inLines(startLine: Int, endLine: Int): Vector[ScipOccurrence] =
+  def inLines(startLine: Int, endLine: Int): Vector[ScipOccurrence] = {
     // Binary search for the first candidate rather than filtering: a 5000-line file's
     // full occurrence list is exactly what §6 says must not be touched to paint one
     // screen of it.
     var low  = 0
     var high = occurrences.size
-    while low < high do
+    while low < high do {
       val middle = (low + high) >>> 1
       if occurrences(middle).range.startLine < startLine then low = middle + 1 else high = middle
+    }
     occurrences.drop(low).takeWhile(_.range.startLine <= endLine)
+  }
+}
 
-object OccurrenceBlobContents:
+object OccurrenceBlobContents {
 
   /** Splits a document the way spec §3 stores it: all occurrences into the blob, local
     * symbol metadata into the blob, global symbol metadata into Postgres.
@@ -57,15 +60,18 @@ object OccurrenceBlobContents:
     * unstable order there would make the encoding of one document differ between runs.
     */
   def canonical(occurrences: Vector[ScipOccurrence]): Vector[ScipOccurrence] =
-    occurrences.sortBy: occurrence =>
+    occurrences.sortBy { occurrence =>
       val range = occurrence.range
       (range.startLine, range.startCharacter, range.endLine, range.endCharacter, occurrence.symbol)
+    }
 
   /** Anything that parses as `local N`. A symbol we cannot parse is treated as global,
     * which is the safe direction: it lands in Postgres where it is visible, rather than
     * being buried in a blob that only this file can see.
     */
   def isLocal(symbol: String): Boolean =
-    ScipSymbol.parse(symbol) match
+    ScipSymbol.parse(symbol) match {
       case Right(_: ScipSymbol.Local) => true
       case _                          => false
+    }
+}

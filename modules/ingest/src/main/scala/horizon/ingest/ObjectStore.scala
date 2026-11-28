@@ -9,7 +9,7 @@ import cats.effect.IO
   * this too — the API fetches a blob when a file is opened — so when a second consumer
   * appears this moves to a module they can share.
   */
-trait ObjectStore:
+trait ObjectStore {
 
   /** Stores `bytes` under `key` and returns the URI to record in
     * `document.occurrence_blob_uri`.
@@ -21,3 +21,4 @@ trait ObjectStore:
   def put(key: String, bytes: Array[Byte]): IO[String]
 
   def get(uri: String): IO[Array[Byte]]
+}

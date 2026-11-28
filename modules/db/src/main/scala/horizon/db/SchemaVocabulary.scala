@@ -15,7 +15,8 @@ package horizon.db
   * the cause. Three one-line lookups over at most five values are cheaper than that risk,
   * and faster than the `Map` they replace.
   */
-enum SnapshotKind(val wireName: String):
+enum SnapshotKind(val wireName: String) {
+
   /** Full data: definitions, postings, occurrence blobs. Aggressively GC'd (spec §3). */
   case BranchHead extends SnapshotKind("branch_head")
 
@@ -23,41 +24,49 @@ enum SnapshotKind(val wireName: String):
     * releases (spec §2, §3).
     */
   case Release extends SnapshotKind("release")
+}
 
-object SnapshotKind:
+object SnapshotKind {
   def fromWireName(value: String): Either[String, SnapshotKind] =
     values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
 
 /** Where a snapshot is in its lifecycle. Reads only ever see [[SnapshotStatus.Ready]],
   * which is what makes ingest's visibility flip atomic (spec §4).
   */
-enum SnapshotStatus(val wireName: String):
+enum SnapshotStatus(val wireName: String) {
   case Pending    extends SnapshotStatus("pending")
   case Ingesting  extends SnapshotStatus("ingesting")
   case Ready      extends SnapshotStatus("ready")
   case Superseded extends SnapshotStatus("superseded")
   case Failed     extends SnapshotStatus("failed")
+}
 
-object SnapshotStatus:
+object SnapshotStatus {
   def fromWireName(value: String): Either[String, SnapshotStatus] =
     values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
 
 /** GHE repository visibility. `public` and `internal` short-circuit the per-user ACL check
   * entirely, which in an enterprise is most of the traffic (spec §5).
   */
-enum Visibility(val wireName: String):
+enum Visibility(val wireName: String) {
   case Public   extends Visibility("public")
   case Internal extends Visibility("internal")
   case Private  extends Visibility("private")
+}
 
-object Visibility:
+object Visibility {
   def fromWireName(value: String): Either[String, Visibility] =
     values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
 
-private object WireNames:
+private object WireNames {
+
   /** The message a decoder returns for a column value outside its type — which means the
     * row violates the schema's own CHECK, so the error names the value and the alternatives
     * rather than falling back to a default.
     */
   def unknown(value: String, expected: Array[String]): String =
     s"unknown value `$value`, expected one of ${expected.sorted.mkString(", ")}"
+}

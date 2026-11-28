@@ -18,22 +18,25 @@ import weaver.{Expectations, SimpleIOSuite}
   * they look, because every one of them is a way to end up with a snapshot that is
   * confidently wrong instead of absent.
   */
-object WireFormsSuite extends SimpleIOSuite:
+object WireFormsSuite extends SimpleIOSuite {
 
-  pureTest("upstream's packed 3-element range decodes as a single line"):
+  pureTest("upstream's packed 3-element range decodes as a single line") {
     val document = read(metadata, documentOf("Foo.java", packedRange(Seq(4, 2, 9))))
     expect.same(ScipRange(4, 2, 4, 9), document.occurrences.head.range)
+  }
 
-  pureTest("upstream's packed 4-element range decodes as a span"):
+  pureTest("upstream's packed 4-element range decodes as a span") {
     val document = read(metadata, documentOf("Foo.java", packedRange(Seq(4, 2, 7, 1))))
     expect.same(ScipRange(4, 2, 7, 1), document.occurrences.head.range)
+  }
 
-  pureTest("a packed enclosing range decodes too"):
+  pureTest("a packed enclosing range decodes too") {
     val occurrence = withPackedEnclosingRange(packedRange(Seq(4, 2, 9)), Seq(4, 0, 12, 1))
     val document   = read(metadata, documentOf("Foo.java", occurrence))
     expect.same(Some(ScipRange(4, 0, 12, 1)), document.occurrences.head.enclosingRange)
+  }
 
-  pureTest("the typed oneof wins over a packed field, if an indexer ever writes both"):
+  pureTest("the typed oneof wins over a packed field, if an indexer ever writes both") {
     // Our fork's own reader treats the typed form as authoritative and the packed field
     // as vestigial (notes §6). Agreeing with it is cheaper than deciding which is right.
     val occurrence = packedRange(Seq(1, 1, 1)).toBuilder
@@ -43,8 +46,9 @@ object WireFormsSuite extends SimpleIOSuite:
       .build
     val document = read(metadata, documentOf("Foo.java", occurrence))
     expect.same(ScipRange(8, 2, 8, 5), document.occurrences.head.range)
+  }
 
-  pureTest("an occurrence with no range at all fails the snapshot, loudly"):
+  pureTest("an occurrence with no range at all fails the snapshot, loudly") {
     // scip-java throws here; so do we, in effect. Dropping the occurrence would cost one
     // position its navigation, and a user cannot tell that apart from Horizon being wrong.
     val bare = wire.Occurrence.newBuilder.setSymbol("scip-java maven . . Foo#bar().").build
@@ -57,23 +61,27 @@ object WireFormsSuite extends SimpleIOSuite:
       ),
       readError(metadata, documentOf("Foo.java", bare))
     )
+  }
 
-  pureTest("a packed range of the wrong arity names the position it was at"):
+  pureTest("a packed range of the wrong arity names the position it was at") {
     val error = readError(metadata, documentOf("Foo.java", packedRange(Seq(1, 2))))
-    error match
+    error match {
       case ScipIndexError.UnreadableRange(path, at, _, detail) =>
         expect.same("Foo.java", path)
         expect.same(0, at)
         expect.same("packed range has 2 values, expected 3 or 4", detail)
       case other => unexpected(s"expected UnreadableRange, got $other")
+    }
+  }
 
-  pureTest("a document with no relative_path is refused"):
+  pureTest("a document with no relative_path is refused") {
     expect.same(
       ScipIndexError.DocumentWithoutPath,
       readError(metadata, documentOf("", packedRange(Seq(0, 0, 1))))
     )
+  }
 
-  pureTest("documents keep their position in the stream when one fails"):
+  pureTest("documents keep their position in the stream when one fails") {
     // The failing document is the third, and the error must not be reported as if the
     // first one were broken.
     val reader = open(
@@ -90,8 +98,9 @@ object WireFormsSuite extends SimpleIOSuite:
       ),
       reader.nextDocument().left.toOption.map(_.message)
     )
+  }
 
-  pureTest("a failure is terminal rather than something a caller can read past"):
+  pureTest("a failure is terminal rather than something a caller can read past") {
     // After a parse error the cursor is somewhere inside a message, and bytes from there
     // can still decode into something — so "keep calling and skip the bad one" would
     // collect plausible garbage. The error has to stick.
@@ -104,29 +113,34 @@ object WireFormsSuite extends SimpleIOSuite:
     expect(first.isLeft)
     expect.same(first, reader.nextDocument())
     expect.same(first, reader.nextDocument())
+  }
 
-  pureTest("a second Metadata message means two indexes were concatenated"):
+  pureTest("a second Metadata message means two indexes were concatenated") {
     val reader = open(metadata, documentOf("A.java", packedRange(Seq(0, 0, 1))), metadata)
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
     expect.same(Some(ScipIndexError.MultipleMetadata), reader.nextDocument().left.toOption)
+  }
 
-  pureTest("an index with no messages at all is named as such"):
+  pureTest("an index with no messages at all is named as such") {
     expect.same(
       Some(ScipIndexError.EmptyIndex),
       ScipIndexReader.open(ByteArrayInputStream(Array.empty)).left.toOption
     )
+  }
 
-  pureTest("a metadata-only index is valid and simply has no documents"):
+  pureTest("a metadata-only index is valid and simply has no documents") {
     // `scip-java aggregate --allow-empty-index` produces exactly this.
     expect.same(Right(None), open(metadata).nextDocument())
+  }
 
-  pureTest("end of stream keeps reporting end of stream"):
+  pureTest("end of stream keeps reporting end of stream") {
     val reader = open(metadata, documentOf("A.java", packedRange(Seq(0, 0, 1))))
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
     expect.same(Right(None), reader.nextDocument())
     expect.same(Right(None), reader.nextDocument())
+  }
 
-  pureTest("external_symbols are counted rather than parsed (notes §2)"):
+  pureTest("external_symbols are counted rather than parsed (notes §2)") {
     val populated = wire.Index.newBuilder
       .addExternalSymbols(
         wire.SymbolInformation.newBuilder.setSymbol("scip-java maven jdk 21 java/lang/String#")
@@ -135,8 +149,9 @@ object WireFormsSuite extends SimpleIOSuite:
     val reader = open(metadata, populated, documentOf("A.java", packedRange(Seq(0, 0, 1))))
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
     expect.same(1, reader.externalSymbolCount)
+  }
 
-  pureTest("an unknown top-level field is skipped, not refused"):
+  pureTest("an unknown top-level field is skipped, not refused") {
     // The schema is versioned by someone else. Refusing an index because it grew a field
     // we have no use for would take a working repository's navigation away over nothing.
     val future = wire.Index.newBuilder
@@ -148,19 +163,22 @@ object WireFormsSuite extends SimpleIOSuite:
       .build
     val reader = open(metadata, future, documentOf("A.java", packedRange(Seq(0, 0, 1))))
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
+  }
 
-  pureTest("garbage in the middle of the stream is a parse failure, not a short read"):
+  pureTest("garbage in the middle of the stream is a parse failure, not a short read") {
     val bytes = ByteArrayOutputStream()
     metadata.writeTo(bytes)
     documentOf("A.java", packedRange(Seq(0, 0, 1))).writeTo(bytes)
     bytes.write(Array[Byte](0x12, 0x7f, 0x01)) // field 2, length 127, one byte of payload
-    val reader = ScipIndexReader.open(ByteArrayInputStream(bytes.toByteArray)) match
+    val reader = ScipIndexReader.open(ByteArrayInputStream(bytes.toByteArray)) match {
       case Right(reader) => reader
       case Left(error)   => unexpected(error.message)
+    }
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
     expect(reader.nextDocument().left.toOption.exists(_.isInstanceOf[ScipIndexError.Malformed]))
+  }
 
-  pureTest("proto3's absent-or-empty strings become None"):
+  pureTest("proto3's absent-or-empty strings become None") {
     // Every field read this way is nullable in Postgres (spec §3), and an empty display
     // name is not a display name.
     val occurrence = packedRange(Seq(0, 0, 1))
@@ -184,8 +202,9 @@ object WireFormsSuite extends SimpleIOSuite:
     expect.same(None, symbol.signature)
     expect.same(None, symbol.enclosingSymbol)
     expect.same(Vector.empty, symbol.documentation)
+  }
 
-  pureTest("an unrecognised kind number survives ingest (notes §14)"):
+  pureTest("an unrecognised kind number survives ingest (notes §14)") {
     // The enum has ~105 sparse, aliased values and a newer indexer will add more. Mapping
     // through the generated enum would collapse an unknown number to UNRECOGNIZED and
     // lose it; spec §3 stores the number for exactly this reason.
@@ -202,6 +221,7 @@ object WireFormsSuite extends SimpleIOSuite:
       )
       .build
     expect.same(31337, read(metadata, document).symbols.head.kindNum)
+  }
 
   private val metadata: wire.Index =
     wire.Index.newBuilder
@@ -236,23 +256,28 @@ object WireFormsSuite extends SimpleIOSuite:
   /** Concatenated, independently serialized `Index` messages — the aggregator's own
     * output shape (notes §1, `ScipWriter.emitTyped`).
     */
-  private def streamOf(indexes: wire.Index*): InputStream =
+  private def streamOf(indexes: wire.Index*): InputStream = {
     val bytes = ByteArrayOutputStream()
     indexes.foreach(_.writeTo(bytes))
     ByteArrayInputStream(bytes.toByteArray)
+  }
 
   private def open(indexes: wire.Index*): ScipIndexReader =
-    ScipIndexReader.open(streamOf(indexes*)) match
+    ScipIndexReader.open(streamOf(indexes*)) match {
       case Right(reader) => reader
       case Left(error)   => unexpected(s"open failed: ${error.message}")
+    }
 
   private def read(indexes: wire.Index*): ScipDocument =
-    open(indexes*).nextDocument() match
+    open(indexes*).nextDocument() match {
       case Right(Some(document)) => document
       case Right(None)           => unexpected("no document in the stream")
       case Left(error)           => unexpected(s"read failed: ${error.message}")
+    }
 
   private def readError(indexes: wire.Index*): ScipIndexError =
-    open(indexes*).nextDocument() match
+    open(indexes*).nextDocument() match {
       case Left(error) => error
       case Right(ok)   => unexpected(s"expected a failure, got $ok")
+    }
+}

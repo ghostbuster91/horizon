@@ -30,7 +30,7 @@ import org.scip_code.scip as wire
   *
   * Not thread-safe — it is a cursor over a stream. Ingest processes one index per job.
   */
-final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames):
+final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames) {
 
   private var failure = Option.empty[ScipIndexError]
 
@@ -43,20 +43,23 @@ final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames)
     * the documents" and "a named failure", which are the two spec §4 actually handles.
     */
   def nextDocument(): Either[ScipIndexError, Option[ScipDocument]] =
-    failure match
+    failure match {
       case Some(error) => Left(error)
       case None        =>
         val result = frames
           .next()
-          .flatMap:
+          .flatMap {
             case Frame.Document(document) => ScipWire.document(document).map(Some(_))
             case Frame.End                => Right(None)
             case Frame.Metadata(_)        => Left(ScipIndexError.MultipleMetadata)
-        result match
+          }
+        result match {
           case Left(error) =>
             failure = Some(error)
             Left(error)
           case document => document
+        }
+    }
 
   /** How many `external_symbols` entries went past — always 0 for our indexer (notes §2).
     *
@@ -66,22 +69,25 @@ final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames)
     * better than a silent behaviour change in a dependency we do not control.
     */
   def externalSymbolCount: Int = frames.externalSymbolCount
+}
 
-object ScipIndexReader:
+object ScipIndexReader {
 
   /** Reads the leading metadata-only `Index` and returns a cursor over the documents.
     *
     * Does not close `in`; the caller owns it.
     */
-  def open(in: InputStream): Either[ScipIndexError, ScipIndexReader] =
+  def open(in: InputStream): Either[ScipIndexError, ScipIndexReader] = {
     val frames = Frames(CodedInputStream.newInstance(in))
     frames
       .next()
-      .flatMap:
+      .flatMap {
         case Frame.Metadata(metadata) =>
           Right(new ScipIndexReader(ScipWire.metadata(metadata), frames))
         case Frame.Document(_) => Left(ScipIndexError.NotAnAggregatedIndex)
         case Frame.End         => Left(ScipIndexError.EmptyIndex)
+      }
+  }
 
   /** Reads the whole index into memory.
     *
@@ -89,22 +95,27 @@ object ScipIndexReader:
     * — the point of the streaming walk is defeated by holding every document at once.
     */
   def readAll(in: InputStream): Either[ScipIndexError, ScipIndex] =
-    open(in).flatMap: reader =>
-      boundary:
+    open(in).flatMap { reader =>
+      boundary {
         val documents = Vector.newBuilder[ScipDocument]
         var reading   = true
         while reading do
-          reader.nextDocument() match
+          reader.nextDocument() match {
             case Right(Some(document)) => val _ = documents.addOne(document)
             case Right(None)           => reading = false
             case Left(error)           => break(Left(error))
+          }
         Right(ScipIndex(reader.metadata, documents.result(), reader.externalSymbolCount))
+      }
+    }
+}
 
 /** One top-level field of the message stream. */
-private enum Frame:
+private enum Frame {
   case Metadata(value: wire.Metadata)
   case Document(value: wire.Document)
   case End
+}
 
 /** The top-level walk over the concatenated `Index` messages (notes §1).
   *
@@ -112,20 +123,20 @@ private enum Frame:
   * classes, so the one thing this loop has to know about the schema is which top-level
   * field is which.
   */
-private final class Frames(source: CodedInputStream):
+private final class Frames(source: CodedInputStream) {
   private var external = 0
 
   def externalSymbolCount: Int = external
 
   def next(): Either[ScipIndexError, Frame] =
-    ScipWire.catching:
+    ScipWire.catching {
       var frame: Frame = Frame.End
       var scanning     = true
-      while scanning do
+      while scanning do {
         val tag = source.readTag()
         if tag == 0 then scanning = false
         else
-          WireFormat.getTagFieldNumber(tag) match
+          WireFormat.getTagFieldNumber(tag) match {
             case Frames.MetadataField =>
               frame = Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray()))
               scanning = false
@@ -139,19 +150,24 @@ private final class Frames(source: CodedInputStream):
             // versioned by someone else, and refusing to ingest an index because it grew
             // a field we have no use for would be the worst possible failure mode.
             case _ => val _ = source.skipField(tag)
+          }
         // `setSizeLimit` is a budget on *total* bytes read, not per message, and it
         // defaults to Int.MaxValue — so without this an index larger than 2 GiB would
         // fail partway through for no reason that looks like the real one. Rebasing the
         // counter after each top-level message makes the cap per-document instead. Only
         // sound at the top level, where no `pushLimit` is active.
         source.resetSizeCounter()
+      }
       frame
+    }
+}
 
-private object Frames:
+private object Frames {
   // scip.proto: Index { metadata = 1, documents = 2, external_symbols = 3 }
   private[index] val MetadataField        = 1
   private[index] val DocumentsField       = 2
   private[index] val ExternalSymbolsField = 3
+}
 
 /** Wire → domain, and the only place in Horizon that sees a generated protobuf class.
   *
@@ -163,7 +179,7 @@ private object Frames:
   * version bump. Mapping at this boundary buys two things: nothing downstream depends on
   * protobuf, and the fields we deliberately drop (notes §3) are dropped exactly once.
   */
-private object ScipWire:
+private object ScipWire {
 
   /** Turns protobuf's parse failures into values, and leaves transport failures alone.
     *
@@ -183,13 +199,15 @@ private object ScipWire:
     )
 
   def document(d: wire.Document): Either[ScipIndexError, ScipDocument] =
-    boundary:
+    boundary {
       val path = d.getRelativePath
       if path.isEmpty then break(Left(ScipIndexError.DocumentWithoutPath))
-      val occurrences = d.getOccurrencesList.asScala.toVector.zipWithIndex.map: (o, at) =>
-        occurrence(path, at, o) match
+      val occurrences = d.getOccurrencesList.asScala.toVector.zipWithIndex.map { (o, at) =>
+        occurrence(path, at, o) match {
           case Right(mapped) => mapped
           case Left(error)   => break(Left(error))
+        }
+      }
       Right(
         ScipDocument(
           relativePath = path,
@@ -199,23 +217,27 @@ private object ScipWire:
           text = optional(d.getText)
         )
       )
+    }
 
   private def occurrence(
       path: String,
       at: Int,
       o: wire.Occurrence
-  ): Either[ScipIndexError, ScipOccurrence] =
+  ): Either[ScipIndexError, ScipOccurrence] = {
     def fail(detail: String) =
       Left(ScipIndexError.UnreadableRange(path, at, o.getSymbol, detail))
 
-    range(o) match
+    range(o) match {
       case Left(detail)   => fail(detail)
       case Right(None)    => fail("no typed range and no packed range")
       case Right(Some(r)) =>
-        enclosingRange(o) match
+        enclosingRange(o) match {
           case Left(detail)    => fail(s"enclosing range: $detail")
           case Right(nullable) =>
             Right(ScipOccurrence(r, o.getSymbol, o.getSymbolRoles, nullable))
+        }
+    }
+  }
 
   /** Our fork writes one of the two typed `oneof`s and never the packed field; its own
     * reader throws on an untyped occurrence (notes §6).
@@ -247,11 +269,12 @@ private object ScipWire:
     ScipRange(r.getStartLine, r.getStartCharacter, r.getEndLine, r.getEndCharacter)
 
   private def packed(values: java.util.List[Integer]): Either[String, Option[ScipRange]] =
-    values.asScala.toVector.map(_.intValue) match
+    values.asScala.toVector.map(_.intValue) match {
       case Vector()               => Right(None)
       case Vector(sl, sc, ec)     => Right(Some(ScipRange(sl, sc, sl, ec)))
       case Vector(sl, sc, el, ec) => Right(Some(ScipRange(sl, sc, el, ec)))
       case other                  => Left(s"packed range has ${other.size} values, expected 3 or 4")
+    }
 
   private def symbolInformation(s: wire.SymbolInformation): SymbolInformation =
     SymbolInformation(
@@ -283,3 +306,4 @@ private object ScipWire:
     */
   private def optional(value: String): Option[String] =
     if value.isEmpty then None else Some(value)
+}

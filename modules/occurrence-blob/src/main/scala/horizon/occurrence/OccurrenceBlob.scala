@@ -31,7 +31,7 @@ import horizon.scip.index.{Relationship, ScipOccurrence, ScipRange, SymbolInform
   * read in the context of the row that names it, so repeating that context would be bytes
   * spent on making the two copies disagree later.
   */
-object OccurrenceBlob:
+object OccurrenceBlob {
 
   /** `HZOB` — Horizon occurrence blob. */
   val Magic: Array[Byte] = "HZOB".getBytes(US_ASCII)
@@ -51,7 +51,7 @@ object OccurrenceBlob:
 
   private val HeaderSize = Magic.length + 1 + 1 + 4
 
-  def encode(contents: OccurrenceBlobContents): Array[Byte] =
+  def encode(contents: OccurrenceBlobContents): Array[Byte] = {
     val payload    = body(contents)
     val compressed = Zstd.compress(payload)
 
@@ -70,9 +70,10 @@ object OccurrenceBlob:
     out.write(payload.length & 0xff)
     out.write(stored)
     out.toByteArray
+  }
 
   def decode(blob: Array[Byte]): Either[OccurrenceBlobError, OccurrenceBlobContents] =
-    boundary:
+    boundary {
       if blob.length < HeaderSize then
         break(Left(OccurrenceBlobError.Malformed("shorter than a header")))
       if !Magic.indices.forall(index => blob(index) == Magic(index)) then
@@ -90,16 +91,19 @@ object OccurrenceBlob:
       val stored = blob.slice(HeaderSize, blob.length)
 
       val payload =
-        codec match
+        codec match {
           case c if c == CodecRaw.toInt  => Right(stored)
           case c if c == CodecZstd.toInt =>
             try Right(Zstd.decompress(stored, length))
-            catch
+            catch {
               case failure: Exception =>
                 Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
+            }
           case other => Left(OccurrenceBlobError.UnsupportedCodec(other))
+        }
 
       payload.flatMap(readBody)
+    }
 
   /** The uncompressed framing, which is what [[FormatVersion]] actually versions.
     *
@@ -107,7 +111,7 @@ object OccurrenceBlob:
     * upgrade may legitimately change the stored bytes, but a change *here* is a change to
     * persisted data and has to break a test.
     */
-  private[occurrence] def body(contents: OccurrenceBlobContents): Array[Byte] =
+  private[occurrence] def body(contents: OccurrenceBlobContents): Array[Byte] = {
     val dictionary = SymbolDictionary.build(contents)
     val out        = ByteArrayOutputStream(1024)
     val writer     = CodedOutputStream.newInstance(out)
@@ -118,7 +122,7 @@ object OccurrenceBlob:
     val occurrences = OccurrenceBlobContents.canonical(contents.occurrences)
     writer.writeUInt32NoTag(occurrences.size)
     var previousLine = 0
-    occurrences.foreach: occurrence =>
+    occurrences.foreach { occurrence =>
       val range = occurrence.range
       // Start lines are non-decreasing after the canonical sort, so the delta is
       // unsigned and almost always 0 or 1 — one byte per occurrence instead of a
@@ -130,17 +134,19 @@ object OccurrenceBlob:
       writer.writeUInt32NoTag(dictionary.ref(occurrence.symbol))
       writer.writeUInt32NoTag(occurrence.symbolRoles)
       writer.writeBoolNoTag(occurrence.enclosingRange.isDefined)
-      occurrence.enclosingRange.foreach: enclosing =>
+      occurrence.enclosingRange.foreach { enclosing =>
         // Signed: the enclosing construct starts *before* its occurrence whenever the
         // occurrence is a reference inside a method body.
         writer.writeSInt32NoTag(enclosing.startLine - range.startLine)
         writer.writeUInt32NoTag(enclosing.startCharacter)
         writer.writeUInt32NoTag(enclosing.endLine - enclosing.startLine)
         writer.writeUInt32NoTag(enclosing.endCharacter)
+      }
       previousLine = range.startLine
+    }
 
     writer.writeUInt32NoTag(contents.localSymbols.size)
-    contents.localSymbols.foreach: local =>
+    contents.localSymbols.foreach { local =>
       writer.writeUInt32NoTag(dictionary.ref(local.symbol))
       writer.writeUInt32NoTag(local.kindNum)
       writeOptionalString(writer, local.displayName)
@@ -152,17 +158,23 @@ object OccurrenceBlob:
       // Locals do carry relationships — 5 of 75 in the test index — so dropping them
       // here would silently lose find-implementations on an anonymous class.
       writer.writeUInt32NoTag(local.relationships.size)
-      local.relationships.foreach: relationship =>
+      local.relationships.foreach { relationship =>
         writer.writeUInt32NoTag(dictionary.ref(relationship.symbol))
         writer.writeUInt32NoTag(packFlags(relationship))
+      }
+    }
 
     writer.flush()
     out.toByteArray
+  }
 
-  private def readBody(payload: Array[Byte]): Either[OccurrenceBlobError, OccurrenceBlobContents] =
+  private def readBody(
+      payload: Array[Byte]
+  ): Either[OccurrenceBlobError, OccurrenceBlobContents] = {
     val reader = CodedInputStream.newInstance(payload)
     try
-      boundary:
+      boundary {
+
         /** Reads a count and refuses one the payload cannot possibly contain.
           *
           * Every element costs at least one byte, so a count larger than the remaining
@@ -171,44 +183,49 @@ object OccurrenceBlob:
           * Blobs come from object storage over the network; spec §6 treats the read path
           * as a denial-of-service surface and this is part of it.
           */
-        def count(what: String): Int =
+        def count(what: String): Int = {
           val value = reader.readUInt32()
           if value < 0 || value > payload.length then
             break(Left(OccurrenceBlobError.Malformed(s"$what count $value exceeds the blob")))
           value
+        }
 
         /** Explicitly sequential, because every read here advances shared decoder state
           * and the line deltas make order load-bearing.
           */
-        def times[A](repetitions: Int)(read: => A): Vector[A] =
+        def times[A](repetitions: Int)(read: => A): Vector[A] = {
           val builder = Vector.newBuilder[A]
           var index   = 0
-          while index < repetitions do
+          while index < repetitions do {
             val _ = builder.addOne(read)
             index += 1
+          }
           builder.result()
+        }
 
         val symbols    = times(count("dictionary"))(reader.readString())
         val dictionary = SymbolDictionary.of(symbols)
 
         def symbolAt(ref: Int): String =
-          dictionary.symbolAt(ref) match
+          dictionary.symbolAt(ref) match {
             case Right(symbol) => symbol
             case Left(error)   => break(Left(error))
+          }
 
         var previousLine = 0
-        val occurrences  = times(count("occurrence")):
+        val occurrences  = times(count("occurrence")) {
           val startLine      = previousLine + reader.readUInt32()
           val startCharacter = reader.readUInt32()
           val endLine        = startLine + reader.readUInt32()
           val endCharacter   = reader.readUInt32()
           val symbol         = symbolAt(reader.readUInt32())
           val roles          = reader.readUInt32()
-          val enclosing      = Option.when(reader.readBool()):
+          val enclosing      = Option.when(reader.readBool()) {
             val enclosingStartLine = startLine + reader.readSInt32()
             val enclosingStartChar = reader.readUInt32()
             val enclosingEndLine   = enclosingStartLine + reader.readUInt32()
             ScipRange(enclosingStartLine, enclosingStartChar, enclosingEndLine, reader.readUInt32())
+          }
           previousLine = startLine
           ScipOccurrence(
             range = ScipRange(startLine, startCharacter, endLine, endCharacter),
@@ -216,17 +233,19 @@ object OccurrenceBlob:
             symbolRoles = roles,
             enclosingRange = enclosing
           )
+        }
 
-        val locals = times(count("local symbol")):
+        val locals = times(count("local symbol")) {
           val symbol        = symbolAt(reader.readUInt32())
           val kindNum       = reader.readUInt32()
           val displayName   = readOptionalString(reader)
           val signature     = readOptionalString(reader)
           val docs          = times(count("documentation"))(reader.readString())
           val enclosing     = Option.when(reader.readBool())(symbolAt(reader.readUInt32()))
-          val relationships = times(count("relationship")):
+          val relationships = times(count("relationship")) {
             val target = symbolAt(reader.readUInt32())
             unpackFlags(target, reader.readUInt32())
+          }
           SymbolInformation(
             symbol = symbol,
             kindNum = kindNum,
@@ -236,17 +255,22 @@ object OccurrenceBlob:
             enclosingSymbol = enclosing,
             relationships = relationships
           )
+        }
 
         if !reader.isAtEnd then
           break(Left(OccurrenceBlobError.Malformed("trailing bytes after the last local")))
         Right(OccurrenceBlobContents(occurrences, locals))
-    catch
+      }
+    catch {
       case failure: java.io.IOException =>
         Left(OccurrenceBlobError.Malformed(Option(failure.getMessage).getOrElse(failure.toString)))
+    }
+  }
 
-  private def writeOptionalString(writer: CodedOutputStream, value: Option[String]): Unit =
+  private def writeOptionalString(writer: CodedOutputStream, value: Option[String]): Unit = {
     writer.writeBoolNoTag(value.isDefined)
     value.foreach(writer.writeStringNoTag)
+  }
 
   private def readOptionalString(reader: CodedInputStream): Option[String] =
     Option.when(reader.readBool())(reader.readString())
@@ -268,3 +292,4 @@ object OccurrenceBlob:
       isTypeDefinition = (flags & 4) != 0,
       isDefinition = (flags & 8) != 0
     )
+}

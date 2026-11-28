@@ -15,13 +15,13 @@ import horizon.scip.index.Fixtures
   * docs/scip-notes.md §10 and in the commit that added this file; they are weaker than one
   * might hope, and that is worth knowing before anyone leans harder on them.
   */
-object StorageClaimsSuite extends SimpleIOSuite:
+object StorageClaimsSuite extends SimpleIOSuite {
 
   private val index = Fixtures.readAll("java-common.index.scip")
 
   private val contents = index.documents.map(OccurrenceBlobContents.of)
 
-  pureTest("tier 1 stores fewer rows than there are occurrences (spec §3)"):
+  pureTest("tier 1 stores fewer rows than there are occurrences (spec §3)") {
     // The claim: one row per (symbol, document) rather than per occurrence is what keeps
     // Postgres from holding tens of millions of rows per snapshot.
     val occurrences = contents.map(_.occurrences.size).sum
@@ -35,8 +35,9 @@ object StorageClaimsSuite extends SimpleIOSuite:
     // exactly that. What the test actually guarantees is that tier 1 is never *larger*
     // than the occurrence list, which is the property the schema depends on.
     expect(postings < occurrences)
+  }
 
-  pureTest("interning symbols within a document is the biggest single win (notes §10)"):
+  pureTest("interning symbols within a document is the biggest single win (notes §10)") {
     // SCIP repeats the full qualified symbol string on every occurrence and does no
     // interning at all, so this is the measurement behind "symbol text dominates".
     val repeated = contents.map(_.occurrences.map(_.symbol.getBytes(UTF_8).length.toLong).sum).sum
@@ -48,8 +49,9 @@ object StorageClaimsSuite extends SimpleIOSuite:
     expect.same(20079L, distinct)
     // 42.5% of the symbol bytes are pure repetition, before compression touches them.
     expect(distinct * 100 / repeated < 70)
+  }
 
-  pureTest("the blob is a fraction of the document it came from"):
+  pureTest("the blob is a fraction of the document it came from") {
     // End to end: what one document costs in object storage versus what the indexer
     // emitted for it. Compared against the SCIP document *without* its embedded source
     // text, because Horizon never stores that (notes §4) and including it would flatter
@@ -67,13 +69,17 @@ object StorageClaimsSuite extends SimpleIOSuite:
     expect(body.length < 5000)
     expect(blob.length < 2000)
     expect(blob.length < body.length / 2)
+  }
 
-  pureTest("every document's blob is smaller than its repeated symbol text alone"):
+  pureTest("every document's blob is smaller than its repeated symbol text alone") {
     // The weakest statement that still has teeth: whatever else the format costs, no
     // document ends up paying more than the bytes SCIP spent repeating symbol strings for
     // it. A regression in the dictionary — assigning per-occurrence ids, say — breaks this
     // without breaking a round trip.
-    val worse = contents.filter: document =>
+    val worse = contents.filter { document =>
       val repeated = document.occurrences.map(_.symbol.getBytes(UTF_8).length).sum
       document.occurrences.nonEmpty && OccurrenceBlob.encode(document).length >= repeated
+    }
     expect.same(0, worse.size)
+  }
+}

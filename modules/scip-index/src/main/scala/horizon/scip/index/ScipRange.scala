@@ -18,5 +18,6 @@ final case class ScipRange(
     startCharacter: Int,
     endLine: Int,
     endCharacter: Int
-):
+) {
   def isSingleLine: Boolean = startLine == endLine
+}

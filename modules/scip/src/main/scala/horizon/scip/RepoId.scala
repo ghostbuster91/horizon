@@ -14,7 +14,8 @@ package horizon.scip
   */
 opaque type RepoId <: Long = Long
 
-object RepoId:
+object RepoId {
   def apply(value: Long): RepoId = value
 
   extension (id: RepoId) def value: Long = id
+}

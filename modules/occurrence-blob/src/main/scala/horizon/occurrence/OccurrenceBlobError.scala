@@ -8,7 +8,7 @@ package horizon.occurrence
   * still there, and the API can still say which files reference a symbol (spec §3). An
   * exception here would turn a storage fault into a failed query for a whole document.
   */
-enum OccurrenceBlobError:
+enum OccurrenceBlobError {
 
   /** The bytes do not begin with the blob magic — almost certainly the wrong object. */
   case NotABlob
@@ -26,9 +26,11 @@ enum OccurrenceBlobError:
   /** The framing did not decode: truncated, or not what it claims to be. */
   case Malformed(detail: String)
 
-  def message: String = this match
+  def message: String = this match {
     case NotABlob              => "not a Horizon occurrence blob (bad magic)"
     case UnsupportedVersion(v) =>
       s"occurrence blob is format version $v; this build understands ${OccurrenceBlob.FormatVersion}"
     case UnsupportedCodec(codec) => s"occurrence blob uses unknown compression codec $codec"
     case Malformed(detail)       => s"malformed occurrence blob: $detail"
+  }
+}

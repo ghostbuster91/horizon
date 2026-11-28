@@ -17,5 +17,6 @@ final case class GitBlob(sha: String, lineCount: Int)
   * warning. An absent *commit* is a different matter and fails the job before any of this
   * is reached.
   */
-trait GitSnapshot:
+trait GitSnapshot {
   def blob(path: String): IO[Option[GitBlob]]
+}

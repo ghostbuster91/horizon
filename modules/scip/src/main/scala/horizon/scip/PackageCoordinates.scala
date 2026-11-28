@@ -11,7 +11,7 @@ package horizon.scip
   *   - `maven/<group>/<art>`  → [[Maven]], slash-separated — never `group:artifact`
   *   - anything else          → [[Other]], preserved verbatim rather than guessed at
   */
-enum PackageCoordinates:
+enum PackageCoordinates {
 
   /** `. .` — scip-java could not attribute the symbol to any package.
     *
@@ -27,20 +27,23 @@ enum PackageCoordinates:
   case Other(name: String, version: String)
 
   /** The package-name field as it appears in the symbol string. */
-  def packageName: String = this match
+  def packageName: String = this match {
     case Unknown              => PackageCoordinates.SentinelName
     case Jdk(_)               => "jdk"
     case Maven(group, art, _) => s"maven/$group/$art"
     case Other(name, _)       => name
+  }
 
   /** The package-version field as it appears in the symbol string. */
-  def packageVersion: String = this match
+  def packageVersion: String = this match {
     case Unknown              => PackageCoordinates.SentinelName
     case Jdk(version)         => version
     case Maven(_, _, version) => version
     case Other(_, version)    => version
+  }
+}
 
-object PackageCoordinates:
+object PackageCoordinates {
 
   /** Classifies the raw `(name, version)` pair lifted out of a symbol string.
     *
@@ -53,14 +56,16 @@ object PackageCoordinates:
     if name == SentinelName then Unknown
     else if name == "jdk" then Jdk(version)
     else
-      name.split('/') match
+      name.split('/') match {
         // groupId and artifactId are themselves slash-free by Maven's own rules, so an
         // exact three-way split is the whole check — no escaping to undo.
         case Array("maven", group, artifact) if group.nonEmpty && artifact.nonEmpty =>
           Maven(group, artifact, version)
         case _ => Other(name, version)
+      }
 
   /** `Package.EMPTY.repoName` in scip-java: the unknown-package marker, for both the
     * name and the version field.
     */
   val SentinelName: String = "."
+}

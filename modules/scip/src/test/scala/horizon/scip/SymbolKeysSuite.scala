@@ -7,19 +7,20 @@ import weaver.{Expectations, SimpleIOSuite}
   * correctness invariant that replaced the old onboarding risk", because getting it
   * wrong does not degrade navigation, it produces *wrong* navigation.
   */
-object SymbolKeysSuite extends SimpleIOSuite:
+object SymbolKeysSuite extends SimpleIOSuite {
 
   private val repoA = RepoId(1)
   private val repoB = RepoId(2)
 
   private def global(text: String): ScipSymbol.Global =
-    ScipSymbol.parse(text) match
+    ScipSymbol.parse(text) match {
       case Right(g: ScipSymbol.Global) => g
       case other                       => throw AssertionError(s"expected a global symbol, got $other")
+    }
 
   // --- §8.1: the cross-repo join -------------------------------------------------
 
-  pureTest("an attributed symbol hashes identically in every repo"):
+  pureTest("an attributed symbol hashes identically in every repo") {
     // This *is* the product thesis (spec §1). A reference emitted compiling the consumer
     // and the definition emitted compiling the library are the same string, so they must
     // be the same key — otherwise there is no cross-repo navigation at all.
@@ -28,70 +29,80 @@ object SymbolKeysSuite extends SimpleIOSuite:
       SymbolKeys.symbolHash(global(text), repoB),
       SymbolKeys.symbolHash(global(text), repoA)
     )
+  }
 
   // --- §8.2: sentinel isolation --------------------------------------------------
 
-  pureTest("sentinel symbols from different repos never share a hash"):
+  pureTest("sentinel symbols from different repos never share a hash") {
     // Two unrelated leaf services each containing a `minimized/Methods#` emit
     // byte-identical strings (notes §8). Merging them would send go-to-definition into
     // another team's code.
     val g = global("scip-java maven . . minimized/Methods#")
     expect(SymbolKeys.symbolHash(g, repoA) != SymbolKeys.symbolHash(g, repoB))
+  }
 
-  pureTest("sentinel symbols from different repos never share an aggregation key"):
+  pureTest("sentinel symbols from different repos never share an aggregation key") {
     // Same hazard on the references side: without repo scoping, "find references to
     // Methods#create()" would return hits from every service with a class of that name.
     val g = global("scip-java maven . . minimized/Methods#create().")
     expect(SymbolKeys.symbolKey(g, repoA) != SymbolKeys.symbolKey(g, repoB))
+  }
 
-  pureTest("a sentinel symbol is stable within its own repo"):
+  pureTest("a sentinel symbol is stable within its own repo") {
     // Intra-repo navigation must work normally — sentinel symbols are unique inside one
     // snapshot, and leaf repos are the common case (spec §7).
     val g = global("scip-java maven . . minimized/Methods#")
     expect.same(SymbolKeys.symbolHash(g, repoA), SymbolKeys.symbolHash(g, repoA))
     expect.same(SymbolKeys.symbolKey(g, repoA), SymbolKeys.symbolKey(g, repoA))
+  }
 
   // --- the two keys answer different questions -----------------------------------
 
   private val v123 = global("scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().")
   private val v130 = global("scip-java maven maven/com.example/mylib 1.3.0 com/example/Foo#bar().")
 
-  pureTest("symbolHash is version-sensitive — exact definition resolution"):
+  pureTest("symbolHash is version-sensitive — exact definition resolution") {
     expect(SymbolKeys.symbolHash(v123, repoA) != SymbolKeys.symbolHash(v130, repoA))
+  }
 
-  pureTest("symbolKey is version-blind — reference aggregation"):
+  pureTest("symbolKey is version-blind — reference aggregation") {
     // Otherwise "who calls mylib Foo#bar()" fragments into one answer per pinned version,
     // which is useless for impact analysis (spec §2).
     expect.same(SymbolKeys.symbolKey(v130, repoA), SymbolKeys.symbolKey(v123, repoA))
+  }
 
-  pureTest("JDK symbols aggregate across JDK versions"):
+  pureTest("JDK symbols aggregate across JDK versions") {
     val jdk17 = global("scip-java maven jdk 17 java/lang/String#")
     val jdk25 = global("scip-java maven jdk 25 java/lang/String#")
     expect.same(SymbolKeys.symbolKey(jdk25, repoA), SymbolKeys.symbolKey(jdk17, repoA))
     expect(SymbolKeys.symbolHash(jdk17, repoA) != SymbolKeys.symbolHash(jdk25, repoA))
+  }
 
-  pureTest("symbolKey still separates packages and descriptors"):
+  pureTest("symbolKey still separates packages and descriptors") {
     val a = global("scip-java maven maven/x/a 1.0 bc/Foo#")
     val b = global("scip-java maven maven/x/ab 1.0 c/Foo#")
     // Both have the same concatenation, "maven/x/abc/Foo#". Length-framing is what keeps
     // them apart; a naive concatenation would merge two unrelated libraries' symbols.
     expect.same(b.packageName + b.descriptors, a.packageName + a.descriptors)
     expect(SymbolKeys.symbolKey(a, repoA) != SymbolKeys.symbolKey(b, repoA))
+  }
 
-  pureTest("overloads are distinct under both keys"):
+  pureTest("overloads are distinct under both keys") {
     val bare = global("scip-java maven maven/x/lib 1.0 Foo#overload().")
     val plus = global("scip-java maven maven/x/lib 1.0 Foo#overload(+1).")
     expect(SymbolKeys.symbolHash(bare, repoA) != SymbolKeys.symbolHash(plus, repoA))
     expect(SymbolKeys.symbolKey(bare, repoA) != SymbolKeys.symbolKey(plus, repoA))
+  }
 
-  pureTest("`of` agrees with the individual functions"):
+  pureTest("`of` agrees with the individual functions") {
     val both = SymbolKeys.of(v123, repoA)
     expect.same(SymbolKeys.symbolHash(v123, repoA), both.hash)
     expect.same(SymbolKeys.symbolKey(v123, repoA), both.key)
+  }
 
   // --- properties of the digest construction -------------------------------------
 
-  pureTest("hash and key domains do not overlap"):
+  pureTest("hash and key domains do not overlap") {
     // Four constructions share one hash function, so they are tagged apart. Comparing
     // the underlying digests is the only way to state this — the opaque types otherwise
     // make it un-expressible, which is itself the point.
@@ -102,8 +113,9 @@ object SymbolKeysSuite extends SimpleIOSuite:
       SymbolKeys.symbolKey(global("scip-java maven . . Foo#"), repoA): Digest128
     )
     expect.same(keys.size, keys.distinct.size)
+  }
 
-  pureTest("digests are pinned, because they are persisted join keys"):
+  pureTest("digests are pinned, because they are persisted join keys") {
     // These are primary keys in a shared database and are written by one process and read
     // by another. Changing the framing silently is a data migration, so it has to break a
     // test. Regenerate deliberately, never casually.
@@ -112,11 +124,14 @@ object SymbolKeysSuite extends SimpleIOSuite:
     val sentinel = global("scip-java maven . . minimized/Methods#")
     expect.same("3e2ff72d8daf30901a5450e92d7773fb", SymbolKeys.symbolHash(sentinel, repoA).toHex)
     expect.same("9db21755f40ca27b329aaa22a5a9f8a3", SymbolKeys.symbolKey(sentinel, repoA).toHex)
+  }
 
-  pureTest("a digest is 16 bytes, big-endian, matching its hex"):
+  pureTest("a digest is 16 bytes, big-endian, matching its hex") {
     val bytes = SymbolKeys.symbolHash(v123, repoA).toBytes
     expect.same(16, bytes.length)
     expect.same(
       SymbolKeys.symbolHash(v123, repoA).toHex,
       bytes.map(b => f"${b & 0xff}%02x").mkString
     )
+  }
+}

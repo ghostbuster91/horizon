@@ -12,24 +12,28 @@ package horizon.db
   * vocabulary rather than of the schema.
   */
 opaque type SnapshotId <: Long = Long
-object SnapshotId:
+object SnapshotId {
   def apply(value: Long): SnapshotId         = value
   extension (id: SnapshotId) def value: Long = id
+}
 
 opaque type DocumentId <: Long = Long
-object DocumentId:
+object DocumentId {
   def apply(value: Long): DocumentId         = value
   extension (id: DocumentId) def value: Long = id
+}
 
 opaque type SymbolId <: Long = Long
-object SymbolId:
+object SymbolId {
   def apply(value: Long): SymbolId         = value
   extension (id: SymbolId) def value: Long = id
+}
 
 opaque type PackageId <: Long = Long
-object PackageId:
+object PackageId {
   def apply(value: Long): PackageId         = value
   extension (id: PackageId) def value: Long = id
+}
 
 // Each is declared `<: Long` rather than fully abstract. The bound keeps the useful half
 // of the opacity — a `Long` cannot be passed where an id is wanted, so the mistakes these

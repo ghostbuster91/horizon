@@ -9,11 +9,13 @@ package horizon.scip
   * depend on our encoder agreeing with the indexer's, which is a dependency the design
   * does not otherwise have and cannot cheaply verify.
   */
-sealed trait ScipSymbol:
+sealed trait ScipSymbol {
+
   /** The symbol exactly as it appeared in the index. */
   def text: String
+}
 
-object ScipSymbol:
+object ScipSymbol {
 
   /** `local N` — numbered per `Document`, not globally (notes §7).
     *
@@ -38,7 +40,7 @@ object ScipSymbol:
       packageName: String,
       packageVersion: String,
       descriptors: String
-  ) extends ScipSymbol:
+  ) extends ScipSymbol {
 
     def coordinates: PackageCoordinates =
       PackageCoordinates.classify(packageName, packageVersion)
@@ -75,11 +77,14 @@ object ScipSymbol:
       */
     def render: String =
       s"$scheme $manager ${Global.quote(packageName)} ${Global.quote(packageVersion)} $descriptors"
+  }
 
-  object Global:
+  object Global {
+
     /** Mirrors `Package.encode`: quote only when the field contains a space. */
     private def quote(field: String): String =
       if field.contains(" ") then s"`$field`" else field
+  }
 
   /** The space is load-bearing — it disambiguates from a package literally named
     * `local` (notes §7). Matches `ScipSymbols.isLocal`.
@@ -92,12 +97,13 @@ object ScipSymbol:
     else parseGlobal(text)
 
   private def parseLocal(text: String): Either[ScipSymbolError, ScipSymbol] =
-    text.substring(LocalPrefix.length).toIntOption match
+    text.substring(LocalPrefix.length).toIntOption match {
       case Some(id) if id >= 0 => Right(Local(text, id))
       case _                   => Left(ScipSymbolError.MalformedLocal(text))
+    }
 
   private def parseGlobal(text: String): Either[ScipSymbolError, ScipSymbol] =
-    for
+    for {
       (scheme, afterScheme)   <- readField(text, 0, "scheme")
       (manager, afterManager) <- readField(text, afterScheme, "manager")
       (name, afterName)       <- readField(text, afterManager, "package name")
@@ -107,7 +113,7 @@ object ScipSymbol:
                        text.substring(afterVersion),
                        ScipSymbolError.EmptyDescriptors(text)
                      )
-    yield Global(text, scheme, manager, name, version, descriptors)
+    } yield Global(text, scheme, manager, name, version, descriptors)
 
   /** Reads one space-delimited coordinate field, honouring the backtick quoting that
     * `Package.scipTypedEncoding` applies when a name or version contains a space.
@@ -127,13 +133,15 @@ object ScipSymbol:
       field: String
   ): Either[ScipSymbolError, (String, Int)] =
     if from >= text.length then Left(ScipSymbolError.MissingField(text, field))
-    else if text.charAt(from) == '`' then
+    else if text.charAt(from) == '`' then {
       val close = text.indexOf('`', from + 1)
       if close < 0 then Left(ScipSymbolError.UnterminatedQuote(text, from))
       else if close + 1 >= text.length || text.charAt(close + 1) != ' ' then
         Left(ScipSymbolError.MissingField(text, field))
       else Right((text.substring(from + 1, close), close + 2))
-    else
-      text.indexOf(' ', from) match
+    } else
+      text.indexOf(' ', from) match {
         case -1    => Left(ScipSymbolError.MissingField(text, field))
         case space => Right((text.substring(from, space), space + 1))
+      }
+}

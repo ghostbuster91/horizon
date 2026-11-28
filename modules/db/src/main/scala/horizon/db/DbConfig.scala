@@ -22,5 +22,6 @@ final case class DbConfig(
       * this differently rather than sharing a number.
       */
     maxSessions: Int = 10
-):
+) {
   def jdbcUrl: String = s"jdbc:postgresql://$host:$port/$database"
+}

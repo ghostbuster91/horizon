@@ -61,13 +61,17 @@ final case class ScipOccurrence(
       * (a definition's whole body, typically). Absent on most references.
       */
     enclosingRange: Option[ScipRange]
-):
+) {
+
   /** `roles & 1` — see [[symbolRoles]]. */
   def isDefinition: Boolean = (symbolRoles & ScipOccurrence.DefinitionRole) != 0
+}
 
-object ScipOccurrence:
+object ScipOccurrence {
+
   /** `SymbolRole.Definition`. The only bit our indexer sets (notes §5). */
   val DefinitionRole: Int = 1
+}
 
 /** What the indexer knows about a symbol it defined (notes §14).
   *

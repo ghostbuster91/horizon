@@ -31,7 +31,7 @@ import org.postgresql.ds.PGSimpleDataSource
   * long-lived JVM, so without forking the shutdown hook below never runs and every
   * `sbt test` leaves a database server behind.
   */
-object TestPostgres:
+object TestPostgres {
 
   /** A database owned by the calling suite.
     *
@@ -46,31 +46,36 @@ object TestPostgres:
       val user: String,
       val password: String,
       val dataSource: DataSource
-  ):
+  ) {
+
     /** For Flyway, which is JDBC. Runtime queries go through [[config]] and Skunk. */
     def jdbcUrl: String = config.jdbcUrl
 
     def connection(): Connection = dataSource.getConnection()
 
     def withConnection[A](use: Connection => A): A = Using.resource(connection())(use)
+  }
 
   /** Creates a fresh database and applies every migration to it.
     *
     * `name` ends up in the database name, so a failure can be traced to the suite that
     * produced it.
     */
-  def migrated(name: String): Database =
+  def migrated(name: String): Database = {
     val database = create(name)
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
     require(summary.applied > 0, s"no migrations were applied to $name")
     database
+  }
 
   /** Creates a fresh, empty database — for tests of migration itself. */
-  def create(name: String): Database =
+  def create(name: String): Database = {
     val database = s"${name.toLowerCase}_${counter.incrementAndGet()}"
-    cluster.withAdminConnection: connection =>
-      Using.resource(connection.createStatement()): statement =>
+    cluster.withAdminConnection { connection =>
+      Using.resource(connection.createStatement()) { statement =>
         val _ = statement.execute(s"CREATE DATABASE $database")
+      }
+    }
     Database(
       DbConfig(
         host = "127.0.0.1",
@@ -85,27 +90,32 @@ object TestPostgres:
       "",
       Cluster.dataSource(cluster.port, database)
     )
+  }
 
   private val counter = AtomicInteger(0)
 
-  private lazy val cluster: Cluster =
+  private lazy val cluster: Cluster = {
     // Flyway logs a dozen INFO lines per migration through JUL, once per database, which
     // buries the actual test failures. Warnings still come through.
     java.util.logging.Logger.getLogger("org.flywaydb").setLevel(java.util.logging.Level.WARNING)
     Cluster.start()
+  }
+}
 
-private final class Cluster(instanceDir: Path, val port: Int):
+private final class Cluster(instanceDir: Path, val port: Int) {
 
   def withAdminConnection[A](use: Connection => A): A =
     Using.resource(Cluster.dataSource(port, "postgres").getConnection())(use)
 
-  def stop(): Unit =
+  def stop(): Unit = {
     // `immediate` rather than a clean shutdown: there is nothing here worth flushing, and
     // a test run should not wait on a checkpoint.
     Cluster.quietly(Cluster.stopCommand(instanceDir))
     Cluster.deleteRecursively(instanceDir)
+  }
+}
 
-private object Cluster:
+private object Cluster {
 
   /** The cluster superuser. Not `postgres`, so that a misconfigured test cannot reach a
     * real local cluster by accident.
@@ -117,15 +127,16 @@ private object Cluster:
     */
   private val OwnerMarker = "owner.pid"
 
-  def dataSource(port: Int, database: String): DataSource =
+  def dataSource(port: Int, database: String): DataSource = {
     val source = PGSimpleDataSource()
     source.setServerNames(Array("127.0.0.1"))
     source.setPortNumbers(Array(port))
     source.setDatabaseName(database)
     source.setUser(Role)
     source
+  }
 
-  def start(): Cluster =
+  def start(): Cluster = {
     val root = targetDirectory()
     sweepAbandoned(root)
 
@@ -175,16 +186,18 @@ private object Cluster:
           "start"
         )
       )
-    catch
+    catch {
       case failure: IllegalStateException =>
         // pg_ctl says "Examine the log output" and then does not show it, which is no help
         // at all in CI where the directory is gone by the time anyone looks.
         val detail = if Files.exists(log) then Files.readString(log) else "(no server log)"
         throw IllegalStateException(s"${failure.getMessage}\n--- server log ---\n$detail", failure)
+    }
 
     val cluster = Cluster(instanceDir, port)
     Runtime.getRuntime.addShutdownHook(Thread(() => cluster.stop()))
     cluster
+  }
 
   def stopCommand(instanceDir: Path): Seq[String] =
     Seq(binary("pg_ctl"), "-D", instanceDir.resolve("data").toString, "-m", "immediate", "stop")
@@ -196,18 +209,21 @@ private object Cluster:
     * `sbt test` is still using, which must be left alone.
     */
   private def sweepAbandoned(root: Path): Unit =
-    Using.resource(Files.list(root)): entries =>
+    Using.resource(Files.list(root)) { entries =>
       entries.iterator.asScala
         .filter(Files.isDirectory(_))
         .filter(instance => !isOwnerAlive(instance))
-        .foreach: abandoned =>
+        .foreach { abandoned =>
           quietly(stopCommand(abandoned))
           deleteRecursively(abandoned)
+        }
+    }
 
-  private def isOwnerAlive(instance: Path): Boolean =
+  private def isOwnerAlive(instance: Path): Boolean = {
     val marker = instance.resolve(OwnerMarker)
     Files.exists(marker) &&
     Files.readString(marker).trim.toLongOption.exists(pid => ProcessHandle.of(pid).isPresent)
+  }
 
   /** Under `target/`, so it is gitignored, obvious, and removed by `sbt clean`. */
   private def targetDirectory(): Path =
@@ -240,7 +256,7 @@ private object Cluster:
   private def freePort(): Int =
     Using.resource(ServerSocket(0))(_.getLocalPort)
 
-  def execute(command: Seq[String]): Unit =
+  def execute(command: Seq[String]): Unit = {
     val process = ProcessBuilder(command*).redirectErrorStream(true).start()
     val output  = String(process.getInputStream.readAllBytes())
     val status  = process.waitFor()
@@ -248,6 +264,7 @@ private object Cluster:
       throw IllegalStateException(
         s"${command.headOption.getOrElse("command")} failed with status $status:\n$output"
       )
+  }
 
   /** For teardown, where a failure means the thing we wanted gone was already gone. */
   def quietly(command: Seq[String]): Unit =
@@ -256,20 +273,23 @@ private object Cluster:
 
   def deleteRecursively(path: Path): Unit =
     if Files.exists(path) then
-      Using.resource(Files.walk(path)): walk =>
+      Using.resource(Files.walk(path)) { walk =>
         walk
           .sorted(Comparator.reverseOrder())
           .iterator
           .asScala
-          .foreach: entry =>
+          .foreach { entry =>
             val _ = Files.deleteIfExists(entry)
+          }
+      }
+}
 
 /** SQLSTATE codes the schema tests assert on.
   *
   * Asserting the code rather than the message keeps a test about the *constraint* and not
   * about Postgres's wording, which changes between versions.
   */
-object SqlState:
+object SqlState {
   val UniqueViolation     = "23505"
   val ForeignKeyViolation = "23503"
   val CheckViolation      = "23514"
@@ -277,7 +297,8 @@ object SqlState:
 
   /** Runs `block` and returns the SQLSTATE of the constraint violation it raised. */
   def violationOf(block: => Any): String =
-    try
+    try {
       val _ = block
       throw AssertionError("expected a constraint violation, but the statement succeeded")
-    catch case e: SQLException => e.getSQLState
+    } catch case e: SQLException => e.getSQLState
+}

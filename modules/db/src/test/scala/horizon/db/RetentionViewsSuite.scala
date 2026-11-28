@@ -12,11 +12,11 @@ import Jdbc.*
   * consumes it". A view is the smallest thing that can be wrong about them, so each one
   * gets the cases that would silently return the wrong answer.
   */
-object RetentionViewsSuite extends SimpleIOSuite:
+object RetentionViewsSuite extends SimpleIOSuite {
 
-  pureTest("the onboarding queue names unprovided packages, ranked by consumers"):
+  pureTest("the onboarding queue names unprovided packages, ranked by consumers") {
     val database = TestPostgres.migrated("unprovided")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows = Rows(connection)
 
       // Two services consume a library nobody has indexed...
@@ -54,13 +54,15 @@ object RetentionViewsSuite extends SimpleIOSuite:
         ),
         queue
       )
+    }
+  }
 
-  pureTest("a package provided only by a snapshot nobody can read still counts as a gap"):
+  pureTest("a package provided only by a snapshot nobody can read still counts as a gap") {
     // Reads only ever see `ready` (§4), so a provider stuck in `failed` or `pending`
     // provides nothing as far as navigation is concerned — and the onboarding queue has to
     // agree with navigation, or it will tell someone to onboard a repo they already did.
     val database = TestPostgres.migrated("unprovided_status")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows     = Rows(connection)
       val library  = rows.pkg("maven/com.example/half-ingested", "1.0.0")
       val consumer = rows.snapshot(rows.repo("acme", "consumer"), commitSha = Rows.sha(1))
@@ -79,10 +81,12 @@ object RetentionViewsSuite extends SimpleIOSuite:
       )
       rows.provides(library, ready)
       expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
+    }
+  }
 
-  pureTest("a consumer that is not ready does not put a package on the queue"):
+  pureTest("a consumer that is not ready does not put a package on the queue") {
     val database = TestPostgres.migrated("unprovided_consumer")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows    = Rows(connection)
       val library = rows.pkg("maven/com.example/wanted-by-nobody", "1.0.0")
       val pending = rows.snapshot(
@@ -92,12 +96,14 @@ object RetentionViewsSuite extends SimpleIOSuite:
       )
       rows.consumes(library, pending)
       expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
+    }
+  }
 
-  pureTest("a release is droppable exactly when no ready snapshot consumes what it provides"):
+  pureTest("a release is droppable exactly when no ready snapshot consumes what it provides") {
     // §3: the rule that replaces "keep the last K releases", which would break navigation
     // for the one laggard service still pinned to an old version.
     val database = TestPostgres.migrated("droppable")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows    = Rows(connection)
       val library = rows.repo("acme", "mylib")
 
@@ -127,12 +133,14 @@ object RetentionViewsSuite extends SimpleIOSuite:
       // The laggard moves on: nothing consumes 1.0.0 any more, so its release is droppable.
       val _ = connection.exec("DELETE FROM package_consumed_by WHERE snapshot_id = ?", laggard)
       expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0", "refs/tags/v1.0.0"), droppable())
+    }
+  }
 
-  pureTest("a release consumed only by an unreadable snapshot is droppable"):
+  pureTest("a release consumed only by an unreadable snapshot is droppable") {
     // Symmetry with the onboarding queue: if a consumer is not `ready`, no read can follow
     // the link, so keeping the provider's data buys nothing.
     val database = TestPostgres.migrated("droppable_status")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows    = Rows(connection)
       val release = rows.snapshot(
         rows.repo("acme", "lib"),
@@ -150,13 +158,15 @@ object RetentionViewsSuite extends SimpleIOSuite:
       )
       rows.consumes(library, superseded)
       expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
+    }
+  }
 
-  pureTest("a release that consumes its own package does not keep itself alive"):
+  pureTest("a release that consumes its own package does not keep itself alive") {
     // A release snapshot records what it consumes too, and a multi-module build can
     // consume a package it also provides. Without the `consumer.id <> s.id` guard every
     // such release would be immortal.
     val database = TestPostgres.migrated("droppable_self")
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       val rows    = Rows(connection)
       val release = rows.snapshot(
         rows.repo("acme", "self"),
@@ -168,3 +178,6 @@ object RetentionViewsSuite extends SimpleIOSuite:
       rows.provides(library, release)
       rows.consumes(library, release)
       expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
+    }
+  }
+}

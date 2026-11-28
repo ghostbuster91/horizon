@@ -11,44 +11,50 @@ import Jdbc.*
   * shared between unrelated services. Those are the failures spec §7 says are worse than
   * a missing link.
   */
-object SchemaInvariantsSuite extends SimpleIOSuite:
+object SchemaInvariantsSuite extends SimpleIOSuite {
 
   private val database = TestPostgres.migrated("invariants")
 
   private def withRows[A](use: Rows => A): A =
     database.withConnection(connection => use(Rows(connection)))
 
-  pureTest("a GHE repository cannot become two rows through casing"):
+  pureTest("a GHE repository cannot become two rows through casing") {
     // repo.id is hashed into every sentinel-package symbol (spec §2, §7 requirement 1), so
     // a duplicate repo row splits one repository's symbols across two identities and
     // breaks navigation *within* it.
-    withRows: rows =>
+    withRows { rows =>
       val _ = rows.repo("Acme", "Widgets")
       expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.repo("acme", "widgets")))
+    }
+  }
 
-  pureTest("one commit of one repo indexed by one tool is one snapshot"):
+  pureTest("one commit of one repo indexed by one tool is one snapshot") {
     // §4 item 5: CI retries, and a re-upload must replace rather than accumulate.
-    withRows: rows =>
+    withRows { rows =>
       val repo = rows.repo("acme", "idempotent")
       val _    = rows.snapshot(repo, commitSha = Rows.sha(11))
       expect.same(
         SqlState.UniqueViolation,
         SqlState.violationOf(rows.snapshot(repo, commitSha = Rows.sha(11)))
       )
+    }
+  }
 
-  pureTest("the same commit indexed by a different tool is a different snapshot"):
+  pureTest("the same commit indexed by a different tool is a different snapshot") {
     // The uniqueness key includes tool_name because scip-java and a future scip-go would
     // each produce a legitimate index of the same commit.
-    withRows: rows =>
+    withRows { rows =>
       val repo  = rows.repo("acme", "two-tools")
       val _     = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-java")
       val other = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-go")
       expect(other > 0)
+    }
+  }
 
-  pureTest("a commit sha must be a full sha, not an abbreviation or a ref"):
+  pureTest("a commit sha must be a full sha, not an abbreviation or a ref") {
     // An abbreviation would slip past the idempotency key above and create a second
     // snapshot for a commit we already have.
-    withRows: rows =>
+    withRows { rows =>
       val repo = rows.repo("acme", "shas")
       expect.same(
         SqlState.CheckViolation,
@@ -67,20 +73,24 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       // SHA-1 and SHA-256 repositories are both acceptable.
       expect(rows.snapshot(repo, commitSha = "b" * 40) > 0)
       expect(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
+    }
+  }
 
-  pureTest("a path appears once per snapshot"):
-    withRows: rows =>
+  pureTest("a path appears once per snapshot") {
+    withRows { rows =>
       val snapshot = rows.snapshot(rows.repo("acme", "paths"))
       val _        = rows.document(snapshot, "src/main/java/A.java")
       expect.same(
         SqlState.UniqueViolation,
         SqlState.violationOf(rows.document(snapshot, "src/main/java/A.java"))
       )
+    }
+  }
 
-  pureTest("symbol digests must be the 128 bits the symbol layer produces"):
+  pureTest("symbol digests must be the 128 bits the symbol layer produces") {
     // The width is chosen for the birthday bound (spec §2): a collision is navigation into
     // the wrong definition. A truncated digest would quietly raise that risk.
-    database.withConnection: connection =>
+    database.withConnection { connection =>
       expect.same(
         SqlState.CheckViolation,
         SqlState.violationOf(
@@ -91,12 +101,14 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
           )
         )
       )
+    }
+  }
 
-  pureTest("two leaf repos keep their identical sentinel symbols apart (spec §8.2)"):
+  pureTest("two leaf repos keep their identical sentinel symbols apart (spec §8.2)") {
     // The correctness invariant of §7 requirement 1, at the storage layer: both repos
     // emit byte-identical symbol *text*, and the rows must still be distinct, because the
     // hash is repo-scoped. Getting this wrong sends a user into another team's service.
-    withRows: rows =>
+    withRows { rows =>
       val sentinel = "scip-java maven . . minimized/Methods#"
       val left     = rows.repo("acme", "service-a")
       val right    = rows.repo("acme", "service-b")
@@ -104,20 +116,23 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       val rightId  = rows.symbol(sentinel, right)
       expect(leftId != rightId)
 
-      val (texts, hashes) = database.withConnection: connection =>
+      val (texts, hashes) = database.withConnection { connection =>
         val rowsFound = connection.query(
           "SELECT symbol_text, encode(symbol_hash, 'hex') FROM symbol WHERE id IN (?, ?)",
           leftId,
           rightId
         )(r => (r.getString(1), r.getString(2)))
         (rowsFound.map(_._1).distinct, rowsFound.map(_._2).distinct)
+      }
       expect.same(Vector(sentinel), texts)
       expect.same(2, hashes.size)
+    }
+  }
 
-  pureTest("a shared library symbol is one identity whatever repo refers to it"):
+  pureTest("a shared library symbol is one identity whatever repo refers to it") {
     // The other half of the same decision (spec §8.1): a non-sentinel symbol must *not* be
     // repo-scoped, or the cross-repo join never happens at all.
-    withRows: rows =>
+    withRows { rows =>
       val guava =
         "scip-java maven maven/com.google.guava/guava 31.1-jre com/google/common/collect/ImmutableList#"
       val consumerA = rows.repo("acme", "consumer-a")
@@ -127,19 +142,23 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       // exactly how ingest's batched upsert dedupes it into one row.
       expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.symbol(guava, consumerB)))
       expect(interned > 0)
+    }
+  }
 
-  pureTest("the unknown-package sentinel is not a package"):
+  pureTest("the unknown-package sentinel is not a package") {
     // §7 requirement 2: it would otherwise head the onboarding queue forever, and nobody
     // can onboard `.`.
-    withRows: rows =>
+    withRows { rows =>
       expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg(".", ".")))
       expect.same(
         SqlState.CheckViolation,
         SqlState.violationOf(rows.pkg("maven/com.example/lib", "."))
       )
+    }
+  }
 
-  pureTest("a posting with no references is meaningless"):
-    withRows: rows =>
+  pureTest("a posting with no references is meaningless") {
+    withRows { rows =>
       val repo     = rows.repo("acme", "refcount")
       val snapshot = rows.snapshot(repo)
       val document = rows.document(snapshot, "A.java")
@@ -148,9 +167,11 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
         SqlState.CheckViolation,
         SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0))
       )
+    }
+  }
 
-  pureTest("relationship flags stay within the four bits that exist"):
-    withRows: rows =>
+  pureTest("relationship flags stay within the four bits that exist") {
+    withRows { rows =>
       val repo     = rows.repo("acme", "flags")
       val snapshot = rows.snapshot(repo)
       val parent   = rows.symbol("scip-java maven . . minimized/Overrides#", repo)
@@ -160,12 +181,14 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
         SqlState.CheckViolation,
         SqlState.violationOf(rows.relationship(snapshot, parent, child, flags = 16))
       )
+    }
+  }
 
-  pureTest("dropping a snapshot drops everything it owns and nothing it shares"):
+  pureTest("dropping a snapshot drops everything it owns and nothing it shares") {
     // Retention (§3) is a DELETE on `snapshot`. If any of these did not cascade, GC would
     // leave rows pointing at a snapshot that no longer exists; if `symbol` cascaded, a
     // reference from another repository would lose its target for no reason.
-    withRows: rows =>
+    withRows { rows =>
       val repo     = rows.repo("acme", "cascade")
       val snapshot = rows.snapshot(repo, commitSha = Rows.sha(21))
       val document = rows.document(snapshot, "A.java")
@@ -179,7 +202,7 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       rows.provides(library, snapshot)
       rows.consumes(library, snapshot)
 
-      database.withConnection: connection =>
+      database.withConnection { connection =>
         val _ = connection.exec(
           "INSERT INTO snapshot_warning (snapshot_id, kind, detail) VALUES (?, 'blob_sha_mismatch', 'dirty tree')",
           snapshot
@@ -203,24 +226,32 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
           connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred)
         )
         expect.same(1L, connection.count("SELECT count(*) FROM package WHERE id = ?", library))
+      }
+    }
+  }
 
-  pureTest("a repository's postings live in exactly one partition"):
+  pureTest("a repository's postings live in exactly one partition") {
     // What makes GC partition-local. Routing by hash means we cannot predict *which*
     // partition a repo lands in, but "all of one repo in one place, and the estate spread
     // over several" is the property the design actually rests on.
-    withRows: rows =>
-      val placements = (1 to 12).map: n =>
+    withRows { rows =>
+      val placements = (1 to 12).map { n =>
         val repo     = rows.repo("spread", s"repo-$n")
         val snapshot = rows.snapshot(repo, commitSha = Rows.sha(100 + n))
         val document = rows.document(snapshot, "A.java")
         val symbol   = rows.symbol(s"scip-java maven . . spread$n/A#", repo)
         rows.posting(symbol, document, snapshot, repo)
         rows.posting(symbol, rows.document(snapshot, "B.java"), snapshot, repo)
-        val partitions = database.withConnection:
+        val partitions = database.withConnection {
           _.query(
             "SELECT DISTINCT tableoid::regclass::text FROM symbol_document WHERE repo_id = ?",
             repo
           )(_.getString(1))
+        }
         expect.same(1, partitions.size)
         partitions.head
+      }
       expect(placements.distinct.sizeIs > 1)
+    }
+  }
+}

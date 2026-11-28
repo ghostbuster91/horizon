@@ -13,7 +13,7 @@ package horizon.scip.index
   * propagates as the exception it is. Everything in this enum is a property of the bytes
   * themselves — retrying that fetches the same bad bytes again.
   */
-enum ScipIndexError:
+enum ScipIndexError {
 
   /** The stream ended, or protobuf rejected the bytes, before a message was complete.
     *
@@ -66,7 +66,7 @@ enum ScipIndexError:
     */
   case UnreadableRange(path: String, occurrenceIndex: Int, symbol: String, detail: String)
 
-  def message: String = this match
+  def message: String = this match {
     case Malformed(detail)    => s"malformed SCIP index: $detail"
     case NotAnAggregatedIndex =>
       "index.scip has documents but no Metadata — this looks like a per-file shard " +
@@ -78,3 +78,5 @@ enum ScipIndexError:
     case DocumentWithoutPath                        => "document has an empty relative_path"
     case UnreadableRange(path, idx, symbol, detail) =>
       s"$path: occurrence $idx of `$symbol` has no readable range ($detail)"
+  }
+}

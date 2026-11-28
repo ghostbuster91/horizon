@@ -14,7 +14,7 @@ import horizon.scip.{Digest128, RepoId}
   * violates the schema's own CHECK should surface as an error naming the column rather
   * than as a default.
   */
-object Codecs:
+object Codecs {
 
   /** `bytea`, exactly 16 bytes — the width the schema checks and `Digest128` writes. */
   val digest128: Codec[Digest128] =
@@ -29,3 +29,4 @@ object Codecs:
   val snapshotKind: Codec[SnapshotKind]     = text.eimap(SnapshotKind.fromWireName)(_.wireName)
   val snapshotStatus: Codec[SnapshotStatus] = text.eimap(SnapshotStatus.fromWireName)(_.wireName)
   val visibility: Codec[Visibility]         = text.eimap(Visibility.fromWireName)(_.wireName)
+}

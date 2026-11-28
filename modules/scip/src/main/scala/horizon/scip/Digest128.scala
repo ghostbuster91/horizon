@@ -11,23 +11,26 @@ import java.security.MessageDigest
   * than for the table size: ~2^64 distinct symbols before a coin-flip collision, against
   * an estimate in the low billions for the whole estate.
   */
-final case class Digest128(hi: Long, lo: Long):
+final case class Digest128(hi: Long, lo: Long) {
 
   /** Big-endian, 16 bytes — the form that goes into a Postgres `bytea`. */
-  def toBytes: Array[Byte] =
+  def toBytes: Array[Byte] = {
     val out = new Array[Byte](16)
     var k   = 0
-    while k < 8 do
+    while k < 8 do {
       out(k) = ((hi >>> ((7 - k) * 8)) & 0xff).toByte
       out(k + 8) = ((lo >>> ((7 - k) * 8)) & 0xff).toByte
       k += 1
+    }
     out
+  }
 
   def toHex: String = f"$hi%016x$lo%016x"
 
   override def toString: String = toHex
+}
 
-object Digest128:
+object Digest128 {
 
   /** Reads back what [[Digest128.toBytes]] wrote — a `bytea` out of Postgres.
     *
@@ -47,14 +50,18 @@ object Digest128:
     * JVM versions and machines, and they must not be cheap to collide on purpose, since
     * a chosen collision would be a way to redirect another repository's navigation.
     */
-  def sha256(bytes: Array[Byte]): Digest128 =
+  def sha256(bytes: Array[Byte]): Digest128 = {
     val d = MessageDigest.getInstance("SHA-256").digest(bytes)
     Digest128(longAt(d, 0), longAt(d, 8))
+  }
 
-  private def longAt(bytes: Array[Byte], offset: Int): Long =
+  private def longAt(bytes: Array[Byte], offset: Int): Long = {
     var acc = 0L
     var k   = 0
-    while k < 8 do
+    while k < 8 do {
       acc = (acc << 8) | (bytes(offset + k) & 0xffL)
       k += 1
+    }
     acc
+  }
+}

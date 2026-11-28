@@ -23,7 +23,7 @@ import horizon.scip.{Digest128, RepoId}
   * Statements are values rather than inline SQL so that the parameter list and the decoder
   * sit next to each other, which is where a mismatch becomes obvious.
   */
-final class SnapshotWriter(session: Session[IO]):
+final class SnapshotWriter(session: Session[IO]) {
 
   /** Rows per `VALUES` batch.
     *
@@ -53,9 +53,10 @@ final class SnapshotWriter(session: Session[IO]):
     * package links go with it, and no partial merge of two indexes can result.
     */
   def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotId] =
-    session.transaction.use: _ =>
+    session.transaction.use { _ =>
       run(SnapshotWriter.deleteSnapshot, (repo, request.commitSha, request.metadata.tool.name)) *>
         one(SnapshotWriter.insertSnapshot, (repo, request))
+    }
 
   /** Interns symbols, filling in metadata for the ones this document defines.
     *
@@ -68,13 +69,14 @@ final class SnapshotWriter(session: Session[IO]):
     */
   def internSymbols(rows: Vector[SymbolRow]): IO[Map[Digest128, SymbolId]] =
     if rows.isEmpty then IO.pure(Map.empty)
-    else
+    else {
       val distinct = rows.distinctBy(_.hash)
       batched(distinct)(chunk => run(SnapshotWriter.insertSymbols(chunk.size), chunk)) *>
         batched(distinct.map(_.hash))(chunk =>
           all(SnapshotWriter.selectSymbolIds(chunk.size), chunk)
         )
           .map(_.flatten.toMap)
+    }
 
   def insertDocument(
       snapshot: SnapshotId,
@@ -113,12 +115,15 @@ final class SnapshotWriter(session: Session[IO]):
       snapshot: SnapshotId,
       provided: Vector[PackageId],
       consumed: Vector[PackageId]
-  ): IO[Unit] =
-    val writeProvided = batched(provided.distinct.map(_ -> snapshot)): chunk =>
+  ): IO[Unit] = {
+    val writeProvided = batched(provided.distinct.map(_ -> snapshot)) { chunk =>
       run(SnapshotWriter.insertProvided(chunk.size), chunk)
-    val writeConsumed = batched(consumed.distinct.map(_ -> snapshot)): chunk =>
+    }
+    val writeConsumed = batched(consumed.distinct.map(_ -> snapshot)) { chunk =>
       run(SnapshotWriter.insertConsumed(chunk.size), chunk)
+    }
     (writeProvided *> writeConsumed).void
+  }
 
   def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
     run(SnapshotWriter.insertWarning, (snapshot, kind, detail)).void
@@ -131,9 +136,10 @@ final class SnapshotWriter(session: Session[IO]):
     * at once — a state no read is written to expect.
     */
   def markReady(snapshot: SnapshotId, repo: RepoId, ref: String, sentinelRatio: Double): IO[Unit] =
-    session.transaction.use: _ =>
+    session.transaction.use { _ =>
       run(SnapshotWriter.supersedePrevious, (repo, ref, snapshot)) *>
         run(SnapshotWriter.markReady, (sentinelRatio, snapshot)).void
+    }
 
   /** Leaves the snapshot's rows in place, invisible.
     *
@@ -162,6 +168,7 @@ final class SnapshotWriter(session: Session[IO]):
 
   private def all[A, B](query: Query[A, B], args: A): IO[List[B]] =
     session.execute(query)(args)
+}
 
 /** The row shapes the statements take.
   *
@@ -210,11 +217,12 @@ final case class RelationshipRow(
     flags: Int
 )
 
-private object SnapshotWriter:
+private object SnapshotWriter {
 
   private val repoEncoder: Encoder[RepoCoordinates] =
-    (text *: text *: text *: text *: Codecs.visibility).contramap: repo =>
+    (text *: text *: text *: text *: Codecs.visibility).contramap { repo =>
       (repo.org, repo.name, repo.cloneUrl, repo.defaultBranch, repo.visibility)
+    }
 
   /** `ON CONFLICT` names the expressions of `repo_ghe_identity`, the case-insensitive
     * unique index — so a repository renamed only in its casing updates rather than
@@ -235,7 +243,7 @@ private object SnapshotWriter:
 
   private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
     (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *: Codecs.snapshotStatus)
-      .contramap: (repo, request) =>
+      .contramap { (repo, request) =>
         (
           repo,
           request.commitSha,
@@ -247,6 +255,7 @@ private object SnapshotWriter:
           // Not `pending`: the row exists because a worker is writing to it right now.
           SnapshotStatus.Ingesting
         )
+      }
 
   val insertSnapshot: Query[(RepoId, SnapshotRequest), SnapshotId] =
     sql"""INSERT INTO snapshot
@@ -256,7 +265,7 @@ private object SnapshotWriter:
 
   private val symbolEncoder: Encoder[SymbolRow] =
     (Codecs.digest128 *: Codecs.digest128 *: text *: text *: text *: text *: bool *: text.opt *: int4.opt)
-      .contramap: row =>
+      .contramap { row =>
         (
           row.hash,
           row.key,
@@ -268,6 +277,7 @@ private object SnapshotWriter:
           row.displayName,
           row.kindNum
         )
+      }
 
   def insertSymbols(size: Int): Command[List[SymbolRow]] =
     sql"""INSERT INTO symbol
@@ -285,9 +295,10 @@ private object SnapshotWriter:
 
   private val documentEncoder
       : Encoder[(SnapshotId, String, Option[String], Option[GitBlob], Option[String])] =
-    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt).contramap:
+    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt).contramap {
       (snapshot, path, language, git, blobUri) =>
         (snapshot, path, language, git.map(_.sha), git.map(_.lineCount), blobUri)
+    }
 
   val insertDocument
       : Query[(SnapshotId, String, Option[String], Option[GitBlob], Option[String]), DocumentId] =
@@ -300,7 +311,7 @@ private object SnapshotWriter:
     (Codecs.symbolId *: Codecs.snapshotId *: Codecs.documentId *:
       int4 *: int4 *: int4 *: int4 *:
       int4.opt *: int4.opt *: int4.opt *: int4.opt *:
-      _text *: text.opt).contramap: row =>
+      _text *: text.opt).contramap { row =>
       (
         row.symbol,
         row.snapshot,
@@ -316,6 +327,7 @@ private object SnapshotWriter:
         Arr(row.documentation*),
         row.signature
       )
+    }
 
   /** `DO NOTHING` because the key is `(snapshot, symbol, document)` and a re-run of the
     * same document is a retry, not new information.
@@ -329,7 +341,7 @@ private object SnapshotWriter:
 
   private val postingEncoder: Encoder[PostingRow] =
     (Codecs.symbolId *: Codecs.digest128 *: Codecs.documentId *: Codecs.snapshotId *:
-      Codecs.repoId *: int4 *: bool).contramap: row =>
+      Codecs.repoId *: int4 *: bool).contramap { row =>
       (
         row.symbol,
         row.symbolKey,
@@ -339,6 +351,7 @@ private object SnapshotWriter:
         row.refCount,
         row.hasDefinition
       )
+    }
 
   def insertPostings(size: Int): Command[List[PostingRow]] =
     sql"""INSERT INTO symbol_document
@@ -347,8 +360,9 @@ private object SnapshotWriter:
           ON CONFLICT DO NOTHING""".command
 
   private val relationshipEncoder: Encoder[RelationshipRow] =
-    (Codecs.snapshotId *: Codecs.symbolId *: Codecs.symbolId *: int2).contramap: row =>
+    (Codecs.snapshotId *: Codecs.symbolId *: Codecs.symbolId *: int2).contramap { row =>
       (row.snapshot, row.from, row.to, row.flags.toShort)
+    }
 
   def insertRelationships(size: Int): Command[List[RelationshipRow]] =
     sql"""INSERT INTO symbol_relationship (snapshot_id, from_symbol_id, to_symbol_id, flags)
@@ -395,3 +409,4 @@ private object SnapshotWriter:
 
   val markFailed: Command[SnapshotId] =
     sql"UPDATE snapshot SET status = 'failed' WHERE id = ${Codecs.snapshotId}".command
+}
