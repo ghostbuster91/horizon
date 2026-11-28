@@ -1,0 +1,27 @@
+# Project overrides for workmux. Global defaults (agent, panes, worktree_dir, the
+# `direnv allow` post_create hook) live in ~/.config/workmux/config.yaml.
+#
+# modules/db and modules/object-store boot throwaway Postgres/Garage servers for
+# their tests (TestPostgres.scala, TestGarage.scala), under this worktree's own
+# target/test-postgres and target/test-garage. Each instance writes an owner-pid
+# marker and relies on a JVM shutdown hook to stop the server when `sbt` exits
+# cleanly — but `workmux merge`/`remove` deletes the worktree directory outright,
+# which does not run that hook and leaves the server orphaned, bound to its port,
+# writing into files that are about to disappear.
+#
+# pre_remove kills exactly what this worktree's own harness started — never a
+# system Postgres or another worktree's cluster, since the pid markers live
+# inside this worktree's own target/ — before the directory goes away.
+pre_remove:
+  - "<global>"
+  - |
+    for root in "$WM_WORKTREE_PATH/target/test-postgres" "$WM_WORKTREE_PATH/target/test-garage"; do
+      [ -d "$root" ] || continue
+      for instance in "$root"/*/; do
+        pg_pidfile="$instance/data/postmaster.pid"
+        [ -f "$pg_pidfile" ] && kill -QUIT "$(head -n1 "$pg_pidfile")" 2>/dev/null
+        garage_pidfile="$instance/garage.pid"
+        [ -f "$garage_pidfile" ] && kill -9 "$(cat "$garage_pidfile")" 2>/dev/null
+      done
+    done
+    true
