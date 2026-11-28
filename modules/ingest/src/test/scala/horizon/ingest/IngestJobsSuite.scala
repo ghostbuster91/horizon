@@ -1,0 +1,165 @@
+package horizon.ingest
+
+import scala.concurrent.duration.*
+
+import cats.effect.IO
+import cats.syntax.all.*
+import scodec.bits.ByteVector
+import skunk.Session
+import skunk.codec.all.*
+import skunk.implicits.*
+import weaver.SimpleIOSuite
+
+import horizon.db.*
+import horizon.objects.{ObjectKeys, RawUploadRetention}
+
+/** `SELECT … FOR UPDATE SKIP LOCKED`, spelled out as behaviour: an empty queue is
+  * `None`, a claimed job is `running` and unclaimable again, concurrent claimants never
+  * double up, and a job that keeps failing requeues until `maxAttempts` and then stops.
+  *
+  * Every test gets its own database, for the same reason as [[IndexUploadsSuite]]: these
+  * mutate `ingest_job`, and "the queue is empty" has to mean something other than "no
+  * other test happened to run first".
+  */
+object IngestJobsSuite extends SimpleIOSuite {
+
+  private val repo = RepoCoordinates(
+    org = "acme",
+    name = "queue",
+    cloneUrl = "git@ghe.example.com:acme/queue.git",
+    defaultBranch = "main",
+    visibility = Visibility.Internal
+  )
+
+  private val bytes = ByteVector.encodeUtf8("hello").getOrElse(unexpected("could not encode"))
+
+  test("claim on an empty queue is None") {
+    for {
+      harness <- IngestHarness.create("jobs_empty")
+      claimed <- claim(harness, "worker")
+    } yield expect(claimed.isEmpty)
+  }
+
+  test("claim takes the one queued job, and leaves nothing for a second claimant") {
+    for {
+      harness <- IngestHarness.create("jobs_claim")
+      _       <- withSession(harness)(session => enqueue(harness, session, "1" * 40))
+      first   <- claim(harness, "worker-a")
+      second  <- claim(harness, "worker-b")
+    } yield expect.all(first.exists(_.attempts == 1), second.isEmpty)
+  }
+
+  test("concurrent claimants never return the same job") {
+    val shas = (1 to 5).map(n => n.toString * 40).toList
+    for {
+      harness <- IngestHarness.create("jobs_concurrent")
+      _       <- withSession(harness)(session => shas.traverse(sha => enqueue(harness, session, sha)))
+      claims  <-
+        Sessions.pooled(harness.database.config).use { sessions =>
+          List
+            .fill(shas.size)(sessions.use(session => IngestJobs.sql(session).claim("worker")))
+            .parSequence
+        }
+      ids = claims.flatten.map(_.id)
+    } yield expect.all(claims.size == shas.size, ids.distinct.size == shas.size)
+  }
+
+  test("markReady records the snapshot and flips the job to ready") {
+    for {
+      harness    <- IngestHarness.create("jobs_ready")
+      snapshotId <- withSession(harness) { session =>
+                      enqueue(harness, session, "2" * 40) *> realSnapshot(session, "2" * 40)
+                    }
+      claimed <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a queued job")))
+      _       <- withSession(harness)(session =>
+             IngestJobs.sql(session).markReady(claimed.id, snapshotId, 7)
+           )
+      row <- jobRow(harness, claimed.id)
+    } yield expect.all(row._1 == "ready", row._2.contains(snapshotId), row._3 == 7)
+  }
+
+  test("markFailed requeues under maxAttempts and fails permanently at it") {
+    for {
+      harness <- IngestHarness.create("jobs_failed")
+      _       <- withSession(harness)(session => enqueue(harness, session, "3" * 40))
+      claimed <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a queued job")))
+      _       <- withSession(harness)(session =>
+             IngestJobs.sql(session).markFailed(claimed, RuntimeException("boom"), maxAttempts = 2)
+           )
+      requeued  <- jobRow(harness, claimed.id)
+      reclaimed <- claim(harness, "worker").map(
+                     _.getOrElse(unexpected("expected the requeue to be claimable again"))
+                   )
+      _ <- withSession(harness)(session =>
+             IngestJobs
+               .sql(session)
+               .markFailed(reclaimed, RuntimeException("boom again"), maxAttempts = 2)
+           )
+      failed <- jobRow(harness, claimed.id)
+    } yield expect.all(
+      requeued._1 == "queued",
+      reclaimed.attempts == 2,
+      failed._1 == "failed",
+      failed._4.contains("boom again")
+    )
+  }
+
+  private def claim(harness: IngestHarness, workerId: String): IO[Option[ClaimedJob]] =
+    withSession(harness)(session => IngestJobs.sql(session).claim(workerId))
+
+  private def withSession[A](harness: IngestHarness)(use: Session[IO] => IO[A]): IO[A] =
+    Sessions.single(harness.database.config).use(use)
+
+  private def jobRow(
+      harness: IngestHarness,
+      id: IngestJobId
+  ): IO[(String, Option[SnapshotId], Int, Option[String])] =
+    withSession(harness)(
+      _.unique(
+        sql"""SELECT status, snapshot_id, documents_ingested, last_error
+                FROM ingest_job WHERE id = ${Codecs.ingestJobId}"""
+          .query(text *: Codecs.snapshotId.opt *: int4 *: text.opt)
+      )(id)
+    )
+
+  /** Enqueues through the real path — `create` then `finalize` — rather than inserting
+    * `ingest_job` by hand, so these tests exercise [[IngestJobs]] against jobs the way
+    * [[IndexUploads]] actually produces them.
+    */
+  private def enqueue(
+      harness: IngestHarness,
+      session: Session[IO],
+      commitSha: String
+  ): IO[IngestJobId] = {
+    val uploads = IndexUploads.sql(session, harness.objects)
+    for {
+      created <- uploads.create(
+                   repo,
+                   commitSha,
+                   "refs/heads/main",
+                   SnapshotKind.BranchHead,
+                   "scip-java",
+                   bytes.size,
+                   15.minutes
+                 )
+      key     = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
+      _      <- harness.objects.put(key, bytes)
+      result <- uploads.finalize(created.id)
+    } yield result.getOrElse(unexpected(s"finalize did not enqueue a job: $result"))
+  }
+
+  /** A real `snapshot` row for `markReady` to point at — the column is a foreign key, so
+    * a fabricated id would fail the update rather than exercise it.
+    */
+  private def realSnapshot(session: Session[IO], commitSha: String): IO[SnapshotId] = {
+    val writer  = SnapshotWriter.sql(session)
+    val request = SnapshotRequest(
+      repo,
+      commitSha,
+      "refs/heads/main",
+      SnapshotKind.BranchHead,
+      IngestHarness.metadata()
+    )
+    writer.upsertRepo(repo).flatMap(repoId => writer.replaceSnapshot(repoId, request))
+  }
+}

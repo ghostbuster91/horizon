@@ -1,10 +1,10 @@
 package horizon.ingest
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import scodec.bits.ByteVector
 
-import horizon.git.{GitBlob, GitSnapshot}
+import horizon.git.{GitBlob, GitMirrors, GitSnapshot, MirrorRepo}
 import horizon.objects.{ObjectStore, ObjectStoreException, ObjectUri}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 
@@ -50,4 +50,19 @@ final class GitMissing(missing: String) extends GitSnapshot[IO] {
 
   override def contents(path: String): IO[Option[ByteVector]] =
     if (path == missing) IO.none else GitHasEverything.contents(path)
+}
+
+/** A [[GitMirrors]] that never actually mirrors anything — [[IngestWorker]] opens one
+  * before handing a [[GitSnapshot]] to [[SnapshotIngest]], and a real mirror needs a
+  * clone url that resolves, which the worker's own tests have no business depending on.
+  */
+final class TestGitMirrors(snapshot: IO[GitSnapshot[IO]]) extends GitMirrors[IO] {
+  override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
+    Resource.eval(snapshot)
+}
+
+object TestGitMirrors {
+  def always(snapshot: GitSnapshot[IO]): GitMirrors[IO] = TestGitMirrors(IO.pure(snapshot))
+
+  def failing(error: Throwable): GitMirrors[IO] = TestGitMirrors(IO.raiseError(error))
 }

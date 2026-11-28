@@ -1,5 +1,7 @@
 package horizon.db
 
+import java.util.UUID
+
 /** Surrogate row identifiers, each its own type.
   *
   * Ingest threads four of these through the same functions — a snapshot, a document, a
@@ -33,6 +35,23 @@ opaque type PackageId <: Long = Long
 object PackageId {
   def apply(value: Long): PackageId         = value
   extension (id: PackageId) def value: Long = id
+}
+
+/** The job queue's own two ids (spec §4, §6): an upload and the job it becomes once
+  * `finalizeIndexUpload` has checked it. `UploadId` is a `UUID`, not a `bigint` — it is
+  * handed to CI and back, and a guessable sequential id would let one upload's caller
+  * finalize another's.
+  */
+opaque type UploadId <: UUID = UUID
+object UploadId {
+  def apply(value: UUID): UploadId         = value
+  extension (id: UploadId) def value: UUID = id
+}
+
+opaque type IngestJobId <: Long = Long
+object IngestJobId {
+  def apply(value: Long): IngestJobId         = value
+  extension (id: IngestJobId) def value: Long = id
 }
 
 // Each is declared `<: Long` rather than fully abstract. The bound keeps the useful half

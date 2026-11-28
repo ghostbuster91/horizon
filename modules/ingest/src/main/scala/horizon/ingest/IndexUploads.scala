@@ -1,0 +1,228 @@
+package horizon.ingest
+
+import java.time.Instant
+import java.util.UUID
+
+import scala.concurrent.duration.FiniteDuration
+
+import cats.effect.IO
+import skunk.*
+import skunk.codec.all.*
+import skunk.implicits.*
+
+import horizon.db.*
+import horizon.objects.{ObjectKeys, ObjectStore, PresignedUpload, RawUploadRetention}
+import horizon.scip.RepoId
+
+/** `createIndexUpload` and `finalizeIndexUpload` (spec §4, §6), minus the GraphQL
+  * plumbing: the handshake that gets CI a presigned PUT, and the check that turns a
+  * completed upload into an `ingest_job` a worker can claim.
+  *
+  * The upload id is generated here, in the application, rather than left to the schema's
+  * own `DEFAULT gen_random_uuid()` — the object key is derived from it
+  * ([[ObjectKeys.rawUpload]]), so the id has to exist before the row does.
+  */
+final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]) {
+
+  /** Resolves or creates the repo, reserves an id, and hands back a presigned PUT.
+    *
+    * Retention is decided here, once, from `kind` (spec §3, §7): a `release` upload's key
+    * goes under the permanent prefix because dropping it is a release-GC decision, never
+    * the bucket lifecycle rule's; every other upload expires after
+    * [[horizon.objects.S3Config.rawUploadRetentionDays]].
+    */
+  def create(
+      repo: RepoCoordinates,
+      commitSha: String,
+      ref: String,
+      kind: SnapshotKind,
+      toolName: String,
+      sizeBytes: Long,
+      ttl: FiniteDuration
+  ): IO[CreatedUpload] =
+    for {
+      repoId   <- SnapshotWriter.sql(session).upsertRepo(repo)
+      id       <- IO(UploadId(UUID.randomUUID()))
+      retention =
+        if kind == SnapshotKind.Release then RawUploadRetention.Permanent
+        else RawUploadRetention.Expiring
+      key        = ObjectKeys.rawUpload(retention, id.value)
+      presigned <- objects.presignPut(key, ttl)
+      _         <- session.execute(IndexUploadsStatements.insert)(
+             (
+               id,
+               repoId,
+               commitSha,
+               ref,
+               kind,
+               toolName,
+               sizeBytes,
+               key,
+               UploadState.AwaitingUpload,
+               presigned.expiresAt
+             )
+           )
+    } yield CreatedUpload(id, presigned)
+
+  /** Everything a worker needs to turn an upload into a `SnapshotRequest` (spec §4): the
+    * repo it belongs to, joined in rather than looked up separately, because a worker
+    * needs both and the join costs nothing extra.
+    */
+  def load(id: UploadId): IO[UploadRow] =
+    session.unique(IndexUploadsStatements.loadForWorker)(id)
+
+  /** The size check spec §6 describes: the signature covers `host` alone, so the one thing
+    * that proves the upload is *complete* is a `stat` whose size agrees with what was
+    * declared at `createIndexUpload` — which also catches a truncated upload.
+    *
+    * Idempotent on `uploadId`, because `finalizeIndexUpload` is itself idempotent under CI
+    * retries (spec §4 item 5): finalizing an already-finalized upload returns the job that
+    * exists rather than creating a second one.
+    */
+  def finalize(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
+    session.transaction.use { _ =>
+      session.option(IndexUploadsStatements.loadForFinalize)(id).flatMap {
+        case None         => IO.pure(Left(FinalizeError.UploadNotFound))
+        case Some(status) =>
+          status.state match {
+            case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
+            case UploadState.Finalized      => reuse(id)
+            case UploadState.AwaitingUpload =>
+              if status.expired then IO.pure(Left(FinalizeError.Expired))
+              else checkAndFinalize(id, status)
+          }
+      }
+    }
+
+  private def reuse(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
+    session.unique(IndexUploadsStatements.selectJobIdByUpload)(id).map(Right(_))
+
+  private def checkAndFinalize(
+      id: UploadId,
+      status: UploadStatusRow
+  ): IO[Either[FinalizeError, IngestJobId]] =
+    objects.stat(status.objectKey).flatMap {
+      case None                                                 => IO.pure(Left(FinalizeError.NotUploaded))
+      case Some(stored) if stored.sizeBytes != status.sizeBytes =>
+        IO.pure(
+          Left(FinalizeError.SizeMismatch(declared = status.sizeBytes, actual = stored.sizeBytes))
+        )
+      case Some(_) =>
+        session.execute(IndexUploadsStatements.markFinalized)(id) *> enqueue(id).map(Right(_))
+    }
+
+  private def enqueue(id: UploadId): IO[IngestJobId] =
+    session.option(IndexUploadsStatements.insertJob)(id).flatMap {
+      case Some(jobId) => IO.pure(jobId)
+      case None        => session.unique(IndexUploadsStatements.selectJobIdByUpload)(id)
+    }
+}
+
+object IndexUploads {
+  def sql(session: Session[IO], objects: ObjectStore[IO]): IndexUploads =
+    new IndexUploads(session, objects)
+}
+
+final case class CreatedUpload(id: UploadId, presigned: PresignedUpload)
+
+/** What a worker needs to run the job: the upload's own fields, plus the repo it names. */
+final case class UploadRow(
+    repoId: RepoId,
+    repo: RepoCoordinates,
+    commitSha: String,
+    ref: String,
+    kind: SnapshotKind,
+    objectKey: String
+)
+
+private final case class UploadStatusRow(
+    state: UploadState,
+    objectKey: String,
+    sizeBytes: Long,
+    expired: Boolean
+)
+
+/** Why `finalizeIndexUpload` could not produce a job. A closed set, because the GraphQL
+  * layer (spec §6) turns each one into a specific user-facing answer rather than a bare
+  * failure.
+  */
+enum FinalizeError {
+  case UploadNotFound
+  case AlreadyAbandoned
+  case Expired
+  case NotUploaded
+  case SizeMismatch(declared: Long, actual: Long)
+}
+
+private object IndexUploadsStatements {
+
+  private val insertEncoder: Encoder[
+    (UploadId, RepoId, String, String, SnapshotKind, String, Long, String, UploadState, Instant)
+  ] =
+    Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
+      Codecs.uploadState *: Codecs.instant
+
+  val insert: Command[
+    (UploadId, RepoId, String, String, SnapshotKind, String, Long, String, UploadState, Instant)
+  ] =
+    sql"""INSERT INTO index_upload
+            (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at)
+          VALUES ($insertEncoder)""".command
+
+  private val loadDecoder: Decoder[UploadRow] =
+    (Codecs.repoId *: text *: text *: text *: text *: Codecs.visibility *:
+      text *: text *: Codecs.snapshotKind *: text).map {
+      case (
+            repoId,
+            org,
+            name,
+            cloneUrl,
+            defaultBranch,
+            visibility,
+            commitSha,
+            ref,
+            kind,
+            objectKey
+          ) =>
+        UploadRow(
+          repoId = repoId,
+          repo = RepoCoordinates(org, name, cloneUrl, defaultBranch, visibility),
+          commitSha = commitSha,
+          ref = ref,
+          kind = kind,
+          objectKey = objectKey
+        )
+    }
+
+  val loadForWorker: Query[UploadId, UploadRow] =
+    sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch, r.visibility,
+                 iu.commit_sha, iu.ref, iu.kind, iu.object_key
+            FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
+           WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)
+
+  private val statusDecoder: Decoder[UploadStatusRow] =
+    (Codecs.uploadState *: text *: int8 *: bool).map {
+      case (state, objectKey, sizeBytes, expired) =>
+        UploadStatusRow(state, objectKey, sizeBytes, expired)
+    }
+
+  val loadForFinalize: Query[UploadId, UploadStatusRow] =
+    sql"""SELECT state, object_key, size_bytes, expires_at < now()
+            FROM index_upload WHERE id = ${Codecs.uploadId}""".query(statusDecoder)
+
+  val markFinalized: Command[UploadId] =
+    sql"""UPDATE index_upload SET state = 'finalized', finalized_at = now()
+           WHERE id = ${Codecs.uploadId}""".command
+
+  /** One job per upload (spec §4 item 5): `DO NOTHING` on the row's own unique
+    * `upload_id`, and the caller falls back to [[selectJobIdByUpload]] when this returns
+    * nothing — which is exactly the race a concurrent CI retry can hit.
+    */
+  val insertJob: Query[UploadId, IngestJobId] =
+    sql"""INSERT INTO ingest_job (upload_id, status) VALUES (${Codecs.uploadId}, 'queued')
+          ON CONFLICT (upload_id) DO NOTHING
+          RETURNING id""".query(Codecs.ingestJobId)
+
+  val selectJobIdByUpload: Query[UploadId, IngestJobId] =
+    sql"SELECT id FROM ingest_job WHERE upload_id = ${Codecs.uploadId}".query(Codecs.ingestJobId)
+}

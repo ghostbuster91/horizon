@@ -61,6 +61,36 @@ object Visibility {
     values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
 }
 
+/** An `index_upload` row's lifecycle (spec §6): awaiting the CI client's presigned PUT,
+  * finalized once `finalizeIndexUpload` has stat-checked it, or abandoned (expired before
+  * either happened).
+  */
+enum UploadState(val wireName: String) {
+  case AwaitingUpload extends UploadState("awaiting_upload")
+  case Finalized      extends UploadState("finalized")
+  case Abandoned      extends UploadState("abandoned")
+}
+
+object UploadState {
+  def fromWireName(value: String): Either[String, UploadState] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
+
+/** An `ingest_job` row's lifecycle (spec §4): the table a worker consumes with
+  * `SELECT … FOR UPDATE SKIP LOCKED`.
+  */
+enum JobStatus(val wireName: String) {
+  case Queued  extends JobStatus("queued")
+  case Running extends JobStatus("running")
+  case Ready   extends JobStatus("ready")
+  case Failed  extends JobStatus("failed")
+}
+
+object JobStatus {
+  def fromWireName(value: String): Either[String, JobStatus] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
+
 private object WireNames {
 
   /** The message a decoder returns for a column value outside its type — which means the
