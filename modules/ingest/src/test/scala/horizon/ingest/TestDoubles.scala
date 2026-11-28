@@ -3,6 +3,7 @@ package horizon.ingest
 import cats.effect.{IO, Ref}
 import scodec.bits.ByteVector
 
+import horizon.git.{GitBlob, GitSnapshot}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 
 /** An [[ObjectStore]] in a `Ref`.
@@ -45,14 +46,22 @@ object InMemoryObjectStore {
   * sha is. JGit against a real bare mirror comes with the rest of spec §4.
   */
 object GitHasEverything extends GitSnapshot[IO] {
+
   override def blob(path: String): IO[Option[GitBlob]] =
     IO.pure(
       Some(GitBlob(sha = f"${path.hashCode.toLong & 0xffffffffL}%040x", lineCount = path.length))
     )
+
+  override def contents(path: String): IO[Option[ByteVector]] =
+    IO.pure(Some(ByteVector.encodeUtf8(path).fold(throw _, identity)))
 }
 
 /** A mirror missing one path, for the dirty-tree case spec §4 makes a warning. */
 final class GitMissing(missing: String) extends GitSnapshot[IO] {
+
   override def blob(path: String): IO[Option[GitBlob]] =
-    if path == missing then IO.pure(None) else GitHasEverything.blob(path)
+    if (path == missing) IO.none else GitHasEverything.blob(path)
+
+  override def contents(path: String): IO[Option[ByteVector]] =
+    if (path == missing) IO.none else GitHasEverything.contents(path)
 }

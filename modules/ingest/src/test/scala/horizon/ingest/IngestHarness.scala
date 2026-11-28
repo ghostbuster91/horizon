@@ -6,6 +6,7 @@ import skunk.*
 import skunk.implicits.*
 
 import horizon.db.*
+import horizon.git.GitSnapshot
 import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, ToolInfo}
 
 /** Boots a database, runs an ingest, and reads the result back.

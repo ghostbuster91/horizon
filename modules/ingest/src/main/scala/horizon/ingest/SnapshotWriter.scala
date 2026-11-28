@@ -8,6 +8,7 @@ import skunk.data.Arr
 import skunk.implicits.*
 
 import horizon.db.*
+import horizon.git.GitBlob
 import horizon.scip.{Digest128, RepoId}
 
 /** Every statement ingest writes, and nothing else.

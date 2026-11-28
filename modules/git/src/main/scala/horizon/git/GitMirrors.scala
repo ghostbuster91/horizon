@@ -1,0 +1,225 @@
+package horizon.git
+
+import java.io.IOException
+
+import cats.effect.std.Mutex
+import cats.effect.{IO, Ref, Resource}
+import fs2.io.file.{Files, Path}
+import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.api.errors.GitAPIException
+import org.eclipse.jgit.errors.{
+  IncorrectObjectTypeException,
+  MissingObjectException,
+  RevisionSyntaxException
+}
+import org.eclipse.jgit.lib.{ObjectId, Repository}
+import org.eclipse.jgit.revwalk.RevWalk
+import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.treewalk.TreeWalk
+import scodec.bits.ByteVector
+
+/** The repository a mirror is of.
+  *
+  * `org` and `name` decide where it lives on disk, so that a mirror can be found again
+  * without consulting the database, and `cloneUrl` is what it is fetched from — the same
+  * triple GHE gives us and spec §3's `repo` row stores.
+  */
+final case class MirrorRepo(org: String, name: String, cloneUrl: String) {
+
+  /** `acme/widgets` — for error messages and for the on-disk path. */
+  def slug: String = s"$org/$name"
+}
+
+/** Bare git mirrors on local disk, read with JGit (spec §3).
+  *
+  * This is **the only stateful non-Postgres component** of the system, and spec §7 names
+  * it as a risk for that reason: lose the volume and the symbol graph survives in Postgres
+  * while file contents do not, until every repository is cloned again.
+  *
+  * JGit rather than a `git` subprocess: pure JVM, no process management, and it reads a
+  * blob at an arbitrary commit directly without a working tree. Mirrors are bare for the
+  * same reason — nothing here ever checks anything out, and a working tree would be a copy
+  * of every file in the estate for no purpose.
+  */
+trait GitMirrors[F[_]] {
+
+  /** Fetches the repository's mirror and opens one commit of it.
+    *
+    * Fetching first, then asserting: spec §4 requires that an index for a commit we cannot
+    * read fails the job rather than producing a snapshot with no contents. The commit may
+    * legitimately be one we have not seen — CI uploads as soon as it has built — so a miss
+    * triggers a fetch before it becomes [[GitError.CommitNotFound]].
+    */
+  def open(repo: MirrorRepo, commitSha: String): Resource[F, GitSnapshot[F]]
+}
+
+object GitMirrors {
+
+  /** Mirrors under `root`, one directory per repository.
+    *
+    * `instance` because this is the implementation you construct at startup; `root` is a
+    * volume whose sizing and backup have an owner (spec §7).
+    *
+    * In `IO` because of the lock table. A clone or fetch takes git's own `config.lock`, so
+    * two jobs for the same repository at the same time make one of them fail on a lock
+    * file rather than wait — and two jobs for one repository is the ordinary case, not an
+    * exotic one: a push and a release tag land together, and the queue does not promise
+    * otherwise. Fetches are therefore serialized per repository.
+    *
+    * Per *process*. Two workers sharing a volume would still collide, which surfaces as
+    * [[GitError.MirrorUnavailable]] for the loser to retry; making it correct across
+    * processes needs a lock the filesystem can see, and that is worth building when there
+    * is a second worker to test it against.
+    */
+  def instance(root: Path): IO[GitMirrors[IO]] =
+    Ref.of[IO, Map[String, Mutex[IO]]](Map.empty).map(locks => withLocks(root, locks))
+
+  private def withLocks(root: Path, locks: Ref[IO, Map[String, Mutex[IO]]]): GitMirrors[IO] =
+    new GitMirrors[IO] {
+
+      override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
+        for {
+          directory <- Resource.eval(mirror(repo))
+          git       <- Resource.make(IO.blocking(Git.open(directory.toNioPath.toFile)))(open =>
+                   IO.blocking(open.close())
+                 )
+          commit <- Resource.eval(resolve(repo, git.getRepository, commitSha))
+        } yield snapshotOf(repo, git.getRepository, commit)
+
+      /** Clones on first sight, fetches afterwards.
+        *
+        * `--mirror` semantics in both cases: every ref, including tags, because spec §3
+        * indexes release tags and not only branch heads, and a tag we did not fetch is a
+        * release nobody can navigate into.
+        */
+      private def mirror(repo: MirrorRepo): IO[Path] = {
+        val directory = root / repo.org / s"${repo.name}.git"
+
+        val clone = IO
+          .blocking {
+            Git
+              .cloneRepository()
+              .setURI(repo.cloneUrl)
+              .setDirectory(directory.toNioPath.toFile)
+              .setBare(true)
+              .setMirror(true)
+              .call()
+              .close()
+          }
+          .adaptError(unavailable(repo))
+
+        val fetch = IO
+          .blocking {
+            val git = Git.open(directory.toNioPath.toFile)
+            try {
+              val _ = git
+                .fetch()
+                .setRemote("origin")
+                .setRefSpecs(RefSpec("+refs/*:refs/*"))
+                .setRemoveDeletedRefs(true)
+                .call()
+            } finally git.close()
+          }
+          .adaptError(unavailable(repo))
+
+        val mirrored = Files[IO]
+          .isDirectory(directory)
+          .ifM(fetch, Files[IO].createDirectories(root / repo.org) *> clone)
+
+        lockFor(repo.slug).flatMap(_.lock.surround(mirrored)).as(directory)
+      }
+
+      /** One mutex per repository, created on first sight.
+        *
+        * The mutex allocated before the `modify` is discarded when another fiber got there
+        * first. That is the cost of producing an effect's result outside the atomic update,
+        * and it is a few bytes, once, per repository.
+        */
+      private def lockFor(slug: String): IO[Mutex[IO]] =
+        for {
+          fresh <- Mutex[IO]
+          mutex <- locks.modify { existing =>
+                     existing.get(slug) match {
+                       case Some(found) => (existing, found)
+                       case None        => (existing.updated(slug, fresh), fresh)
+                     }
+                   }
+        } yield mutex
+
+      /** `^{commit}` so that a tag resolves to what it points at, and an annotated tag's
+        * own object is never mistaken for a commit.
+        */
+      private def resolve(repo: MirrorRepo, repository: Repository, sha: String): IO[ObjectId] =
+        IO.blocking(Option(repository.resolve(s"$sha^{commit}")))
+          // `resolve` returns null for a ref it cannot find but *throws* for an object id
+          // that is not in the repository, and again for a revision it cannot even parse.
+          // All three mean one thing to a caller: this commit is not here.
+          .recover {
+            case _: MissingObjectException       => None
+            case _: IncorrectObjectTypeException => None
+            case _: RevisionSyntaxException      => None
+          }
+          .flatMap {
+            case Some(commit) => IO.pure(commit)
+            case None         => IO.raiseError(GitException(GitError.CommitNotFound(repo.slug, sha)))
+          }
+
+      /** The two ways mirroring fails for reasons outside this process: git said no, or
+        * the filesystem or network did. Anything else is a bug here and should not be
+        * dressed up as a transport problem.
+        */
+      private def unavailable(repo: MirrorRepo): PartialFunction[Throwable, Throwable] = {
+        case failure: GitAPIException =>
+          GitException(GitError.MirrorUnavailable(repo.slug, describe(failure)))
+        case failure: IOException =>
+          GitException(GitError.MirrorUnavailable(repo.slug, describe(failure)))
+      }
+    }
+
+  private def snapshotOf(
+      repo: MirrorRepo,
+      repository: Repository,
+      commit: ObjectId
+  ): GitSnapshot[IO] =
+    new GitSnapshot[IO] {
+
+      override def blob(path: String): IO[Option[GitBlob]] =
+        load(path).map(_.map((id, bytes) => GitBlob(id.name, lineCount(bytes))))
+
+      override def contents(path: String): IO[Option[ByteVector]] =
+        load(path).map(_.map((_, bytes) => bytes))
+
+      /** One tree walk serves both questions: the blob id and the bytes come out of the
+        * same lookup, and asking twice would read the object twice for a file that is
+        * about to be read anyway.
+        */
+      private def load(path: String): IO[Option[(ObjectId, ByteVector)]] =
+        IO.blocking {
+          val walk = RevWalk(repository)
+          val tree =
+            try walk.parseCommit(commit).getTree
+            finally walk.close()
+
+          Option(TreeWalk.forPath(repository, path, tree)).map { entry =>
+            try {
+              if (entry.isSubtree) throw GitException(GitError.NotABlob(repo.slug, path))
+              val id = entry.getObjectId(0)
+              (id, ByteVector.view(repository.open(id).getBytes))
+            } finally entry.close()
+          }
+        }
+    }
+
+  /** Lines as a reader counts them: newline-terminated lines, plus a final one if the file
+    * does not end in a newline. An empty file has no lines.
+    */
+  private def lineCount(bytes: ByteVector): Int = {
+    val newlines = bytes.foldLeft(0)((count, byte) => if (byte == '\n') count + 1 else count)
+    if (bytes.isEmpty) 0
+    else if (bytes.last == '\n') newlines
+    else newlines + 1
+  }
+
+  private def describe(failure: Throwable): String =
+    Option(failure.getMessage).getOrElse(failure.getClass.getName)
+}

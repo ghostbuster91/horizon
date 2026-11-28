@@ -5,6 +5,7 @@ import fs2.Stream
 import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
+import horizon.git.GitSnapshot
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}

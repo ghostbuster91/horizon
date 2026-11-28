@@ -48,7 +48,7 @@ lazy val catsEffectVersion: String = "3.7.1"
 lazy val skunkVersion = "1.0.0"
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob, ingest)
+  .aggregate(scip, scipIndex, db, occurrenceBlob, git, ingest)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -86,6 +86,27 @@ lazy val scipIndex = (project in file("modules/scip-index"))
       "co.fs2"             %% "fs2-core"           % fs2Version,
       "org.scip-code"       % "scip-java-bindings" % "0.10.0",
       "com.google.protobuf" % "protobuf-java"      % "4.34.2",
+      weaver
+    )
+  )
+
+// Bare git mirrors, read with JGit (spec §3). The only stateful non-Postgres component,
+// and the one piece without which nothing can serve file contents: SCIP indexes carry no
+// source text (notes §4).
+//
+// Its tests build a real repository with JGit in a temporary directory and mirror it over
+// a file:// URL — no network, no committed fixtures, and the mirroring is itself the thing
+// under test.
+lazy val git = (project in file("modules/git"))
+  .settings(
+    name := "horizon-git",
+    libraryDependencies ++= Seq(
+      "org.eclipse.jgit" % "org.eclipse.jgit" % "7.8.1.202611041320-r",
+      "org.typelevel"   %% "cats-effect"      % catsEffectVersion,
+      // fs2 for the filesystem work: the mirror directory and, in the tests, temporary
+      // roots that are deleted with the resource that made them.
+      "co.fs2" %% "fs2-io" % fs2Version,
+      scodecBits,
       weaver
     )
   )
@@ -156,6 +177,7 @@ lazy val ingest = (project in file("modules/ingest"))
     scip,
     scipIndex % "compile->compile;test->test",
     occurrenceBlob,
+    git,
     db % "compile->compile;test->test"
   )
   .settings(
