@@ -47,6 +47,12 @@ lazy val catsEffectVersion: String = "3.7.1"
 
 lazy val skunkVersion = "1.0.0"
 
+// Config for the worker role's `Main` (spec §4): env vars, parsed and accumulated as
+// values rather than read with `sys.env` one at a time, so a missing/invalid var fails
+// loudly at startup with every problem at once instead of one `NoSuchElementException`
+// at a time deep in whatever used it first.
+lazy val ciris = "is.cir" %% "ciris" % "3.15.2"
+
 lazy val root = (project in file("."))
   .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest)
   .settings(
@@ -216,11 +222,15 @@ lazy val ingest = (project in file("modules/ingest"))
   )
   .settings(
     name := "horizon-ingest",
+    // The worker role's binary (spec §4) — the only runnable entrypoint so far, hence
+    // unambiguous without picking among multiple `IOApp`s.
+    Compile / mainClass := Some("horizon.ingest.Main"),
     // Inherited from db's tests: they boot a Postgres cluster whose shutdown hook only
     // runs if the JVM exits.
     Test / fork := true,
     libraryDependencies ++= Seq(
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      ciris,
       scodecBits,
       weaver
     )
