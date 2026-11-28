@@ -54,7 +54,7 @@ lazy val skunkVersion = "1.0.0"
 lazy val ciris = "is.cir" %% "ciris" % "3.15.2"
 
 lazy val root = (project in file("."))
-  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest)
+  .aggregate(scip, scipIndex, db, occurrenceBlob, git, objectStore, ingest, resolution)
   .settings(
     name           := "horizon",
     publish / skip := true
@@ -232,6 +232,29 @@ lazy val ingest = (project in file("modules/ingest"))
       "org.tpolecat" %% "skunk-core" % skunkVersion,
       ciris,
       scodecBits,
+      weaver
+    )
+  )
+
+// Symbol resolution: spec §2's "where is this defined?" algorithm — local, then the
+// sentinel stop, then exact `symbol_hash`, then the approximate `symbol_key` fallback,
+// then the caller's ACL check. Pure logic over the existing schema: no migration, no new
+// table, just the queries spec §2 already specifies in prose.
+//
+// Not yet consumed by anything — the GraphQL API module (spec §6, not yet built) is the
+// eventual caller. `scip` is for `RepoId`, which step 5's ACL seam and every resolved
+// definition need; `db` for the schema's ids, codecs and enums. The `test->test` edge on
+// `db` reuses its Postgres harness (`TestPostgres`, `Rows`) rather than a second one here:
+// this module's queries are themselves the thing under test, same reasoning as `db`'s own
+// suite.
+lazy val resolution = (project in file("modules/resolution"))
+  .dependsOn(scip, db % "compile->compile;test->test")
+  .settings(
+    name := "horizon-resolution",
+    // Reuses `db`'s throwaway Postgres cluster, whose shutdown hook needs a real JVM exit.
+    Test / fork := true,
+    libraryDependencies ++= Seq(
+      "org.tpolecat" %% "skunk-core" % skunkVersion,
       weaver
     )
   )

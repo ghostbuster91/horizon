@@ -38,8 +38,8 @@ sbt "ingest/Test/compile"
 ```
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`git`, `objectStore`, `ingest` (see `build.sbt`'s `lazy val` names, not the `name :=`
-artifact strings).
+`git`, `objectStore`, `ingest`, `resolution` (see `build.sbt`'s `lazy val` names, not the
+`name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
 cluster with `initdb`/`pg_ctl`, and `modules/object-store`'s tests boot a throwaway
@@ -59,7 +59,7 @@ stops the cluster/server it booted; the long-lived sbt server JVM never exits on
 ```
 scip  →  scipIndex  →  occurrenceBlob
   ↓          ↓               ↓
-  └──────────┴────→ ingest ←─┴── git, objectStore, db
+  └──────────┴────→ ingest ←─┴── git, objectStore, db ←── resolution
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -86,6 +86,14 @@ scip  →  scipIndex  →  occurrenceBlob
 - **`ingest`** — where everything meets: turns an aggregated index into a snapshot
   (`SnapshotIngest`/`SnapshotWriter`), and runs the job queue that gets it there
   (`IndexUploads`, `IngestJobs`, `IngestWorker`).
+- **`resolution`** — spec §2's "where is this defined?" algorithm
+  (`DefinitionResolution`): local definition, then the sentinel stop, then exact
+  `symbol_hash`, then the approximate `symbol_key` fallback ranked by `VersionOrder`,
+  then the caller's ACL predicate. Pure logic over `db`'s existing schema — no migration
+  of its own. Not yet consumed by anything; the GraphQL API (spec §6) is the eventual
+  caller, and is also where "turn an occurrence's raw symbol text into the `SymbolId`
+  this module's `resolve` takes" belongs (one hash via `horizon.scip.SymbolKeys` plus a
+  `symbol_hash` lookup) — that is not part of the algorithm itself.
 
 ### Storage model (Postgres + S3, no graph DB)
 
