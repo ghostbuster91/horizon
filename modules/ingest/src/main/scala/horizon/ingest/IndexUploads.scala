@@ -8,6 +8,7 @@ import scala.concurrent.duration.FiniteDuration
 import cats.effect.IO
 import skunk.*
 import skunk.codec.all.*
+import skunk.data.Completion
 import skunk.implicits.*
 
 import horizon.db.*
@@ -41,7 +42,7 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
       ttl: FiniteDuration
   ): IO[CreatedUpload] =
     for {
-      repoId   <- SnapshotWriter.sql(session).upsertRepo(repo)
+      repoId   <- SnapshotWriter.sql(session, objects).upsertRepo(repo)
       id       <- IO(UploadId(UUID.randomUUID()))
       retention =
         if kind == SnapshotKind.Release then RawUploadRetention.Permanent
@@ -82,20 +83,25 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
     * Idempotent on `uploadId`, because `finalizeIndexUpload` is itself idempotent under CI
     * retries (spec §4 item 5): finalizing an already-finalized upload returns the job that
     * exists rather than creating a second one.
+    *
+    * The `stat` — an S3 HEAD round trip — runs with no transaction open, so a slow or
+    * stalled call to object storage never holds a database connection or a row lock.
+    * Nothing it reads needs transactional consistency with what follows: the actual
+    * transition is the guarded `UPDATE` in [[markFinalized]] below, which only touches
+    * rows still `awaiting_upload` and so is safe even if the state moved on (concurrent
+    * finalize, abandonment) while the `stat` was in flight.
     */
   def finalize(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
-    session.transaction.use { _ =>
-      session.option(IndexUploadsStatements.loadForFinalize)(id).flatMap {
-        case None         => IO.pure(Left(FinalizeError.UploadNotFound))
-        case Some(status) =>
-          status.state match {
-            case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
-            case UploadState.Finalized      => reuse(id)
-            case UploadState.AwaitingUpload =>
-              if status.expired then IO.pure(Left(FinalizeError.Expired))
-              else checkAndFinalize(id, status)
-          }
-      }
+    session.option(IndexUploadsStatements.loadForFinalize)(id).flatMap {
+      case None         => IO.pure(Left(FinalizeError.UploadNotFound))
+      case Some(status) =>
+        status.state match {
+          case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
+          case UploadState.Finalized      => reuse(id)
+          case UploadState.AwaitingUpload =>
+            if status.expired then IO.pure(Left(FinalizeError.Expired))
+            else checkAndFinalize(id, status)
+        }
     }
 
   private def reuse(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
@@ -112,7 +118,24 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
           Left(FinalizeError.SizeMismatch(declared = status.sizeBytes, actual = stored.sizeBytes))
         )
       case Some(_) =>
-        session.execute(IndexUploadsStatements.markFinalized)(id) *> enqueue(id).map(Right(_))
+        session.transaction.use { _ =>
+          session.execute(IndexUploadsStatements.markFinalized)(id).flatMap {
+            case Completion.Update(rows) if rows > 0 => enqueue(id).map(Right(_))
+            // Lost a race with a concurrent finalize (or abandonment): the guarded
+            // `UPDATE` touched nothing, so re-read the row to tell "someone else already
+            // finalized this — reuse their job" from "it was abandoned out from under us".
+            case _ => reconcile(id)
+          }
+        }
+    }
+
+  private def reconcile(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
+    session.unique(IndexUploadsStatements.loadForFinalize)(id).flatMap { status =>
+      status.state match {
+        case UploadState.Finalized      => reuse(id)
+        case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
+        case UploadState.AwaitingUpload => IO.pure(Left(FinalizeError.Expired))
+      }
     }
 
   private def enqueue(id: UploadId): IO[IngestJobId] =
@@ -214,9 +237,13 @@ private object IndexUploadsStatements {
     sql"""SELECT state, object_key, size_bytes, expires_at < now()
             FROM index_upload WHERE id = ${Codecs.uploadId}""".query(statusDecoder)
 
+  /** Guarded on the current state so a lost race with a concurrent finalize (or an
+    * abandonment that landed first) is visible as zero rows affected, not a silent
+    * overwrite of whatever the other caller decided.
+    */
   val markFinalized: Command[UploadId] =
     sql"""UPDATE index_upload SET state = 'finalized', finalized_at = now()
-           WHERE id = ${Codecs.uploadId}""".command
+           WHERE id = ${Codecs.uploadId} AND state = 'awaiting_upload'""".command
 
   /** One job per upload (spec §4 item 5): `DO NOTHING` on the row's own unique
     * `upload_id`, and the caller falls back to [[selectJobIdByUpload]] when this returns

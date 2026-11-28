@@ -9,6 +9,7 @@ import skunk.implicits.*
 
 import horizon.db.*
 import horizon.git.GitBlob
+import horizon.objects.{ObjectKeys, ObjectStore}
 import horizon.scip.{Digest128, RepoId}
 
 /** Every statement ingest writes, and nothing else.
@@ -29,7 +30,7 @@ import horizon.scip.{Digest128, RepoId}
   * private constructor rather than a trait with one implementation. [[SnapshotWriter.sql]]
   * is how you get one.
   */
-final class SnapshotWriter private (session: Session[IO]) {
+final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[IO]) {
 
   /** Rows per `VALUES` batch.
     *
@@ -57,15 +58,34 @@ final class SnapshotWriter private (session: Session[IO]) {
     * because CI retries. The delete is what makes a re-upload *replace*: everything a
     * snapshot owns cascades from it, so the old documents, definitions, postings and
     * package links go with it, and no partial merge of two indexes can result.
+    *
+    * The delete and the insert share one transaction, so the two never observably happen
+    * apart. What this does *not* fix is the window after that transaction commits: the
+    * replaced snapshot's `ready` row is gone the moment this returns, so a retry that then
+    * fails to reach [[markReady]] leaves no `ready` row for this commit at all until a
+    * later upload succeeds. Closing that gap needs `(repo_id, commit_sha, tool_name)` to
+    * tolerate more than one live row — a schema change this layer does not make. What it
+    * does clean up is the superseded snapshot's object storage, which the delete's
+    * `ON DELETE CASCADE` never touches: best-effort, because the database row is already
+    * gone and is the source of truth for what is "ready" either way.
     */
   def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotId] =
-    session.transaction.use { _ =>
-      run(
-        SnapshotWriterStatements.deleteSnapshot,
-        (repo, request.commitSha, request.metadata.tool.name)
-      ) *>
-        one(SnapshotWriterStatements.insertSnapshot, (repo, request))
-    }
+    session.transaction
+      .use { _ =>
+        for {
+          replaced <- all(
+                        SnapshotWriterStatements.deleteSnapshot,
+                        (repo, request.commitSha, request.metadata.tool.name)
+                      )
+          snapshot <- one(SnapshotWriterStatements.insertSnapshot, (repo, request))
+        } yield (replaced, snapshot)
+      }
+      .flatTap { (replaced, _) =>
+        replaced.traverse_ { old =>
+          objects.deletePrefix(ObjectKeys.snapshotPrefix(old.value)).void.handleError(_ => ())
+        }
+      }
+      .map(_._2)
 
   /** Interns symbols, filling in metadata for the ones this document defines.
     *
@@ -79,7 +99,11 @@ final class SnapshotWriter private (session: Session[IO]) {
   def internSymbols(rows: Vector[SymbolRow]): IO[Map[Digest128, SymbolId]] =
     if rows.isEmpty then IO.pure(Map.empty)
     else {
-      val distinct = rows.distinctBy(_.hash)
+      // Sorted so that concurrent workers upserting an overlapping set of symbols (hot
+      // JDK ones especially, e.g. `java/lang/Object#`) always acquire row locks in the
+      // same order — unsorted `Map` iteration order here is exactly what turns two
+      // workers' overlapping batches into a deadlock instead of one waiting on the other.
+      val distinct = rows.distinctBy(_.hash).sortBy(row => (row.hash.hi, row.hash.lo))
       batched(distinct)(chunk => run(SnapshotWriterStatements.insertSymbols(chunk.size), chunk)) *>
         batched(distinct.map(_.hash))(chunk =>
           all(SnapshotWriterStatements.selectSymbolIds(chunk.size), chunk)
@@ -149,9 +173,15 @@ final class SnapshotWriter private (session: Session[IO]) {
     * previous head in the same breath is what stops two snapshots of one ref being `ready`
     * at once — a state no read is written to expect.
     */
-  def markReady(snapshot: SnapshotId, repo: RepoId, ref: String, sentinelRatio: Double): IO[Unit] =
+  def markReady(
+      snapshot: SnapshotId,
+      repo: RepoId,
+      ref: String,
+      toolName: String,
+      sentinelRatio: Double
+  ): IO[Unit] =
     session.transaction.use { _ =>
-      run(SnapshotWriterStatements.supersedePrevious, (repo, ref, snapshot)) *>
+      run(SnapshotWriterStatements.supersedePrevious, (repo, ref, toolName, snapshot)) *>
         run(SnapshotWriterStatements.markReady, (sentinelRatio, snapshot)).void
     }
 
@@ -234,7 +264,8 @@ final case class RelationshipRow(
 object SnapshotWriter {
 
   /** `sql`, because that is all this layer is: the statements ingest writes. */
-  def sql(session: Session[IO]): SnapshotWriter = new SnapshotWriter(session)
+  def sql(session: Session[IO], objects: ObjectStore[IO]): SnapshotWriter =
+    new SnapshotWriter(session, objects)
 }
 
 private object SnapshotWriterStatements {
@@ -257,9 +288,13 @@ private object SnapshotWriterStatements {
                 visibility = EXCLUDED.visibility
           RETURNING id""".query(Codecs.repoId)
 
-  val deleteSnapshot: Command[(RepoId, String, String)] =
+  /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`
+    * is unique — so the caller can clean up that snapshot's object storage afterwards.
+    */
+  val deleteSnapshot: Query[(RepoId, String, String), SnapshotId] =
     sql"""DELETE FROM snapshot
-           WHERE repo_id = ${Codecs.repoId} AND commit_sha = $text AND tool_name = $text""".command
+           WHERE repo_id = ${Codecs.repoId} AND commit_sha = $text AND tool_name = $text
+         RETURNING id""".query(Codecs.snapshotId)
 
   private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
     (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *: Codecs.snapshotStatus)
@@ -306,7 +341,9 @@ private object SnapshotWriterStatements {
           VALUES ${symbolEncoder.values.list(size)}
           ON CONFLICT (symbol_hash) DO UPDATE
             SET display_name = COALESCE(EXCLUDED.display_name, symbol.display_name),
-                kind_num = COALESCE(EXCLUDED.kind_num, symbol.kind_num)""".command
+                kind_num = COALESCE(EXCLUDED.kind_num, symbol.kind_num)
+          WHERE symbol.display_name IS DISTINCT FROM COALESCE(EXCLUDED.display_name, symbol.display_name)
+             OR symbol.kind_num IS DISTINCT FROM COALESCE(EXCLUDED.kind_num, symbol.kind_num)""".command
 
   def selectSymbolIds(size: Int): Query[List[Digest128], (Digest128, SymbolId)] =
     sql"""SELECT symbol_hash, id FROM symbol
@@ -418,10 +455,13 @@ private object SnapshotWriterStatements {
     sql"""INSERT INTO snapshot_warning (snapshot_id, kind, detail)
           VALUES (${Codecs.snapshotId}, $text, $text)""".command
 
-  val supersedePrevious: Command[(RepoId, String, SnapshotId)] =
+  /** Scoped to `tool_name` as well as `ref`: two tools indexing the same branch each keep
+    * their own `ready` head, so a second tool's snapshot must not supersede the first's.
+    */
+  val supersedePrevious: Command[(RepoId, String, String, SnapshotId)] =
     sql"""UPDATE snapshot SET status = 'superseded'
-           WHERE repo_id = ${Codecs.repoId} AND ref = $text AND status = 'ready'
-             AND id <> ${Codecs.snapshotId}""".command
+           WHERE repo_id = ${Codecs.repoId} AND ref = $text AND tool_name = $text
+             AND status = 'ready' AND id <> ${Codecs.snapshotId}""".command
 
   val markReady: Command[(Double, SnapshotId)] =
     sql"""UPDATE snapshot SET status = 'ready', sentinel_ratio = $float8, indexed_at = now()

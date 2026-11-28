@@ -37,7 +37,7 @@ final class SnapshotIngest private (
       documents: Stream[IO, ScipDocument]
   ): IO[IngestSummary] =
     sessions.use { session =>
-      val writer = SnapshotWriter.sql(session)
+      val writer = SnapshotWriter.sql(session, objects)
       for {
         repo     <- writer.upsertRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
@@ -60,7 +60,13 @@ final class SnapshotIngest private (
                  .compile
                  .foldMonoid
       _ <- linkPackages(writer, request.kind, snapshot, tally)
-      _ <- writer.markReady(snapshot, repo, request.ref, tally.sentinelRatio)
+      _ <- writer.markReady(
+             snapshot,
+             repo,
+             request.ref,
+             request.metadata.tool.name,
+             tally.sentinelRatio
+           )
     } yield IngestSummary(
       documents = tally.documents,
       symbols = tally.symbols,
@@ -84,8 +90,14 @@ final class SnapshotIngest private (
       repo: RepoId,
       snapshot: SnapshotId,
       git: GitSnapshot[IO],
-      document: ScipDocument
+      rawDocument: ScipDocument
   ): IO[Tally] = {
+    // The indexer's own `relative_path` is nominally already repo-relative, but nothing
+    // stops `./`, doubled slashes, or a stray `..` from reaching us — and an unnormalized
+    // path here would both miss `git.blob` (which looks the path up verbatim) and let the
+    // same file show up as two different `document` rows across runs.
+    val document =
+      rawDocument.copy(relativePath = ParsedDocument.normalizePath(rawDocument.relativePath))
     val parsed = ParsedDocument.of(document, repo)
 
     for {
@@ -279,7 +291,9 @@ private final case class ParsedDocument(
         descriptors = symbol.descriptors,
         isSentinel = symbol.isSentinelPackage,
         displayName = meta.flatMap(_.displayName),
-        kindNum = meta.map(_.kindNum)
+        // proto3's unset int is 0 ("UnspecifiedKind"), which COALESCE would otherwise
+        // treat as real data and use to clobber a kind_num a previous snapshot provided.
+        kindNum = meta.map(_.kindNum).filter(_ != 0)
       )
     }
 
@@ -348,20 +362,34 @@ private final case class ParsedDocument(
   def relationshipRows(
       snapshot: SnapshotId,
       ids: Map[horizon.scip.Digest128, SymbolId]
-  ): Vector[RelationshipRow] =
-    for {
-      (text, info) <- information.toVector
-      from         <- globals.get(text).toVector
-      fromId       <- ids.get(keys(from).hash).toVector
-      relationship <- info.relationships
-      to           <- globals.get(relationship.symbol).toVector
-      toId         <- ids.get(keys(to).hash).toVector
-    } yield RelationshipRow(
-      snapshot = snapshot,
-      from = fromId,
-      to = toId,
-      flags = ParsedDocument.flags(relationship)
-    )
+  ): Vector[RelationshipRow] = {
+    val rows =
+      for {
+        (text, info) <- information.toVector
+        from         <- globals.get(text).toVector
+        fromId       <- ids.get(keys(from).hash).toVector
+        relationship <- info.relationships
+        to           <- globals.get(relationship.symbol).toVector
+        toId         <- ids.get(keys(to).hash).toVector
+      } yield RelationshipRow(
+        snapshot = snapshot,
+        from = fromId,
+        to = toId,
+        flags = ParsedDocument.flags(relationship)
+      )
+    // One `(from, to)` pair can arrive more than once from a single document's own
+    // `SymbolInformation.relationships` (e.g. a target noted as both a reference and an
+    // implementation). The batch insert below hits each conflict target once per
+    // statement, so Postgres rejects a second row for the same pair in one `VALUES`
+    // list (SQLSTATE 21000) — merge those here instead, the same way the schema merges
+    // them across documents, by OR-ing the flags.
+    rows
+      .groupMapReduce(row => (row.from, row.to))(identity)((left, right) =>
+        left.copy(flags = left.flags | right.flags)
+      )
+      .values
+      .toVector
+  }
 
   private def definedHere: Vector[ScipSymbol.Global] =
     occurrences.filter(_.isDefinition).flatMap(occurrence => globals.get(occurrence.symbol))
@@ -419,6 +447,28 @@ private object ParsedDocument {
       (if relationship.isImplementation then 2 else 0) |
       (if relationship.isTypeDefinition then 4 else 0) |
       (if relationship.isDefinition then 8 else 0)
+
+  /** Collapses `./`, doubled slashes, backslashes and resolvable `..` segments out of a
+    * document's reported relative path, so the same file reported two different ways by
+    * two indexer runs becomes one `document` row and one git blob lookup, not two.
+    *
+    * Deliberately conservative: a leading `..` that would escape the root is kept rather
+    * than dropped, because guessing what it should resolve to is worse than passing the
+    * oddity through to the "missing git blob" warning path.
+    */
+  def normalizePath(path: String): String =
+    path
+      .replace('\\', '/')
+      .split('/')
+      .toVector
+      .foldLeft(Vector.empty[String]) { (acc, segment) =>
+        segment match {
+          case "" | "."                                 => acc
+          case ".." if acc.nonEmpty && acc.last != ".." => acc.init
+          case other                                    => acc :+ other
+        }
+      }
+      .mkString("/")
 
   /** `(name, version)` for a real package, or nothing for the sentinel. */
   def coordinates(symbol: ScipSymbol.Global): Option[(String, String)] =

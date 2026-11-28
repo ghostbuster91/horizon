@@ -76,23 +76,37 @@ object IngestWorker {
         result <- ingestUpload(upload)
       } yield result
 
-    /** Streams the raw index straight out of object storage — never a `ByteVector`,
-      * because that is the whole point of [[ScipIndexReader]]'s streaming walk (spec §4):
-      * peak memory must scale with the largest document, not with a hundreds-of-megabyte
-      * upload held whole first.
+    /** Opens the git mirror first and the S3 index stream second.
+      *
+      * Both are resources the job needs, but only one of them is slow to acquire: opening
+      * the mirror can mean a clone or a fetch, while the index stream is read continuously
+      * once [[ScipIndexReader]] starts walking it. Opening the stream first would hold a
+      * pooled S3 connection idle for however long the mirror takes, for no reason — it
+      * never touches `source` or anything derived from it.
+      *
+      * Streaming straight out of object storage — never a `ByteVector` — is the whole
+      * point of [[ScipIndexReader]]'s streaming walk (spec §4): peak memory must scale
+      * with the largest document, not with a hundreds-of-megabyte upload held whole first.
       */
-    private def ingestUpload(upload: UploadRow): IO[(UploadRow, String, IngestSummary)] =
-      toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
-        for {
-          source <- ScipIndexReader.open(in)
-          request =
-            SnapshotRequest(upload.repo, upload.commitSha, upload.ref, upload.kind, source.metadata)
-          mirror   = MirrorRepo(upload.repo.org, upload.repo.name, upload.repo.cloneUrl)
-          summary <- git
-                       .open(mirror, upload.commitSha)
-                       .use(snapshot => ingest.run(request, snapshot, source.documents))
-        } yield (upload, source.metadata.tool.name, summary)
+    private def ingestUpload(upload: UploadRow): IO[(UploadRow, String, IngestSummary)] = {
+      val mirror = MirrorRepo(upload.repo.org, upload.repo.name, upload.repo.cloneUrl)
+      git.open(mirror, upload.commitSha).use { snapshot =>
+        toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
+          for {
+            source <- ScipIndexReader.open(in)
+            request =
+              SnapshotRequest(
+                upload.repo,
+                upload.commitSha,
+                upload.ref,
+                upload.kind,
+                source.metadata
+              )
+            summary <- ingest.run(request, snapshot, source.documents)
+          } yield (upload, source.metadata.tool.name, summary)
+        }
       }
+    }
 
     /** The snapshot id isn't a return value of [[SnapshotIngest.run]] — it names a row
       * ingest wrote under the hood — so this reads it back by the same key that made it

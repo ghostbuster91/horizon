@@ -67,9 +67,10 @@ object IngestJobsSuite extends SimpleIOSuite {
   test("markReady records the snapshot and flips the job to ready") {
     for {
       harness    <- IngestHarness.create("jobs_ready")
-      snapshotId <- withSession(harness) { session =>
-                      enqueue(harness, session, "2" * 40) *> realSnapshot(session, "2" * 40)
-                    }
+      snapshotId <-
+        withSession(harness) { session =>
+          enqueue(harness, session, "2" * 40) *> realSnapshot(harness, session, "2" * 40)
+        }
       claimed <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a queued job")))
       _       <- withSession(harness)(session =>
              IngestJobs.sql(session).markReady(claimed.id, snapshotId, 7)
@@ -151,8 +152,12 @@ object IngestJobsSuite extends SimpleIOSuite {
   /** A real `snapshot` row for `markReady` to point at — the column is a foreign key, so
     * a fabricated id would fail the update rather than exercise it.
     */
-  private def realSnapshot(session: Session[IO], commitSha: String): IO[SnapshotId] = {
-    val writer  = SnapshotWriter.sql(session)
+  private def realSnapshot(
+      harness: IngestHarness,
+      session: Session[IO],
+      commitSha: String
+  ): IO[SnapshotId] = {
+    val writer  = SnapshotWriter.sql(session, harness.objects)
     val request = SnapshotRequest(
       repo,
       commitSha,
