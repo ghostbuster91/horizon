@@ -1,15 +1,16 @@
 package horizon.db
 
-import org.postgresql.ds.PGSimpleDataSource
-
 import java.net.ServerSocket
 import java.nio.file.{Files, Path}
 import java.sql.{Connection, SQLException}
 import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
+
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
+
+import org.postgresql.ds.PGSimpleDataSource
 
 /** A throwaway Postgres cluster for the schema tests.
   *
@@ -132,13 +133,16 @@ private object Cluster:
     val dataDir     = instanceDir.resolve("data")
     val log         = instanceDir.resolve("server.log")
     val port        = freePort()
-    val _           = Files.writeString(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
+    val _           =
+      Files.writeString(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
 
     execute(
       Seq(
         binary("initdb"),
-        "-D", dataDir.toString,
-        "-U", Role,
+        "-D",
+        dataDir.toString,
+        "-U",
+        Role,
         "--auth=trust",
         // Everything here is thrown away; fsyncing it during initdb is pure latency.
         "--no-sync",
@@ -153,9 +157,12 @@ private object Cluster:
       execute(
         Seq(
           binary("pg_ctl"),
-          "-D", dataDir.toString,
-          "-l", log.toString,
-          "-o", s"-p $port -h 127.0.0.1 -c listen_addresses=127.0.0.1 " +
+          "-D",
+          dataDir.toString,
+          "-l",
+          log.toString,
+          "-o",
+          s"-p $port -h 127.0.0.1 -c listen_addresses=127.0.0.1 " +
             // TCP only. Two reasons, both found the hard way: a nixpkgs server defaults
             // its socket directory to /run/postgresql, which does not exist for an
             // unprivileged user, and a unix socket path is capped at ~107 bytes, so one
@@ -200,7 +207,7 @@ private object Cluster:
   private def isOwnerAlive(instance: Path): Boolean =
     val marker = instance.resolve(OwnerMarker)
     Files.exists(marker) &&
-      Files.readString(marker).trim.toLongOption.exists(pid => ProcessHandle.of(pid).isPresent)
+    Files.readString(marker).trim.toLongOption.exists(pid => ProcessHandle.of(pid).isPresent)
 
   /** Under `target/`, so it is gitignored, obvious, and removed by `sbt clean`. */
   private def targetDirectory(): Path =
@@ -250,8 +257,12 @@ private object Cluster:
   def deleteRecursively(path: Path): Unit =
     if Files.exists(path) then
       Using.resource(Files.walk(path)): walk =>
-        walk.sorted(Comparator.reverseOrder()).iterator.asScala.foreach: entry =>
-          val _ = Files.deleteIfExists(entry)
+        walk
+          .sorted(Comparator.reverseOrder())
+          .iterator
+          .asScala
+          .foreach: entry =>
+            val _ = Files.deleteIfExists(entry)
 
 /** SQLSTATE codes the schema tests assert on.
   *

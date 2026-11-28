@@ -32,11 +32,11 @@ object SnapshotKind:
   * which is what makes ingest's visibility flip atomic (spec §4).
   */
 enum SnapshotStatus(val wireName: String):
-  case Pending extends SnapshotStatus("pending")
-  case Ingesting extends SnapshotStatus("ingesting")
-  case Ready extends SnapshotStatus("ready")
+  case Pending    extends SnapshotStatus("pending")
+  case Ingesting  extends SnapshotStatus("ingesting")
+  case Ready      extends SnapshotStatus("ready")
   case Superseded extends SnapshotStatus("superseded")
-  case Failed extends SnapshotStatus("failed")
+  case Failed     extends SnapshotStatus("failed")
 
 object SnapshotStatus:
   def fromWireName(value: String): Either[String, SnapshotStatus] =
@@ -46,9 +46,9 @@ object SnapshotStatus:
   * entirely, which in an enterprise is most of the traffic (spec §5).
   */
 enum Visibility(val wireName: String):
-  case Public extends Visibility("public")
+  case Public   extends Visibility("public")
   case Internal extends Visibility("internal")
-  case Private extends Visibility("private")
+  case Private  extends Visibility("private")
 
 object Visibility:
   def fromWireName(value: String): Either[String, Visibility] =

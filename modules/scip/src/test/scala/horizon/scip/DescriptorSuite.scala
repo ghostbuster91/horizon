@@ -1,7 +1,8 @@
 package horizon.scip
 
-import horizon.scip.Descriptor.Kind
 import weaver.{Expectations, SimpleIOSuite}
+
+import horizon.scip.Descriptor.Kind
 
 /** The first block of cases is a direct transcription of scip-java's own
   * `SymbolDescriptorTest`, so a divergence between its parser and ours shows up as a
@@ -74,7 +75,10 @@ object DescriptorSuite extends SimpleIOSuite:
   pureTest("overload disambiguators are kept verbatim, parentheses and all"):
     // notes §12: the number is a declaration-order ordinal, not a signature. It is a
     // tie-breaker we must carry through unchanged and must not interpret.
-    expect.same(Right(Descriptor(Kind.Method, "overload", "(+1)")), Descriptor.parseAll("minimized/Methods#overload(+1).").map(_.last))
+    expect.same(
+      Right(Descriptor(Kind.Method, "overload", "(+1)")),
+      Descriptor.parseAll("minimized/Methods#overload(+1).").map(_.last)
+    )
 
   pureTest("a backtick-quoted name may contain the grammar's own sigils"):
     // encodeName quotes anything that is not a plain Java identifier, with no escaping
@@ -82,7 +86,11 @@ object DescriptorSuite extends SimpleIOSuite:
     check("`a#b/c.`#", Descriptor(Kind.Type, "a#b/c."))
 
   pureTest("a quoted name may contain spaces"):
-    check("Foo#`my method`().", Descriptor(Kind.Type, "Foo"), Descriptor(Kind.Method, "my method", "()"))
+    check(
+      "Foo#`my method`().",
+      Descriptor(Kind.Type, "Foo"),
+      Descriptor(Kind.Method, "my method", "()")
+    )
 
   pureTest("each kind encodes with its own trailing sigil"):
     expect.all(

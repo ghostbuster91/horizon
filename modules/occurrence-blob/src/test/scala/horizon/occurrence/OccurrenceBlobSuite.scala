@@ -1,11 +1,11 @@
 package horizon.occurrence
+import java.io.ByteArrayOutputStream
+
+import com.google.protobuf.CodedOutputStream
 import weaver.{Expectations, SimpleIOSuite}
 
 import horizon.scip.Digest128
 import horizon.scip.index.{Fixtures, ScipDocument, ScipOccurrence, ScipRange}
-
-import com.google.protobuf.CodedOutputStream
-import java.io.ByteArrayOutputStream
 
 /** Round-trips the real index through the blob format.
   *
@@ -27,7 +27,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     val mismatches = index.documents.flatMap: scipDocument =>
       val contents = OccurrenceBlobContents.of(scipDocument)
       OccurrenceBlob.decode(OccurrenceBlob.encode(contents)) match
-        case Left(error)                        => Some(s"${scipDocument.relativePath}: ${error.message}")
+        case Left(error)                           => Some(s"${scipDocument.relativePath}: ${error.message}")
         case Right(decoded) if decoded != contents =>
           Some(s"${scipDocument.relativePath}: decoded contents differ")
         case Right(_) => None
@@ -44,7 +44,10 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     // well would be two sources of truth for a display name, and the blob is the one
     // nothing can correct.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
-    expect.same(Vector("local 0", "local 1", "local 10"), contents.localSymbols.map(_.symbol).sorted.take(3))
+    expect.same(
+      Vector("local 0", "local 1", "local 10"),
+      contents.localSymbols.map(_.symbol).sorted.take(3)
+    )
     expect(contents.localSymbols.forall(_.symbol.startsWith("local ")))
     // The occurrences themselves keep every symbol, local and global alike — they are the
     // only record of where anything appears in this file.
@@ -55,7 +58,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     // would show nothing at all.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
     val decoded  = roundTrip(contents)
-    val local = decoded.localSymbols
+    val local    = decoded.localSymbols
       .find(_.symbol == "local 0")
       .getOrElse(unexpected("local 0 did not survive the round trip"))
     expect.same(Some("value"), local.displayName)
@@ -79,16 +82,24 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     // line and 33 start *above* it — Lombok's generated members, attributed to the
     // annotation that produced them. So the delta has to be signed, and both signs are
     // real rather than defensive.
-    val decoded = index.documents.map(scipDocument => roundTrip(OccurrenceBlobContents.of(scipDocument)))
+    val decoded =
+      index.documents.map(scipDocument => roundTrip(OccurrenceBlobContents.of(scipDocument)))
     val enclosing = decoded
       .flatMap(_.occurrences)
-      .flatMap(occurrence => occurrence.enclosingRange.map(occurrence.range.startLine -> _.startLine))
+      .flatMap(occurrence =>
+        occurrence.enclosingRange.map(occurrence.range.startLine -> _.startLine)
+      )
     expect.same(216, enclosing.count((occurrence, range) => range == occurrence))
     expect.same(33, enclosing.count((occurrence, range) => range < occurrence))
     expect.same(0, enclosing.count((occurrence, range) => range > occurrence))
 
     val methods = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same(Some(ScipRange(2, 0, 27, 1)), methods.occurrences.find(_.symbol == "scip-java maven . . minimized/Methods#").flatMap(_.enclosingRange))
+    expect.same(
+      Some(ScipRange(2, 0, 27, 1)),
+      methods.occurrences
+        .find(_.symbol == "scip-java maven . . minimized/Methods#")
+        .flatMap(_.enclosingRange)
+    )
 
   pureTest("multi-line occurrence ranges survive"):
     val decoded = roundTrip(OccurrenceBlobContents.of(document("minimized/LombokBuilder.java")))
@@ -129,7 +140,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     // True of any nearly-empty file, and a format that always compressed would store a
     // zstd frame larger than its payload.
     val tiny = OccurrenceBlobContents(
-      occurrences = Vector(ScipOccurrence(ScipRange(0, 0, 0, 1), "scip-java maven . . A#", 1, None)),
+      occurrences =
+        Vector(ScipOccurrence(ScipRange(0, 0, 0, 1), "scip-java maven . . A#", 1, None)),
       localSymbols = Vector.empty
     )
     val blob = OccurrenceBlob.encode(tiny)
@@ -142,17 +154,27 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     expect.same(Right(empty), OccurrenceBlob.decode(OccurrenceBlob.encode(empty)))
 
   pureTest("occurrences can be read for one viewport (spec §6)"):
-    val decoded = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
+    val decoded  = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
     val viewport = decoded.inLines(7, 9)
     expect(viewport.nonEmpty)
-    expect(viewport.forall(occurrence => occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9))
-    expect.same(decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9), viewport.size)
+    expect(
+      viewport.forall(occurrence =>
+        occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9
+      )
+    )
+    expect.same(
+      decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9),
+      viewport.size
+    )
     expect.same(Vector.empty, decoded.inLines(1000, 2000))
     expect.same(decoded.occurrences.size, decoded.inLines(0, 10000).size)
 
   pureTest("something that is not a blob is refused, not guessed at"):
     expect.same(Left(OccurrenceBlobError.NotABlob), OccurrenceBlob.decode(Array.fill[Byte](32)(7)))
-    expect.same(Left(OccurrenceBlobError.Malformed("shorter than a header")), OccurrenceBlob.decode(Array.empty))
+    expect.same(
+      Left(OccurrenceBlobError.Malformed("shorter than a header")),
+      OccurrenceBlob.decode(Array.empty)
+    )
 
   pureTest("a blob from a newer format says so rather than reporting corruption"):
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
@@ -162,7 +184,8 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
   pureTest("a truncated blob is malformed, not a short occurrence list"):
     // The failure mode to avoid: a half-read blob that decodes into fewer occurrences and
     // looks like a file with less code in it.
-    val blob    = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/InnerClasses.java")))
+    val blob =
+      OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/InnerClasses.java")))
     val decoded = OccurrenceBlob.decode(blob.take(blob.length - 20))
     expect(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]))
 
@@ -172,31 +195,34 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     // to hit.
     val body   = ByteArrayOutputStream()
     val writer = CodedOutputStream.newInstance(body)
-    writer.writeUInt32NoTag(1)                      // one dictionary entry
+    writer.writeUInt32NoTag(1) // one dictionary entry
     writer.writeStringNoTag("scip-java maven . . A#")
-    writer.writeUInt32NoTag(1)                      // one occurrence
-    writer.writeUInt32NoTag(0)                      // start line delta
-    writer.writeUInt32NoTag(0)                      // start character
-    writer.writeUInt32NoTag(0)                      // end line delta
-    writer.writeUInt32NoTag(1)                      // end character
-    writer.writeUInt32NoTag(9)                      // symbol ref — out of range
-    writer.writeUInt32NoTag(1)                      // roles
-    writer.writeBoolNoTag(false)                    // no enclosing range
-    writer.writeUInt32NoTag(0)                      // no locals
+    writer.writeUInt32NoTag(1)   // one occurrence
+    writer.writeUInt32NoTag(0)   // start line delta
+    writer.writeUInt32NoTag(0)   // start character
+    writer.writeUInt32NoTag(0)   // end line delta
+    writer.writeUInt32NoTag(1)   // end character
+    writer.writeUInt32NoTag(9)   // symbol ref — out of range
+    writer.writeUInt32NoTag(1)   // roles
+    writer.writeBoolNoTag(false) // no enclosing range
+    writer.writeUInt32NoTag(0)   // no locals
     writer.flush()
 
     val payload = body.toByteArray
     val blob    = ByteArrayOutputStream()
     blob.write(OccurrenceBlob.Magic)
     blob.write(OccurrenceBlob.FormatVersion.toInt)
-    blob.write(0)                                   // codec 0 = uncompressed
+    blob.write(0) // codec 0 = uncompressed
     blob.write((payload.length >>> 24) & 0xff)
     blob.write((payload.length >>> 16) & 0xff)
     blob.write((payload.length >>> 8) & 0xff)
     blob.write(payload.length & 0xff)
     blob.write(payload)
 
-    expect.same(Left(OccurrenceBlobError.Malformed("symbol ref 9 outside dictionary of 1")), OccurrenceBlob.decode(blob.toByteArray))
+    expect.same(
+      Left(OccurrenceBlobError.Malformed("symbol ref 9 outside dictionary of 1")),
+      OccurrenceBlob.decode(blob.toByteArray)
+    )
 
   private def roundTrip(contents: OccurrenceBlobContents): OccurrenceBlobContents =
     OccurrenceBlob.decode(OccurrenceBlob.encode(contents)) match
@@ -224,4 +250,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite:
     blob.write(payload.length & 0xff)
     blob.write(payload)
 
-    expect.same(Left(OccurrenceBlobError.Malformed(s"occurrence count ${Int.MaxValue} exceeds the blob")), OccurrenceBlob.decode(blob.toByteArray))
+    expect.same(
+      Left(OccurrenceBlobError.Malformed(s"occurrence count ${Int.MaxValue} exceeds the blob")),
+      OccurrenceBlob.decode(blob.toByteArray)
+    )

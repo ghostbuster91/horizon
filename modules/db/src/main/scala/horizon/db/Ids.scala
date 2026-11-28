@@ -13,22 +13,22 @@ package horizon.db
   */
 opaque type SnapshotId <: Long = Long
 object SnapshotId:
-  def apply(value: Long): SnapshotId = value
+  def apply(value: Long): SnapshotId         = value
   extension (id: SnapshotId) def value: Long = id
 
 opaque type DocumentId <: Long = Long
 object DocumentId:
-  def apply(value: Long): DocumentId = value
+  def apply(value: Long): DocumentId         = value
   extension (id: DocumentId) def value: Long = id
 
 opaque type SymbolId <: Long = Long
 object SymbolId:
-  def apply(value: Long): SymbolId = value
+  def apply(value: Long): SymbolId         = value
   extension (id: SymbolId) def value: Long = id
 
 opaque type PackageId <: Long = Long
 object PackageId:
-  def apply(value: Long): PackageId = value
+  def apply(value: Long): PackageId         = value
   extension (id: PackageId) def value: Long = id
 
 // Each is declared `<: Long` rather than fully abstract. The bound keeps the useful half

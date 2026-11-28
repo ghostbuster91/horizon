@@ -1,8 +1,9 @@
 package horizon.scip.index
-import weaver.{Expectations, SimpleIOSuite}
-
 import java.io.{ByteArrayInputStream, InputStream}
+
 import scala.util.Using
+
+import weaver.{Expectations, SimpleIOSuite}
 
 /** Reads a real aggregated index — unmodified scip-java output, see
   * `src/test/resources/README.md` — and pins what it contains.
@@ -57,7 +58,10 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     val multiLine = document("minimized/LombokBuilder.java").occurrences
       .filterNot(_.range.isSingleLine)
     expect.same(6, multiLine.size)
-    expect.same(ScipRange(startLine = 2, startCharacter = 15, endLine = 3, endCharacter = 11), multiLine.head.range)
+    expect.same(
+      ScipRange(startLine = 2, startCharacter = 15, endLine = 3, endCharacter = 11),
+      multiLine.head.range
+    )
     expect.same("scip-java maven . . minimized/Hello#HelloBuilder#", multiLine.head.symbol)
 
   pureTest("a definition occurrence carries its symbol, role and enclosing range"):
@@ -101,7 +105,21 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     val overloads = document("minimized/Methods.java").symbols
       .filter(_.displayName.contains("overload"))
       .map(s => (s.symbol, s.kindNum, s.signature))
-    expect.same(Vector( ("scip-java maven . . minimized/Methods#overload().", 26, Some("private int overload(int value)")), ("scip-java maven . . minimized/Methods#overload(+1).", 26, Some("private String overload(String value)")) ), overloads)
+    expect.same(
+      Vector(
+        (
+          "scip-java maven . . minimized/Methods#overload().",
+          26,
+          Some("private int overload(int value)")
+        ),
+        (
+          "scip-java maven . . minimized/Methods#overload(+1).",
+          26,
+          Some("private String overload(String value)")
+        )
+      ),
+      overloads
+    )
 
   pureTest("enclosing_symbol is set for locals and for nothing else (notes §13)"):
     // Which makes it a cheap, parse-free test for "this symbol is document-scoped and
@@ -126,7 +144,18 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     val subclass = overrides
       .find(_.symbol == "scip-java maven . . minimized/Overrides#Child#")
       .getOrElse(unexpected("no SymbolInformation for Overrides#Child#"))
-    expect.same(Vector( Relationship( symbol = "scip-java maven . . minimized/Overrides#", isReference = false, isImplementation = true, isTypeDefinition = false, isDefinition = false ) ), subclass.relationships)
+    expect.same(
+      Vector(
+        Relationship(
+          symbol = "scip-java maven . . minimized/Overrides#",
+          isReference = false,
+          isImplementation = true,
+          isTypeDefinition = false,
+          isDefinition = false
+        )
+      ),
+      subclass.relationships
+    )
 
     // An override is is_implementation *and* is_reference, and the aggregator also writes
     // the inverse edge (parent -> child), which is what makes find-implementations work
@@ -134,7 +163,18 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     val parentMethod = overrides
       .find(_.symbol == "scip-java maven . . minimized/Overrides#stuff().")
       .getOrElse(unexpected("no SymbolInformation for Overrides#stuff()."))
-    expect.same(Vector( Relationship( symbol = "scip-java maven . . minimized/Overrides#Child#stuff().", isReference = true, isImplementation = true, isTypeDefinition = false, isDefinition = false ) ), parentMethod.relationships)
+    expect.same(
+      Vector(
+        Relationship(
+          symbol = "scip-java maven . . minimized/Overrides#Child#stuff().",
+          isReference = true,
+          isImplementation = true,
+          isTypeDefinition = false,
+          isDefinition = false
+        )
+      ),
+      parentMethod.relationships
+    )
 
   pureTest("documentation is read when the source had javadoc"):
     val documented = document("minimized/Docstrings.java").symbols
@@ -153,7 +193,7 @@ object ScipIndexReaderSuite extends SimpleIOSuite:
     // a reader that needed the whole stream could not return a document from a prefix of
     // it. Truncating mid-stream must therefore still yield documents, and then fail
     // loudly rather than report a short index as complete.
-    val bytes = Fixtures.bytes("java-common.index.scip")
+    val bytes  = Fixtures.bytes("java-common.index.scip")
     val prefix = bytes.take(bytes.length / 2)
     val reader = ScipIndexReader.open(ByteArrayInputStream(prefix)) match
       case Right(reader) => reader

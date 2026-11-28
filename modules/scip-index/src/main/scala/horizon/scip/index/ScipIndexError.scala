@@ -67,14 +67,14 @@ enum ScipIndexError:
   case UnreadableRange(path: String, occurrenceIndex: Int, symbol: String, detail: String)
 
   def message: String = this match
-    case Malformed(detail)      => s"malformed SCIP index: $detail"
-    case NotAnAggregatedIndex   =>
+    case Malformed(detail)    => s"malformed SCIP index: $detail"
+    case NotAnAggregatedIndex =>
       "index.scip has documents but no Metadata — this looks like a per-file shard " +
         "(notes §15), not the output of `scip-java aggregate`"
-    case EmptyIndex             => "index.scip contains no messages"
-    case MultipleMetadata       =>
+    case EmptyIndex       => "index.scip contains no messages"
+    case MultipleMetadata =>
       "index.scip carries a second Metadata message — two aggregated indexes appear to " +
         "have been concatenated; upload them as separate snapshots"
-    case DocumentWithoutPath    => "document has an empty relative_path"
+    case DocumentWithoutPath                        => "document has an empty relative_path"
     case UnreadableRange(path, idx, symbol, detail) =>
       s"$path: occurrence $idx of `$symbol` has no readable range ($detail)"

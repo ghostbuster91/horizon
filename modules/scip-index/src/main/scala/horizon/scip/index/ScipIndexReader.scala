@@ -1,13 +1,14 @@
 package horizon.scip.index
 
-import com.google.protobuf.{CodedInputStream, InvalidProtocolBufferException, WireFormat}
-import org.scip_code.scip as wire
-
 import java.io.InputStream
+
 import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.boundary
 import scala.util.boundary.break
+
+import com.google.protobuf.{CodedInputStream, InvalidProtocolBufferException, WireFormat}
+import org.scip_code.scip as wire
 
 /** Reads an aggregated `index.scip` one document at a time.
   *
@@ -45,10 +46,12 @@ final class ScipIndexReader private (val metadata: ScipMetadata, frames: Frames)
     failure match
       case Some(error) => Left(error)
       case None        =>
-        val result = frames.next().flatMap:
-          case Frame.Document(document) => ScipWire.document(document).map(Some(_))
-          case Frame.End                => Right(None)
-          case Frame.Metadata(_)        => Left(ScipIndexError.MultipleMetadata)
+        val result = frames
+          .next()
+          .flatMap:
+            case Frame.Document(document) => ScipWire.document(document).map(Some(_))
+            case Frame.End                => Right(None)
+            case Frame.Metadata(_)        => Left(ScipIndexError.MultipleMetadata)
         result match
           case Left(error) =>
             failure = Some(error)
@@ -72,10 +75,13 @@ object ScipIndexReader:
     */
   def open(in: InputStream): Either[ScipIndexError, ScipIndexReader] =
     val frames = Frames(CodedInputStream.newInstance(in))
-    frames.next().flatMap:
-      case Frame.Metadata(metadata) => Right(new ScipIndexReader(ScipWire.metadata(metadata), frames))
-      case Frame.Document(_)        => Left(ScipIndexError.NotAnAggregatedIndex)
-      case Frame.End                => Left(ScipIndexError.EmptyIndex)
+    frames
+      .next()
+      .flatMap:
+        case Frame.Metadata(metadata) =>
+          Right(new ScipIndexReader(ScipWire.metadata(metadata), frames))
+        case Frame.Document(_) => Left(ScipIndexError.NotAnAggregatedIndex)
+        case Frame.End         => Left(ScipIndexError.EmptyIndex)
 
   /** Reads the whole index into memory.
     *
@@ -203,11 +209,11 @@ private object ScipWire:
       Left(ScipIndexError.UnreadableRange(path, at, o.getSymbol, detail))
 
     range(o) match
-      case Left(detail) => fail(detail)
-      case Right(None)  => fail("no typed range and no packed range")
+      case Left(detail)   => fail(detail)
+      case Right(None)    => fail("no typed range and no packed range")
       case Right(Some(r)) =>
         enclosingRange(o) match
-          case Left(detail)   => fail(s"enclosing range: $detail")
+          case Left(detail)    => fail(s"enclosing range: $detail")
           case Right(nullable) =>
             Right(ScipOccurrence(r, o.getSymbol, o.getSymbolRoles, nullable))
 
@@ -242,10 +248,10 @@ private object ScipWire:
 
   private def packed(values: java.util.List[Integer]): Either[String, Option[ScipRange]] =
     values.asScala.toVector.map(_.intValue) match
-      case Vector()                 => Right(None)
-      case Vector(sl, sc, ec)       => Right(Some(ScipRange(sl, sc, sl, ec)))
-      case Vector(sl, sc, el, ec)   => Right(Some(ScipRange(sl, sc, el, ec)))
-      case other                    => Left(s"packed range has ${other.size} values, expected 3 or 4")
+      case Vector()               => Right(None)
+      case Vector(sl, sc, ec)     => Right(Some(ScipRange(sl, sc, sl, ec)))
+      case Vector(sl, sc, el, ec) => Right(Some(ScipRange(sl, sc, el, ec)))
+      case other                  => Left(s"packed range has ${other.size} values, expected 3 or 4")
 
   private def symbolInformation(s: wire.SymbolInformation): SymbolInformation =
     SymbolInformation(
@@ -256,7 +262,8 @@ private object ScipWire:
       kindNum = s.getKindValue,
       displayName = optional(s.getDisplayName),
       documentation = s.getDocumentationList.asScala.toVector,
-      signature = if s.hasSignatureDocumentation then optional(s.getSignatureDocumentation.getText) else None,
+      signature =
+        if s.hasSignatureDocumentation then optional(s.getSignatureDocumentation.getText) else None,
       enclosingSymbol = optional(s.getEnclosingSymbol),
       relationships = s.getRelationshipsList.asScala.toVector.map(relationship)
     )

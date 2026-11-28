@@ -1,13 +1,13 @@
 package horizon.ingest
 
 import cats.effect.{IO, Resource}
-
 import fs2.Stream
+import skunk.Session
+
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
-import skunk.Session
 
 /** Ingest: one aggregated index becomes one snapshot (spec §4).
   *
@@ -37,7 +37,7 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
         repo     <- writer.upsertRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
         summary  <- ingest(writer, request, repo, snapshot, git, documents)
-                      .onError(failure => writer.markFailed(snapshot, describe(failure)))
+                     .onError(failure => writer.markFailed(snapshot, describe(failure)))
       yield summary
 
   private def ingest(
@@ -53,8 +53,8 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
                  .evalMap(document => writeDocument(writer, request, repo, snapshot, git, document))
                  .compile
                  .foldMonoid
-      _     <- linkPackages(writer, snapshot, tally)
-      _     <- writer.markReady(snapshot, repo, request.ref, tally.sentinelRatio)
+      _ <- linkPackages(writer, snapshot, tally)
+      _ <- writer.markReady(snapshot, repo, request.ref, tally.sentinelRatio)
     yield IngestSummary(
       documents = tally.documents,
       symbols = tally.symbols,
@@ -87,44 +87,45 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
       blobUri <- storeBlob(request.kind, snapshot, document, contents)
       gitBlob <- git.blob(document.relativePath)
       tally   <- writer.transact:
-                   for
-                     documentId <- writer.insertDocument(
-                                     snapshot,
-                                     document.relativePath,
-                                     document.language,
-                                     gitBlob,
-                                     blobUri
-                                   )
-                     ids <- writer.internSymbols(parsed.symbolRows)
-                     definitions = parsed.definitionRows(snapshot, documentId, ids)
-                     postings    = if request.kind == SnapshotKind.Release then Vector.empty
-                                   else parsed.postingRows(snapshot, documentId, repo, ids)
-                     relationships = parsed.relationshipRows(snapshot, ids)
-                     _ <- writer.insertDefinitions(definitions)
-                     _ <- writer.insertPostings(postings)
-                     _ <- writer.insertRelationships(relationships)
-                   yield Tally(
-                     documents = 1,
-                     symbols = ids.size,
-                     definitions = definitions.size,
-                     postings = postings.size,
-                     relationships = relationships.size,
-                     blobs = if blobUri.isDefined then 1 else 0,
-                     warnings = 0,
-                     ownDefinitions = parsed.ownDefinitions,
-                     sentinelDefinitions = parsed.sentinelDefinitions,
-                     provided = parsed.provided,
-                     consumed = parsed.consumed
-                   )
+                 for
+                   documentId <- writer.insertDocument(
+                                   snapshot,
+                                   document.relativePath,
+                                   document.language,
+                                   gitBlob,
+                                   blobUri
+                                 )
+                   ids        <- writer.internSymbols(parsed.symbolRows)
+                   definitions = parsed.definitionRows(snapshot, documentId, ids)
+                   postings    =
+                     if request.kind == SnapshotKind.Release then Vector.empty
+                     else parsed.postingRows(snapshot, documentId, repo, ids)
+                   relationships = parsed.relationshipRows(snapshot, ids)
+                   _            <- writer.insertDefinitions(definitions)
+                   _            <- writer.insertPostings(postings)
+                   _            <- writer.insertRelationships(relationships)
+                 yield Tally(
+                   documents = 1,
+                   symbols = ids.size,
+                   definitions = definitions.size,
+                   postings = postings.size,
+                   relationships = relationships.size,
+                   blobs = if blobUri.isDefined then 1 else 0,
+                   warnings = 0,
+                   ownDefinitions = parsed.ownDefinitions,
+                   sentinelDefinitions = parsed.sentinelDefinitions,
+                   provided = parsed.provided,
+                   consumed = parsed.consumed
+                 )
       // A path the mirror does not have is a warning, not a failure (spec §4): it usually
       // means the index was built from a dirty tree, and everything except file contents
       // still works.
-      _       <- IO.whenA(gitBlob.isEmpty):
-                   writer.warn(
-                     snapshot,
-                     "missing_git_blob",
-                     s"${document.relativePath} is not in the mirror at ${request.commitSha}"
-                   )
+      _ <- IO.whenA(gitBlob.isEmpty):
+             writer.warn(
+               snapshot,
+               "missing_git_blob",
+               s"${document.relativePath} is not in the mirror at ${request.commitSha}"
+             )
     yield if gitBlob.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
@@ -139,7 +140,10 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
     if kind == SnapshotKind.Release then IO.pure(None)
     else
       objects
-        .put(SnapshotIngest.blobKey(snapshot, document.relativePath), OccurrenceBlob.encode(contents))
+        .put(
+          SnapshotIngest.blobKey(snapshot, document.relativePath),
+          OccurrenceBlob.encode(contents)
+        )
         .map(Some(_))
 
   /** Package attribution (spec §4): provided from the coordinates of symbols this snapshot
@@ -156,10 +160,10 @@ final class SnapshotIngest(sessions: Resource[IO, Session[IO]], objects: ObjectS
     for
       ids <- writer.upsertPackages(provided ++ consumed)
       _   <- writer.linkPackages(
-               snapshot,
-               provided.flatMap(ids.get),
-               consumed.flatMap(ids.get)
-             )
+             snapshot,
+             provided.flatMap(ids.get),
+             consumed.flatMap(ids.get)
+           )
     yield ()
 
   private def describe(failure: Throwable): String =
@@ -316,12 +320,12 @@ private final case class ParsedDocument(
       ids: Map[horizon.scip.Digest128, SymbolId]
   ): Vector[RelationshipRow] =
     for
-      (text, info)  <- information.toVector
-      from          <- globals.get(text).toVector
-      fromId        <- ids.get(keys(from).hash).toVector
-      relationship  <- info.relationships
-      to            <- globals.get(relationship.symbol).toVector
-      toId          <- ids.get(keys(to).hash).toVector
+      (text, info) <- information.toVector
+      from         <- globals.get(text).toVector
+      fromId       <- ids.get(keys(from).hash).toVector
+      relationship <- info.relationships
+      to           <- globals.get(relationship.symbol).toVector
+      toId         <- ids.get(keys(to).hash).toVector
     yield RelationshipRow(
       snapshot = snapshot,
       from = fromId,

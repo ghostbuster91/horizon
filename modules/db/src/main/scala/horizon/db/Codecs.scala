@@ -1,8 +1,9 @@
 package horizon.db
 
-import horizon.scip.{Digest128, RepoId}
 import skunk.Codec
 import skunk.codec.all.*
+
+import horizon.scip.{Digest128, RepoId}
 
 /** Skunk codecs for the schema's own types.
   *

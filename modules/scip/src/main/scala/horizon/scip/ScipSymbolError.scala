@@ -18,9 +18,9 @@ enum ScipSymbolError:
   case MalformedDescriptor(descriptors: String, at: Int)
 
   def message: String = this match
-    case Empty                        => "empty symbol string"
-    case MalformedLocal(text)         => s"expected `local <n>`, got: $text"
-    case MissingField(text, field)    => s"symbol ends before its $field field: $text"
-    case UnterminatedQuote(text, at)  => s"unterminated backtick quote at $at: $text"
-    case EmptyDescriptors(text)       => s"symbol has package coordinates but no descriptors: $text"
-    case MalformedDescriptor(d, at)   => s"invalid descriptor:\n$d\n${" " * at.max(0)}^"
+    case Empty                       => "empty symbol string"
+    case MalformedLocal(text)        => s"expected `local <n>`, got: $text"
+    case MissingField(text, field)   => s"symbol ends before its $field field: $text"
+    case UnterminatedQuote(text, at) => s"unterminated backtick quote at $at: $text"
+    case EmptyDescriptors(text)      => s"symbol has package coordinates but no descriptors: $text"
+    case MalformedDescriptor(d, at)  => s"invalid descriptor:\n$d\n${" " * at.max(0)}^"

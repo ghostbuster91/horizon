@@ -48,7 +48,24 @@ object SchemaMigrationSuite extends SimpleIOSuite:
               AND table_name <> 'flyway_schema_history'
             ORDER BY table_name"""
       )(_.getString(1))
-    expect.same(Vector( "definition", "document", "index_upload", "ingest_job", "package", "package_consumed_by", "package_provided_by", "repo", "snapshot", "snapshot_warning", "symbol", "symbol_document", "symbol_relationship" ), tables)
+    expect.same(
+      Vector(
+        "definition",
+        "document",
+        "index_upload",
+        "ingest_job",
+        "package",
+        "package_consumed_by",
+        "package_provided_by",
+        "repo",
+        "snapshot",
+        "snapshot_warning",
+        "symbol",
+        "symbol_document",
+        "symbol_relationship"
+      ),
+      tables
+    )
 
   pureTest("both retention rules exist as views"):
     val views = database.withConnection:
@@ -85,14 +102,14 @@ object SchemaMigrationSuite extends SimpleIOSuite:
     val indexes = database.withConnection:
       _.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")(_.getString(1)).toSet
     val required = Set(
-      "symbol_document_by_key",     // cross-repo "who references this symbol"
-      "symbol_document_by_document",// the references panel, grouped by file
-      "definition_by_symbol",       // §2 step 3, the hot path
-      "symbol_by_key",              // version-stripped aggregation
-      "symbol_display_name_trgm",   // searchSymbols
-      "repo_ghe_identity",          // one row per GHE repository, case-insensitively
-      "snapshot_ready_ref",         // Repository.snapshot(revision)
-      "ingest_job_queue"            // the SKIP LOCKED claim
+      "symbol_document_by_key",      // cross-repo "who references this symbol"
+      "symbol_document_by_document", // the references panel, grouped by file
+      "definition_by_symbol",        // §2 step 3, the hot path
+      "symbol_by_key",               // version-stripped aggregation
+      "symbol_display_name_trgm",    // searchSymbols
+      "repo_ghe_identity",           // one row per GHE repository, case-insensitively
+      "snapshot_ready_ref",          // Repository.snapshot(revision)
+      "ingest_job_queue"             // the SKIP LOCKED claim
     )
     expect.same(Set.empty[String], required.diff(indexes))
 
@@ -100,7 +117,9 @@ object SchemaMigrationSuite extends SimpleIOSuite:
     // A btree on display_name would answer prefix queries and silently fail the infix
     // ones searchSymbols is for.
     val definition = database.withConnection:
-      _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'symbol_display_name_trgm'")(_.getString(1))
+      _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'symbol_display_name_trgm'")(
+        _.getString(1)
+      )
     expect(definition.contains("gin"))
     expect(definition.contains("gin_trgm_ops"))
 

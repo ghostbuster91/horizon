@@ -1,9 +1,9 @@
 package horizon.scip
 
-import weaver.SimpleIOSuite
-
 import scala.io.Source
 import scala.util.Using
+
+import weaver.SimpleIOSuite
 
 /** Runs the parser over every symbol string scip-java actually emits, taken from its
   * checked-in snapshot goldens (notes §16 calls them "the best human-readable spec of
@@ -35,8 +35,10 @@ object GoldenSymbolsSuite extends SimpleIOSuite:
     // The indexer quotes exactly when it must, so canonical re-encoding must reproduce
     // the input. Were that to drift, symbol_hash would still be computed from `text` —
     // but a mismatch here means the parser has misread a field boundary.
-    val drifted = globals.filter(global => global.render != global.text).map: global =>
-      s"${global.text} -> ${global.render}"
+    val drifted = globals
+      .filter(global => global.render != global.text)
+      .map: global =>
+        s"${global.text} -> ${global.render}"
     expect.same(Nil, drifted)
 
   pureTest("descriptor parsing is lossless"):
@@ -58,17 +60,18 @@ object GoldenSymbolsSuite extends SimpleIOSuite:
     expect(locals.nonEmpty).and(forEach(locals): text =>
       ScipSymbol.parse(text) match
         case Right(ScipSymbol.Local(_, id)) => expect(id >= 0)
-        case other                          => failure(s"$text parsed as $other")
-    )
+        case other                          => failure(s"$text parsed as $other"))
 
   pureTest("the corpus covers the package shapes the design branches on"):
     // notes §8 and §9. If a scip-java upgrade stops producing one of these, the
     // corresponding branch in PackageCoordinates has lost its only real-data coverage.
-    val shapes = globals.map(_.coordinates).map:
-      case PackageCoordinates.Unknown        => "sentinel"
-      case PackageCoordinates.Jdk(_)         => "jdk"
-      case PackageCoordinates.Maven(_, _, _) => "maven"
-      case PackageCoordinates.Other(_, _)    => "other"
+    val shapes = globals
+      .map(_.coordinates)
+      .map:
+        case PackageCoordinates.Unknown        => "sentinel"
+        case PackageCoordinates.Jdk(_)         => "jdk"
+        case PackageCoordinates.Maven(_, _, _) => "maven"
+        case PackageCoordinates.Other(_, _)    => "other"
     expect.same(Set("sentinel", "jdk"), shapes.toSet)
 
   pureTest("sentinel symbols are a large share of the corpus, not an edge case"):

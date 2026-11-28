@@ -55,8 +55,7 @@ object SymbolKeys:
     * get it wrong: there is no overload that forgets it.
     */
   def symbolHash(symbol: ScipSymbol.Global, repo: RepoId): SymbolHash =
-    if symbol.isSentinelPackage then
-      Framed(Tag.HashRepoScoped).long(repo.value).rest(symbol.text)
+    if symbol.isSentinelPackage then Framed(Tag.HashRepoScoped).long(repo.value).rest(symbol.text)
     else Framed(Tag.HashGlobal).rest(symbol.text)
 
   /** Hashes `(package name, descriptors)`, dropping the version.

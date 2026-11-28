@@ -4,6 +4,14 @@ ThisBuild / scalaVersion := "3.9.0"
 
 ThisBuild / testFrameworks += TestFramework("weaver.framework.CatsEffect")
 
+// scalafix reads the compiler's semanticdb output; RemoveUnused also needs -Wunused, which
+// the options below already set.
+ThisBuild / semanticdbEnabled := true
+
+// The one command to run before committing: format the build, format the sources, then let
+// scalafix drop the unused imports that accumulate while working.
+addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll; scalafixAll")
+
 ThisBuild / scalacOptions ++= Seq(
   "-deprecation",
   "-feature",
@@ -21,7 +29,7 @@ ThisBuild / scalacOptions ++= Seq(
 lazy val weaver = "org.typelevel" %% "weaver-cats" % "0.13.1" % Test
 
 // cats-effect and Skunk, chosen for the query layer; see modules/db.
-lazy val skunkVersion   = "1.0.0"
+lazy val skunkVersion = "1.0.0"
 
 lazy val root = (project in file("."))
   .aggregate(scip, scipIndex, db, occurrenceBlob, ingest)
@@ -91,7 +99,7 @@ lazy val db = (project in file("modules/db"))
       // Skunk speaks the Postgres wire protocol itself, so it does not replace the JDBC
       // driver above: Flyway needs JDBC, runtime queries use Skunk. Two ways into the same
       // database, each where it is the only option.
-      "org.tpolecat"  %% "skunk-core"                 % skunkVersion,
+      "org.tpolecat" %% "skunk-core" % skunkVersion,
       weaver
     )
   )

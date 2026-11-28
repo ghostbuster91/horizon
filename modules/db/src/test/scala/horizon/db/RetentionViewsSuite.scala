@@ -20,7 +20,7 @@ object RetentionViewsSuite extends SimpleIOSuite:
       val rows = Rows(connection)
 
       // Two services consume a library nobody has indexed...
-      val wanted = rows.pkg("maven/com.example/wanted", "2.0.0")
+      val wanted   = rows.pkg("maven/com.example/wanted", "2.0.0")
       val serviceA = rows.snapshot(rows.repo("acme", "service-a"), commitSha = Rows.sha(1))
       val serviceB = rows.snapshot(rows.repo("acme", "service-b"), commitSha = Rows.sha(2))
       rows.consumes(wanted, serviceA)
@@ -28,7 +28,8 @@ object RetentionViewsSuite extends SimpleIOSuite:
 
       // ...one consumes a library that *is* indexed, so it is not a gap...
       val provided = rows.pkg("maven/com.example/provided", "1.0.0")
-      val provider = rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(3), kind = "release")
+      val provider =
+        rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(3), kind = "release")
       rows.consumes(provided, serviceA)
       rows.provides(provided, provider)
 
@@ -46,7 +47,13 @@ object RetentionViewsSuite extends SimpleIOSuite:
              FROM unprovided_package ORDER BY consumer_snapshots DESC, name"""
       )(r => (r.getString(1), r.getString(2), r.getLong(3), r.getLong(4)))
 
-      expect.same(Vector( ("maven/com.example/wanted", "2.0.0", 2L, 2L), ("maven/com.example/niche", "0.1.0", 1L, 1L) ), queue)
+      expect.same(
+        Vector(
+          ("maven/com.example/wanted", "2.0.0", 2L, 2L),
+          ("maven/com.example/niche", "0.1.0", 1L, 1L)
+        ),
+        queue
+      )
 
   pureTest("a package provided only by a snapshot nobody can read still counts as a gap"):
     // Reads only ever see `ready` (§4), so a provider stuck in `failed` or `pending`
@@ -54,10 +61,11 @@ object RetentionViewsSuite extends SimpleIOSuite:
     // agree with navigation, or it will tell someone to onboard a repo they already did.
     val database = TestPostgres.migrated("unprovided_status")
     database.withConnection: connection =>
-      val rows      = Rows(connection)
-      val library   = rows.pkg("maven/com.example/half-ingested", "1.0.0")
-      val consumer  = rows.snapshot(rows.repo("acme", "consumer"), commitSha = Rows.sha(1))
-      val failed    = rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(2), status = "failed")
+      val rows     = Rows(connection)
+      val library  = rows.pkg("maven/com.example/half-ingested", "1.0.0")
+      val consumer = rows.snapshot(rows.repo("acme", "consumer"), commitSha = Rows.sha(1))
+      val failed   =
+        rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(2), status = "failed")
       rows.consumes(library, consumer)
       rows.provides(library, failed)
       expect.same(1L, connection.count("SELECT count(*) FROM unprovided_package"))
@@ -75,9 +83,13 @@ object RetentionViewsSuite extends SimpleIOSuite:
   pureTest("a consumer that is not ready does not put a package on the queue"):
     val database = TestPostgres.migrated("unprovided_consumer")
     database.withConnection: connection =>
-      val rows     = Rows(connection)
-      val library  = rows.pkg("maven/com.example/wanted-by-nobody", "1.0.0")
-      val pending  = rows.snapshot(rows.repo("acme", "mid-ingest"), commitSha = Rows.sha(1), status = "ingesting")
+      val rows    = Rows(connection)
+      val library = rows.pkg("maven/com.example/wanted-by-nobody", "1.0.0")
+      val pending = rows.snapshot(
+        rows.repo("acme", "mid-ingest"),
+        commitSha = Rows.sha(1),
+        status = "ingesting"
+      )
       rows.consumes(library, pending)
       expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
 
@@ -89,9 +101,12 @@ object RetentionViewsSuite extends SimpleIOSuite:
       val rows    = Rows(connection)
       val library = rows.repo("acme", "mylib")
 
-      val consumed = rows.snapshot(library, commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/v1.0.0")
-      val abandoned = rows.snapshot(library, commitSha = Rows.sha(2), kind = "release", ref = "refs/tags/v0.9.0")
-      val providesNothing = rows.snapshot(library, commitSha = Rows.sha(3), kind = "release", ref = "refs/tags/v0.8.0")
+      val consumed =
+        rows.snapshot(library, commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/v1.0.0")
+      val abandoned =
+        rows.snapshot(library, commitSha = Rows.sha(2), kind = "release", ref = "refs/tags/v0.9.0")
+      val providesNothing =
+        rows.snapshot(library, commitSha = Rows.sha(3), kind = "release", ref = "refs/tags/v0.8.0")
       val head = rows.snapshot(library, commitSha = Rows.sha(4), kind = "branch_head")
 
       val current = rows.pkg("maven/com.example/mylib", "1.0.0")
@@ -119,11 +134,20 @@ object RetentionViewsSuite extends SimpleIOSuite:
     val database = TestPostgres.migrated("droppable_status")
     database.withConnection: connection =>
       val rows    = Rows(connection)
-      val release = rows.snapshot(rows.repo("acme", "lib"), commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/v1")
+      val release = rows.snapshot(
+        rows.repo("acme", "lib"),
+        commitSha = Rows.sha(1),
+        kind = "release",
+        ref = "refs/tags/v1"
+      )
       val library = rows.pkg("maven/com.example/lib", "1.0.0")
       rows.provides(library, release)
 
-      val superseded = rows.snapshot(rows.repo("acme", "old-consumer"), commitSha = Rows.sha(2), status = "superseded")
+      val superseded = rows.snapshot(
+        rows.repo("acme", "old-consumer"),
+        commitSha = Rows.sha(2),
+        status = "superseded"
+      )
       rows.consumes(library, superseded)
       expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
 
@@ -134,7 +158,12 @@ object RetentionViewsSuite extends SimpleIOSuite:
     val database = TestPostgres.migrated("droppable_self")
     database.withConnection: connection =>
       val rows    = Rows(connection)
-      val release = rows.snapshot(rows.repo("acme", "self"), commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/v1")
+      val release = rows.snapshot(
+        rows.repo("acme", "self"),
+        commitSha = Rows.sha(1),
+        kind = "release",
+        ref = "refs/tags/v1"
+      )
       val library = rows.pkg("maven/com.example/self", "1.0.0")
       rows.provides(library, release)
       rows.consumes(library, release)

@@ -1,6 +1,7 @@
 package horizon.db
 
 import java.sql.{Connection, ResultSet}
+
 import scala.util.Using
 
 /** Plain JDBC, because this module has deliberately not chosen a query library yet

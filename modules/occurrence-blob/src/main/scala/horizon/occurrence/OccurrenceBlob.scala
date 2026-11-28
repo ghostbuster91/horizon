@@ -1,13 +1,15 @@
 package horizon.occurrence
 
-import com.github.luben.zstd.Zstd
-import com.google.protobuf.{CodedInputStream, CodedOutputStream}
-import horizon.scip.index.{Relationship, ScipOccurrence, ScipRange, SymbolInformation}
-
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.US_ASCII
+
 import scala.util.boundary
 import scala.util.boundary.break
+
+import com.github.luben.zstd.Zstd
+import com.google.protobuf.{CodedInputStream, CodedOutputStream}
+
+import horizon.scip.index.{Relationship, ScipOccurrence, ScipRange, SymbolInformation}
 
 /** Tier 2 of spec §3: one document's occurrences, re-encoded against a per-document
   * symbol dictionary and zstd-compressed.
@@ -71,12 +73,14 @@ object OccurrenceBlob:
 
   def decode(blob: Array[Byte]): Either[OccurrenceBlobError, OccurrenceBlobContents] =
     boundary:
-      if blob.length < HeaderSize then break(Left(OccurrenceBlobError.Malformed("shorter than a header")))
+      if blob.length < HeaderSize then
+        break(Left(OccurrenceBlobError.Malformed("shorter than a header")))
       if !Magic.indices.forall(index => blob(index) == Magic(index)) then
         break(Left(OccurrenceBlobError.NotABlob))
 
       val version = blob(Magic.length).toInt
-      if version != FormatVersion.toInt then break(Left(OccurrenceBlobError.UnsupportedVersion(version)))
+      if version != FormatVersion.toInt then
+        break(Left(OccurrenceBlobError.UnsupportedVersion(version)))
 
       val codec  = blob(Magic.length + 1).toInt
       val offset = Magic.length + 2
@@ -90,7 +94,9 @@ object OccurrenceBlob:
           case c if c == CodecRaw.toInt  => Right(stored)
           case c if c == CodecZstd.toInt =>
             try Right(Zstd.decompress(stored, length))
-            catch case failure: Exception => Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
+            catch
+              case failure: Exception =>
+                Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
           case other => Left(OccurrenceBlobError.UnsupportedCodec(other))
 
       payload.flatMap(readBody)
@@ -191,14 +197,14 @@ object OccurrenceBlob:
             case Left(error)   => break(Left(error))
 
         var previousLine = 0
-        val occurrences = times(count("occurrence")):
+        val occurrences  = times(count("occurrence")):
           val startLine      = previousLine + reader.readUInt32()
           val startCharacter = reader.readUInt32()
           val endLine        = startLine + reader.readUInt32()
           val endCharacter   = reader.readUInt32()
           val symbol         = symbolAt(reader.readUInt32())
           val roles          = reader.readUInt32()
-          val enclosing = Option.when(reader.readBool()):
+          val enclosing      = Option.when(reader.readBool()):
             val enclosingStartLine = startLine + reader.readSInt32()
             val enclosingStartChar = reader.readUInt32()
             val enclosingEndLine   = enclosingStartLine + reader.readUInt32()
@@ -212,12 +218,12 @@ object OccurrenceBlob:
           )
 
         val locals = times(count("local symbol")):
-          val symbol      = symbolAt(reader.readUInt32())
-          val kindNum     = reader.readUInt32()
-          val displayName = readOptionalString(reader)
-          val signature   = readOptionalString(reader)
-          val docs        = times(count("documentation"))(reader.readString())
-          val enclosing   = Option.when(reader.readBool())(symbolAt(reader.readUInt32()))
+          val symbol        = symbolAt(reader.readUInt32())
+          val kindNum       = reader.readUInt32()
+          val displayName   = readOptionalString(reader)
+          val signature     = readOptionalString(reader)
+          val docs          = times(count("documentation"))(reader.readString())
+          val enclosing     = Option.when(reader.readBool())(symbolAt(reader.readUInt32()))
           val relationships = times(count("relationship")):
             val target = symbolAt(reader.readUInt32())
             unpackFlags(target, reader.readUInt32())
@@ -231,7 +237,8 @@ object OccurrenceBlob:
             relationships = relationships
           )
 
-        if !reader.isAtEnd then break(Left(OccurrenceBlobError.Malformed("trailing bytes after the last local")))
+        if !reader.isAtEnd then
+          break(Left(OccurrenceBlobError.Malformed("trailing bytes after the last local")))
         Right(OccurrenceBlobContents(occurrences, locals))
     catch
       case failure: java.io.IOException =>

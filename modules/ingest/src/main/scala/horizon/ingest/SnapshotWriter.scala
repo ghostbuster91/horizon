@@ -2,12 +2,13 @@ package horizon.ingest
 
 import cats.effect.IO
 import cats.syntax.all.*
-import horizon.db.*
-import horizon.scip.{Digest128, RepoId}
 import skunk.*
 import skunk.codec.all.*
 import skunk.data.Arr
 import skunk.implicits.*
+
+import horizon.db.*
+import horizon.scip.{Digest128, RepoId}
 
 /** Every statement ingest writes, and nothing else.
   *
@@ -70,7 +71,9 @@ final class SnapshotWriter(session: Session[IO]):
     else
       val distinct = rows.distinctBy(_.hash)
       batched(distinct)(chunk => run(SnapshotWriter.insertSymbols(chunk.size), chunk)) *>
-        batched(distinct.map(_.hash))(chunk => all(SnapshotWriter.selectSymbolIds(chunk.size), chunk))
+        batched(distinct.map(_.hash))(chunk =>
+          all(SnapshotWriter.selectSymbolIds(chunk.size), chunk)
+        )
           .map(_.flatten.toMap)
 
   def insertDocument(
@@ -327,7 +330,15 @@ private object SnapshotWriter:
   private val postingEncoder: Encoder[PostingRow] =
     (Codecs.symbolId *: Codecs.digest128 *: Codecs.documentId *: Codecs.snapshotId *:
       Codecs.repoId *: int4 *: bool).contramap: row =>
-      (row.symbol, row.symbolKey, row.document, row.snapshot, row.repo, row.refCount, row.hasDefinition)
+      (
+        row.symbol,
+        row.symbolKey,
+        row.document,
+        row.snapshot,
+        row.repo,
+        row.refCount,
+        row.hasDefinition
+      )
 
   def insertPostings(size: Int): Command[List[PostingRow]] =
     sql"""INSERT INTO symbol_document

@@ -24,7 +24,10 @@ object SymbolKeysSuite extends SimpleIOSuite:
     // and the definition emitted compiling the library are the same string, so they must
     // be the same key — otherwise there is no cross-repo navigation at all.
     val text = "scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar()."
-    expect.same(SymbolKeys.symbolHash(global(text), repoB), SymbolKeys.symbolHash(global(text), repoA))
+    expect.same(
+      SymbolKeys.symbolHash(global(text), repoB),
+      SymbolKeys.symbolHash(global(text), repoA)
+    )
 
   // --- §8.2: sentinel isolation --------------------------------------------------
 
@@ -113,4 +116,7 @@ object SymbolKeysSuite extends SimpleIOSuite:
   pureTest("a digest is 16 bytes, big-endian, matching its hex"):
     val bytes = SymbolKeys.symbolHash(v123, repoA).toBytes
     expect.same(16, bytes.length)
-    expect.same(SymbolKeys.symbolHash(v123, repoA).toHex, bytes.map(b => f"${b & 0xff}%02x").mkString)
+    expect.same(
+      SymbolKeys.symbolHash(v123, repoA).toHex,
+      bytes.map(b => f"${b & 0xff}%02x").mkString
+    )

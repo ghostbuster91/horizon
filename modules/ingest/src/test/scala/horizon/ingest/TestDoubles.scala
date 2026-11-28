@@ -1,6 +1,7 @@
 package horizon.ingest
 
 import cats.effect.{IO, Ref}
+
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 
 /** An [[ObjectStore]] in a `Ref`.
@@ -40,7 +41,9 @@ object InMemoryObjectStore:
   */
 object GitHasEverything extends GitSnapshot:
   override def blob(path: String): IO[Option[GitBlob]] =
-    IO.pure(Some(GitBlob(sha = f"${path.hashCode.toLong & 0xffffffffL}%040x", lineCount = path.length)))
+    IO.pure(
+      Some(GitBlob(sha = f"${path.hashCode.toLong & 0xffffffffL}%040x", lineCount = path.length))
+    )
 
 /** A mirror missing one path, for the dirty-tree case spec §4 makes a warning. */
 final class GitMissing(missing: String) extends GitSnapshot:

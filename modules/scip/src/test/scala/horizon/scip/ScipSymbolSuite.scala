@@ -24,7 +24,10 @@ object ScipSymbolSuite extends SimpleIOSuite:
 
   pureTest("the manager is always 'maven', so the package name is the discriminator"):
     // notes §9: `maven jdk 17` is a JDK symbol despite the manager field.
-    expect.same(PackageCoordinates.Jdk("17"), global("scip-java maven jdk 17 java/lang/String#").coordinates)
+    expect.same(
+      PackageCoordinates.Jdk("17"),
+      global("scip-java maven jdk 17 java/lang/String#").coordinates
+    )
 
   pureTest("'. .' is the unknown-package sentinel"):
     val g = global("scip-java maven . . minimized/Methods#")
@@ -37,9 +40,15 @@ object ScipSymbolSuite extends SimpleIOSuite:
     expect(global("scip-java maven . 1.0 minimized/Methods#").isSentinelPackage)
 
   pureTest("an unrecognised package name is preserved, not guessed at"):
-    expect.same(PackageCoordinates.Other("react", "18.2.0"), global("scip-java npm react 18.2.0 Component#").coordinates)
+    expect.same(
+      PackageCoordinates.Other("react", "18.2.0"),
+      global("scip-java npm react 18.2.0 Component#").coordinates
+    )
     // Three slash-separated parts are required; anything else is not a maven coordinate.
-    expect.same(PackageCoordinates.Other("maven/onlygroup", "1.0"), global("scip-java maven maven/onlygroup 1.0 Foo#").coordinates)
+    expect.same(
+      PackageCoordinates.Other("maven/onlygroup", "1.0"),
+      global("scip-java maven maven/onlygroup 1.0 Foo#").coordinates
+    )
 
   pureTest("coordinates round-trip back to the wire fields"):
     val coords = List(
@@ -48,7 +57,9 @@ object ScipSymbolSuite extends SimpleIOSuite:
       PackageCoordinates.Maven("com.example", "mylib", "1.2.3"),
       PackageCoordinates.Other("react", "18.2.0")
     )
-    forEach(coords)(c => expect.same(c, PackageCoordinates.classify(c.packageName, c.packageVersion)))
+    forEach(coords)(c =>
+      expect.same(c, PackageCoordinates.classify(c.packageName, c.packageVersion))
+    )
 
   pureTest("backtick-quoted coordinate fields may contain spaces"):
     // Package.scipTypedEncoding quotes a name or version containing a space.
@@ -78,13 +89,25 @@ object ScipSymbolSuite extends SimpleIOSuite:
     expect.same(Left(ScipSymbolError.MalformedLocal("local x")), ScipSymbol.parse("local x"))
 
   pureTest("the display name is the innermost descriptor"):
-    expect.same(Some("overload"), global("scip-java maven . . minimized/Methods#overload(+1).").fallbackDisplayName)
-    expect.same(Some("<init>"), global("scip-java maven . . minimized/Methods#`<init>`().").fallbackDisplayName)
+    expect.same(
+      Some("overload"),
+      global("scip-java maven . . minimized/Methods#overload(+1).").fallbackDisplayName
+    )
+    expect.same(
+      Some("<init>"),
+      global("scip-java maven . . minimized/Methods#`<init>`().").fallbackDisplayName
+    )
 
   pureTest("truncated symbols name the field they ran out at"):
     expect.same(Left(ScipSymbolError.Empty), ScipSymbol.parse(""))
-    expect.same(Left(ScipSymbolError.MissingField("scip-java", "scheme")), ScipSymbol.parse("scip-java"))
-    expect.same(Left(ScipSymbolError.MissingField("scip-java maven . .", "package version")), ScipSymbol.parse("scip-java maven . ."))
+    expect.same(
+      Left(ScipSymbolError.MissingField("scip-java", "scheme")),
+      ScipSymbol.parse("scip-java")
+    )
+    expect.same(
+      Left(ScipSymbolError.MissingField("scip-java maven . .", "package version")),
+      ScipSymbol.parse("scip-java maven . .")
+    )
 
   pureTest("coordinates without descriptors are rejected"):
     val text = "scip-java maven . . "

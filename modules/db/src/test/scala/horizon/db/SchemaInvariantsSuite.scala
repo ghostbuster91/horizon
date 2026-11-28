@@ -31,14 +31,17 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
     withRows: rows =>
       val repo = rows.repo("acme", "idempotent")
       val _    = rows.snapshot(repo, commitSha = Rows.sha(11))
-      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = Rows.sha(11))))
+      expect.same(
+        SqlState.UniqueViolation,
+        SqlState.violationOf(rows.snapshot(repo, commitSha = Rows.sha(11)))
+      )
 
   pureTest("the same commit indexed by a different tool is a different snapshot"):
     // The uniqueness key includes tool_name because scip-java and a future scip-go would
     // each produce a legitimate index of the same commit.
     withRows: rows =>
-      val repo = rows.repo("acme", "two-tools")
-      val _    = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-java")
+      val repo  = rows.repo("acme", "two-tools")
+      val _     = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-java")
       val other = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-go")
       expect(other > 0)
 
@@ -47,11 +50,20 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
     // snapshot for a commit we already have.
     withRows: rows =>
       val repo = rows.repo("acme", "shas")
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "a1b2c3d")))
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main")))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.snapshot(repo, commitSha = "a1b2c3d"))
+      )
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main"))
+      )
       // Uppercase hex is the same commit spelled differently, and would slip past the
       // idempotency key just as an abbreviation would. Git writes lowercase.
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20)))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20))
+      )
       // SHA-1 and SHA-256 repositories are both acceptable.
       expect(rows.snapshot(repo, commitSha = "b" * 40) > 0)
       expect(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
@@ -60,13 +72,25 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
     withRows: rows =>
       val snapshot = rows.snapshot(rows.repo("acme", "paths"))
       val _        = rows.document(snapshot, "src/main/java/A.java")
-      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.document(snapshot, "src/main/java/A.java")))
+      expect.same(
+        SqlState.UniqueViolation,
+        SqlState.violationOf(rows.document(snapshot, "src/main/java/A.java"))
+      )
 
   pureTest("symbol digests must be the 128 bits the symbol layer produces"):
     // The width is chosen for the birthday bound (spec §2): a collision is navigation into
     // the wrong definition. A truncated digest would quietly raise that risk.
     database.withConnection: connection =>
-      expect.same(SqlState.CheckViolation, SqlState.violationOf( connection.exec( """INSERT INTO symbol (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package) VALUES (?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""", Array[Byte](1, 2, 3, 4, 5, 6, 7, 8), Array.fill[Byte](16)(0) ) ))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(
+          connection.exec(
+            """INSERT INTO symbol (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package) VALUES (?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""",
+            Array[Byte](1, 2, 3, 4, 5, 6, 7, 8),
+            Array.fill[Byte](16)(0)
+          )
+        )
+      )
 
   pureTest("two leaf repos keep their identical sentinel symbols apart (spec §8.2)"):
     // The correctness invariant of §7 requirement 1, at the storage layer: both repos
@@ -94,7 +118,8 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
     // The other half of the same decision (spec §8.1): a non-sentinel symbol must *not* be
     // repo-scoped, or the cross-repo join never happens at all.
     withRows: rows =>
-      val guava = "scip-java maven maven/com.google.guava/guava 31.1-jre com/google/common/collect/ImmutableList#"
+      val guava =
+        "scip-java maven maven/com.google.guava/guava 31.1-jre com/google/common/collect/ImmutableList#"
       val consumerA = rows.repo("acme", "consumer-a")
       val consumerB = rows.repo("acme", "consumer-b")
       val interned  = rows.symbol(guava, consumerA)
@@ -108,7 +133,10 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
     // can onboard `.`.
     withRows: rows =>
       expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg(".", ".")))
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg("maven/com.example/lib", ".")))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.pkg("maven/com.example/lib", "."))
+      )
 
   pureTest("a posting with no references is meaningless"):
     withRows: rows =>
@@ -116,7 +144,10 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       val snapshot = rows.snapshot(repo)
       val document = rows.document(snapshot, "A.java")
       val symbol   = rows.symbol("scip-java maven jdk 21 java/lang/String#", repo)
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0)))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0))
+      )
 
   pureTest("relationship flags stay within the four bits that exist"):
     withRows: rows =>
@@ -125,7 +156,10 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       val parent   = rows.symbol("scip-java maven . . minimized/Overrides#", repo)
       val child    = rows.symbol("scip-java maven . . minimized/Overrides#Child#", repo)
       rows.relationship(snapshot, child, parent, flags = 2)
-      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.relationship(snapshot, parent, child, flags = 16)))
+      expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(rows.relationship(snapshot, parent, child, flags = 16))
+      )
 
   pureTest("dropping a snapshot drops everything it owns and nothing it shares"):
     // Retention (§3) is a DELETE on `snapshot`. If any of these did not cascade, GC would
@@ -146,7 +180,10 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
       rows.consumes(library, snapshot)
 
       database.withConnection: connection =>
-        val _ = connection.exec("INSERT INTO snapshot_warning (snapshot_id, kind, detail) VALUES (?, 'blob_sha_mismatch', 'dirty tree')", snapshot)
+        val _ = connection.exec(
+          "INSERT INTO snapshot_warning (snapshot_id, kind, detail) VALUES (?, 'blob_sha_mismatch', 'dirty tree')",
+          snapshot
+        )
         val _ = connection.exec("DELETE FROM snapshot WHERE id = ?", snapshot)
 
         def remaining(table: String, column: String = "snapshot_id"): Long =
@@ -161,7 +198,10 @@ object SchemaInvariantsSuite extends SimpleIOSuite:
         expect.same(0L, remaining("snapshot_warning"))
         // The shared vocabulary survives: another repo's reference to Integer# still
         // resolves, and `package` itself is not snapshot-owned.
-        expect.same(2L, connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred))
+        expect.same(
+          2L,
+          connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred)
+        )
         expect.same(1L, connection.count("SELECT count(*) FROM package WHERE id = ?", library))
 
   pureTest("a repository's postings live in exactly one partition"):

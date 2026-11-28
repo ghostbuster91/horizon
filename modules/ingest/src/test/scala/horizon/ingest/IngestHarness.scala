@@ -2,10 +2,11 @@ package horizon.ingest
 
 import cats.effect.IO
 import fs2.Stream
-import horizon.db.*
-import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, ToolInfo}
 import skunk.*
 import skunk.implicits.*
+
+import horizon.db.*
+import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, ToolInfo}
 
 /** Boots a database, runs an ingest, and reads the result back.
   *
@@ -68,7 +69,11 @@ object IngestHarness:
       metadata = metadata
     )
 
-  def metadata(tool: String = "scip-java", version: String = "0.10.0", root: String = "file:///build/repo/"): ScipMetadata =
+  def metadata(
+      tool: String = "scip-java",
+      version: String = "0.10.0",
+      root: String = "file:///build/repo/"
+  ): ScipMetadata =
     ScipMetadata(projectRoot = root, tool = ToolInfo(tool, version))
 
 /** One ingest, shared by a suite through weaver's `sharedResource`. */

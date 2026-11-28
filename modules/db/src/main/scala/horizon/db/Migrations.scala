@@ -1,9 +1,9 @@
 package horizon.db
 
+import javax.sql.DataSource
+
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.FlywayException
-
-import javax.sql.DataSource
 
 /** Applies the SQL migrations in `db/migration` to a Postgres database.
   *

@@ -1,11 +1,12 @@
 package horizon.ingest
 
 import cats.effect.{IO, Resource}
-import horizon.db.*
-import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 import skunk.codec.all.*
 import skunk.implicits.*
 import weaver.IOSuite
+
+import horizon.db.*
+import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** Ingests the real aggregated index into a real database and checks what landed.
   *
@@ -46,7 +47,9 @@ object SnapshotIngestSuite extends IOSuite:
 
   private val globalDefinitions: Int =
     index.documents
-      .map(_.occurrences.count(occurrence => occurrence.isDefinition && isGlobal(occurrence.symbol)))
+      .map(
+        _.occurrences.count(occurrence => occurrence.isDefinition && isGlobal(occurrence.symbol))
+      )
       .sum
 
   private val distinctPostings: Int =
@@ -79,10 +82,10 @@ object SnapshotIngestSuite extends IOSuite:
     // End to end for tier 2: the bytes in object storage are the ones the format
     // round-trips (spec §3), reachable from the row that names them.
     for
-      uri      <- harness.one(
-                    sql"""SELECT occurrence_blob_uri FROM document
+      uri <- harness.one(
+               sql"""SELECT occurrence_blob_uri FROM document
                            WHERE relative_path LIKE '%minimized/Methods.java'""".query(text)
-                  )
+             )
       contents <- harness.objects.blobAt(uri)
     yield expect.all(
       contents.occurrences.size == 48,
@@ -120,13 +123,23 @@ object SnapshotIngestSuite extends IOSuite:
                WHERE s.symbol_text = 'scip-java maven . . minimized/Methods#'"""
           .query(int4 *: int4 *: int4 *: int4 *: int4 *: int4 *: text.opt *: _text)
       )
-      .map: (startLine, startCharacter, endLine, endCharacter, enclosingLine, enclosingCharacter, signature, docs) =>
-        expect.all(
-          (startLine, startCharacter, endLine, endCharacter) == (2, 13, 2, 20),
-          (enclosingLine, enclosingCharacter) == (2, 1),
-          signature == Some("public class Methods"),
-          docs.flattenTo(List) == Nil
-        )
+      .map:
+        (
+            startLine,
+            startCharacter,
+            endLine,
+            endCharacter,
+            enclosingLine,
+            enclosingCharacter,
+            signature,
+            docs
+        ) =>
+          expect.all(
+            (startLine, startCharacter, endLine, endCharacter) == (2, 13, 2, 20),
+            (enclosingLine, enclosingCharacter) == (2, 1),
+            signature == Some("public class Methods"),
+            docs.flattenTo(List) == Nil
+          )
 
   test("postings carry the version-stripped key the cross-repo query joins on"): ingested =>
     val harness = ingested.harness
@@ -142,7 +155,7 @@ object SnapshotIngestSuite extends IOSuite:
       .map(expect.same(0L, _))
 
   test("a reference count is the number of occurrences in that file"): ingested =>
-    val harness = ingested.harness
+    val harness  = ingested.harness
     val expected = index.documents
       .find(_.relativePath.endsWith("minimized/Methods.java"))
       .map(_.occurrences.count(_.symbol == "scip-java maven jdk 21 java/lang/String#"))
@@ -180,7 +193,8 @@ object SnapshotIngestSuite extends IOSuite:
                 JOIN symbol f ON f.id = r.from_symbol_id
                 JOIN symbol t ON t.id = r.to_symbol_id
                WHERE f.symbol_text = 'scip-java maven . . minimized/Overrides#Child#stuff().'
-                 AND t.symbol_text = 'scip-java maven . . minimized/Overrides#stuff().'""".query(int2)
+                 AND t.symbol_text = 'scip-java maven . . minimized/Overrides#stuff().'"""
+          .query(int2)
       )
       // is_reference | is_implementation — an override is both (notes §13).
       .map(expect.same(3.toShort, _))
@@ -212,7 +226,10 @@ object SnapshotIngestSuite extends IOSuite:
   test("the snapshot ends up ready, and that is the only state reads accept"): ingested =>
     val harness = ingested.harness
     harness
-      .one(sql"SELECT status, indexed_at IS NOT NULL FROM snapshot".query(Codecs.snapshotStatus *: bool))
+      .one(
+        sql"SELECT status, indexed_at IS NOT NULL FROM snapshot"
+          .query(Codecs.snapshotStatus *: bool)
+      )
       .map: (status, indexed) =>
         expect.all(status == SnapshotStatus.Ready, indexed)
 
@@ -221,17 +238,17 @@ object SnapshotIngestSuite extends IOSuite:
     // The join between modules: what ingest stored has to be exactly what `SymbolKeys.of`
     // produces for that symbol and that repository, or no cross-repo lookup will ever
     // match (spec §2).
-    val text = "scip-java maven jdk 21 java/lang/String#"
+    val text   = "scip-java maven jdk 21 java/lang/String#"
     val parsed = ScipSymbol.parse(text) match
       case Right(global: ScipSymbol.Global) => global
       case other                            => unexpected(s"unparsed: $other")
     for
       repo <- harness.one(sql"SELECT id FROM repo".query(Codecs.repoId))
       row  <- harness.one(
-                sql"""SELECT symbol_hash, symbol_key, is_sentinel_package FROM symbol
+               sql"""SELECT symbol_hash, symbol_key, is_sentinel_package FROM symbol
                        WHERE symbol_text = 'scip-java maven jdk 21 java/lang/String#'"""
-                  .query(Codecs.digest128 *: Codecs.digest128 *: bool)
-              )
+                 .query(Codecs.digest128 *: Codecs.digest128 *: bool)
+             )
     yield
       val (hash, key, sentinel) = row
       val expected              = SymbolKeys.of(parsed, RepoId(repo))
@@ -247,12 +264,12 @@ object SnapshotIngestSuite extends IOSuite:
     // database, because it is the one case that changes what ingest writes.
     val missing = index.documents.head.relativePath
     for
-      harness  <- IngestHarness.create("ingest_dirty")
-      summary  <- harness.ingest(
-                    IngestHarness.request(name = "dirty"),
-                    index.documents,
-                    GitMissing(missing)
-                  )
+      harness <- IngestHarness.create("ingest_dirty")
+      summary <- harness.ingest(
+                   IngestHarness.request(name = "dirty"),
+                   index.documents,
+                   GitMissing(missing)
+                 )
       status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
       warnings <- harness.query(sql"SELECT kind, detail FROM snapshot_warning".query(text *: text))
       noSha    <- harness.count("document WHERE git_blob_sha IS NULL")

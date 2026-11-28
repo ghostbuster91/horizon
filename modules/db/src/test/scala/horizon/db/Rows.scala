@@ -1,8 +1,8 @@
 package horizon.db
 
-import horizon.scip.{RepoId, ScipSymbol, SymbolKeys}
-
 import java.sql.Connection
+
+import horizon.scip.{RepoId, ScipSymbol, SymbolKeys}
 
 /** Inserts rows, so the tests can spend their lines on the property being checked.
   *
@@ -60,7 +60,7 @@ final class Rows(connection: Connection):
   def symbol(symbolText: String, repoId: Long): Long =
     val global = ScipSymbol.parse(symbolText) match
       case Right(g: ScipSymbol.Global) => g
-      case other => throw AssertionError(s"not a global symbol: $symbolText ($other)")
+      case other                       => throw AssertionError(s"not a global symbol: $symbolText ($other)")
     val keys = SymbolKeys.of(global, RepoId(repoId))
     connection.insertId(
       """INSERT INTO symbol

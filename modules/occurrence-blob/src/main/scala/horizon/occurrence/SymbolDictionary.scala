@@ -52,7 +52,9 @@ private[occurrence] object SymbolDictionary:
       local.enclosingSymbol.foreach(seen)
       local.relationships.foreach(relationship => seen(relationship.symbol))
 
-    SymbolDictionary(counts.toVector.sortBy((symbol, count) => (-count, symbol)).map((symbol, _) => symbol))
+    SymbolDictionary(
+      counts.toVector.sortBy((symbol, count) => (-count, symbol)).map((symbol, _) => symbol)
+    )
 
   /** Which of a document's symbols belong to the blob at all. Exposed for the encoder's
     * sanity check; see [[OccurrenceBlobContents.of]] for the split itself.

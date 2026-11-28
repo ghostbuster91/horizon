@@ -103,10 +103,10 @@ object ScipSymbol:
       (name, afterName)       <- readField(text, afterManager, "package name")
       (version, afterVersion) <- readField(text, afterName, "package version")
       descriptors             <- Either.cond(
-                                   afterVersion < text.length,
-                                   text.substring(afterVersion),
-                                   ScipSymbolError.EmptyDescriptors(text)
-                                 )
+                       afterVersion < text.length,
+                       text.substring(afterVersion),
+                       ScipSymbolError.EmptyDescriptors(text)
+                     )
     yield Global(text, scheme, manager, name, version, descriptors)
 
   /** Reads one space-delimited coordinate field, honouring the backtick quoting that

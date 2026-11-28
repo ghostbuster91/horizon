@@ -27,8 +27,8 @@ enum OccurrenceBlobError:
   case Malformed(detail: String)
 
   def message: String = this match
-    case NotABlob                => "not a Horizon occurrence blob (bad magic)"
-    case UnsupportedVersion(v)   =>
+    case NotABlob              => "not a Horizon occurrence blob (bad magic)"
+    case UnsupportedVersion(v) =>
       s"occurrence blob is format version $v; this build understands ${OccurrenceBlob.FormatVersion}"
     case UnsupportedCodec(codec) => s"occurrence blob uses unknown compression codec $codec"
     case Malformed(detail)       => s"malformed occurrence blob: $detail"

@@ -1,12 +1,12 @@
 package horizon.scip.index
-import weaver.{Expectations, SimpleIOSuite}
+import java.io.ByteArrayInputStream
+
+import scala.annotation.nowarn
+import scala.jdk.CollectionConverters.*
 
 import com.google.protobuf.{CodedInputStream, WireFormat}
 import org.scip_code.scip as wire
-
-import java.io.ByteArrayInputStream
-import scala.annotation.nowarn
-import scala.jdk.CollectionConverters.*
+import weaver.{Expectations, SimpleIOSuite}
 
 /** Spec §8, item 4: confirm the stream layout by parsing a real `index.scip`
   * incrementally and checking it against a whole-message parse.
@@ -30,7 +30,7 @@ object StreamLayoutSuite extends SimpleIOSuite:
   pureTest("the file is one metadata message followed by one message per document"):
     // Protobuf's repeated-field merge semantics hide this: the concatenation parses as a
     // single Index either way. Walking the top-level tags is the only way to see it.
-    val in = CodedInputStream.newInstance(bytes)
+    val in     = CodedInputStream.newInstance(bytes)
     val fields = Iterator
       .continually(in.readTag())
       .takeWhile(_ != 0)
@@ -66,19 +66,30 @@ object StreamLayoutSuite extends SimpleIOSuite:
     val byPath = streamed.documents.map(document => document.relativePath -> document).toMap
     forEach(whole.getDocumentsList.asScala.toList): expected =>
       val actual = byPath.getOrElse(expected.getRelativePath, unexpected("missing document"))
-      forEach(expected.getOccurrencesList.asScala.toList.zip(actual.occurrences)): (wireOccurrence, mapped) =>
-        val range =
-          if wireOccurrence.hasSingleLineRange then
-            val single = wireOccurrence.getSingleLineRange
-            ScipRange(single.getLine, single.getStartCharacter, single.getLine, single.getEndCharacter)
-          else
-            val multi = wireOccurrence.getMultiLineRange
-            ScipRange(multi.getStartLine, multi.getStartCharacter, multi.getEndLine, multi.getEndCharacter)
-        expect.all(
-          wireOccurrence.getSymbol == mapped.symbol,
-          wireOccurrence.getSymbolRoles == mapped.symbolRoles,
-          range == mapped.range
-        )
+      forEach(expected.getOccurrencesList.asScala.toList.zip(actual.occurrences)):
+        (wireOccurrence, mapped) =>
+          val range =
+            if wireOccurrence.hasSingleLineRange then
+              val single = wireOccurrence.getSingleLineRange
+              ScipRange(
+                single.getLine,
+                single.getStartCharacter,
+                single.getLine,
+                single.getEndCharacter
+              )
+            else
+              val multi = wireOccurrence.getMultiLineRange
+              ScipRange(
+                multi.getStartLine,
+                multi.getStartCharacter,
+                multi.getEndLine,
+                multi.getEndCharacter
+              )
+          expect.all(
+            wireOccurrence.getSymbol == mapped.symbol,
+            wireOccurrence.getSymbolRoles == mapped.symbolRoles,
+            range == mapped.range
+          )
 
   pureTest("no occurrence uses the packed range field (notes §6)"):
     // Our fork never writes it and its own reader throws on an untyped occurrence. The
@@ -101,10 +112,13 @@ object StreamLayoutSuite extends SimpleIOSuite:
     val shard = Fixtures.bytes("Methods.java.shard.scip")
     expect.same(false, wire.Index.parseFrom(shard).hasMetadata)
     expect.same(1, wire.Index.parseFrom(shard).getDocumentsCount)
-    expect.same(Some(ScipIndexError.NotAnAggregatedIndex), ScipIndexReader.open(ByteArrayInputStream(shard)).left.toOption)
+    expect.same(
+      Some(ScipIndexError.NotAnAggregatedIndex),
+      ScipIndexReader.open(ByteArrayInputStream(shard)).left.toOption
+    )
 
   pureTest("a shard's symbols are unqualified, which is why refusing it is the right call"):
-    val shard = wire.Index.parseFrom(Fixtures.bytes("Methods.java.shard.scip"))
+    val shard   = wire.Index.parseFrom(Fixtures.bytes("Methods.java.shard.scip"))
     val symbols = shard.getDocuments(0).getOccurrencesList.asScala.map(_.getSymbol).distinct
     expect(symbols.exists(_ == "minimized/Methods#"))
     expect(!symbols.exists(_.startsWith("scip-java ")))

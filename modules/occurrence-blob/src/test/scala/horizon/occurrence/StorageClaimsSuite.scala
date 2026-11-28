@@ -1,9 +1,9 @@
 package horizon.occurrence
+import java.nio.charset.StandardCharsets.UTF_8
+
 import weaver.{Expectations, SimpleIOSuite}
 
 import horizon.scip.index.Fixtures
-
-import java.nio.charset.StandardCharsets.UTF_8
 
 /** Spec §8, item 3: validate the tier-1 compression claim, and measure the
   * symbol-dictionary win on one large document.

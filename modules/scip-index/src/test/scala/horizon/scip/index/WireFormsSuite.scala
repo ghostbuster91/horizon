@@ -1,12 +1,12 @@
 package horizon.scip.index
-import weaver.{Expectations, SimpleIOSuite}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream}
+
+import scala.annotation.nowarn
+import scala.jdk.CollectionConverters.*
 
 import com.google.protobuf.UnknownFieldSet
 import org.scip_code.scip as wire
-
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream}
-import scala.annotation.nowarn
-import scala.jdk.CollectionConverters.*
+import weaver.{Expectations, SimpleIOSuite}
 
 /** The cases a real scip-java index cannot produce, assembled from the same generated
   * classes the aggregator writes with.
@@ -30,14 +30,16 @@ object WireFormsSuite extends SimpleIOSuite:
 
   pureTest("a packed enclosing range decodes too"):
     val occurrence = withPackedEnclosingRange(packedRange(Seq(4, 2, 9)), Seq(4, 0, 12, 1))
-    val document = read(metadata, documentOf("Foo.java", occurrence))
+    val document   = read(metadata, documentOf("Foo.java", occurrence))
     expect.same(Some(ScipRange(4, 0, 12, 1)), document.occurrences.head.enclosingRange)
 
   pureTest("the typed oneof wins over a packed field, if an indexer ever writes both"):
     // Our fork's own reader treats the typed form as authoritative and the packed field
     // as vestigial (notes §6). Agreeing with it is cheaper than deciding which is right.
     val occurrence = packedRange(Seq(1, 1, 1)).toBuilder
-      .setSingleLineRange(wire.SingleLineRange.newBuilder.setLine(8).setStartCharacter(2).setEndCharacter(5))
+      .setSingleLineRange(
+        wire.SingleLineRange.newBuilder.setLine(8).setStartCharacter(2).setEndCharacter(5)
+      )
       .build
     val document = read(metadata, documentOf("Foo.java", occurrence))
     expect.same(ScipRange(8, 2, 8, 5), document.occurrences.head.range)
@@ -46,7 +48,15 @@ object WireFormsSuite extends SimpleIOSuite:
     // scip-java throws here; so do we, in effect. Dropping the occurrence would cost one
     // position its navigation, and a user cannot tell that apart from Horizon being wrong.
     val bare = wire.Occurrence.newBuilder.setSymbol("scip-java maven . . Foo#bar().").build
-    expect.same(ScipIndexError.UnreadableRange( path = "Foo.java", occurrenceIndex = 0, symbol = "scip-java maven . . Foo#bar().", detail = "no typed range and no packed range" ), readError(metadata, documentOf("Foo.java", bare)))
+    expect.same(
+      ScipIndexError.UnreadableRange(
+        path = "Foo.java",
+        occurrenceIndex = 0,
+        symbol = "scip-java maven . . Foo#bar().",
+        detail = "no typed range and no packed range"
+      ),
+      readError(metadata, documentOf("Foo.java", bare))
+    )
 
   pureTest("a packed range of the wrong arity names the position it was at"):
     val error = readError(metadata, documentOf("Foo.java", packedRange(Seq(1, 2))))
@@ -58,7 +68,10 @@ object WireFormsSuite extends SimpleIOSuite:
       case other => unexpected(s"expected UnreadableRange, got $other")
 
   pureTest("a document with no relative_path is refused"):
-    expect.same(ScipIndexError.DocumentWithoutPath, readError(metadata, documentOf("", packedRange(Seq(0, 0, 1)))))
+    expect.same(
+      ScipIndexError.DocumentWithoutPath,
+      readError(metadata, documentOf("", packedRange(Seq(0, 0, 1))))
+    )
 
   pureTest("documents keep their position in the stream when one fails"):
     // The failing document is the third, and the error must not be reported as if the
@@ -71,7 +84,12 @@ object WireFormsSuite extends SimpleIOSuite:
     )
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
     expect.same(Right(Some("B.java")), reader.nextDocument().map(_.map(_.relativePath)))
-    expect.same(Some("C.java: occurrence 0 of `local 0` has no readable range (no typed range and no packed range)"), reader.nextDocument().left.toOption.map(_.message))
+    expect.same(
+      Some(
+        "C.java: occurrence 0 of `local 0` has no readable range (no typed range and no packed range)"
+      ),
+      reader.nextDocument().left.toOption.map(_.message)
+    )
 
   pureTest("a failure is terminal rather than something a caller can read past"):
     // After a parse error the cursor is somewhere inside a message, and bytes from there
@@ -93,7 +111,10 @@ object WireFormsSuite extends SimpleIOSuite:
     expect.same(Some(ScipIndexError.MultipleMetadata), reader.nextDocument().left.toOption)
 
   pureTest("an index with no messages at all is named as such"):
-    expect.same(Some(ScipIndexError.EmptyIndex), ScipIndexReader.open(ByteArrayInputStream(Array.empty)).left.toOption)
+    expect.same(
+      Some(ScipIndexError.EmptyIndex),
+      ScipIndexReader.open(ByteArrayInputStream(Array.empty)).left.toOption
+    )
 
   pureTest("a metadata-only index is valid and simply has no documents"):
     // `scip-java aggregate --allow-empty-index` produces exactly this.
@@ -107,7 +128,9 @@ object WireFormsSuite extends SimpleIOSuite:
 
   pureTest("external_symbols are counted rather than parsed (notes §2)"):
     val populated = wire.Index.newBuilder
-      .addExternalSymbols(wire.SymbolInformation.newBuilder.setSymbol("scip-java maven jdk 21 java/lang/String#"))
+      .addExternalSymbols(
+        wire.SymbolInformation.newBuilder.setSymbol("scip-java maven jdk 21 java/lang/String#")
+      )
       .build
     val reader = open(metadata, populated, documentOf("A.java", packedRange(Seq(0, 0, 1))))
     expect.same(Right(Some("A.java")), reader.nextDocument().map(_.map(_.relativePath)))
@@ -130,7 +153,7 @@ object WireFormsSuite extends SimpleIOSuite:
     val bytes = ByteArrayOutputStream()
     metadata.writeTo(bytes)
     documentOf("A.java", packedRange(Seq(0, 0, 1))).writeTo(bytes)
-    bytes.write(Array[Byte](0x12, 0x7f, 0x01))  // field 2, length 127, one byte of payload
+    bytes.write(Array[Byte](0x12, 0x7f, 0x01)) // field 2, length 127, one byte of payload
     val reader = ScipIndexReader.open(ByteArrayInputStream(bytes.toByteArray)) match
       case Right(reader) => reader
       case Left(error)   => unexpected(error.message)
@@ -141,12 +164,16 @@ object WireFormsSuite extends SimpleIOSuite:
     // Every field read this way is nullable in Postgres (spec §3), and an empty display
     // name is not a display name.
     val occurrence = packedRange(Seq(0, 0, 1))
-    val document = wire.Index.newBuilder
+    val document   = wire.Index.newBuilder
       .addDocuments(
         wire.Document.newBuilder
           .setRelativePath("A.java")
           .addOccurrences(occurrence)
-          .addSymbols(wire.SymbolInformation.newBuilder.setSymbol("scip-java maven . . A#").setKind(wire.SymbolInformation.Kind.Class))
+          .addSymbols(
+            wire.SymbolInformation.newBuilder
+              .setSymbol("scip-java maven . . A#")
+              .setKind(wire.SymbolInformation.Kind.Class)
+          )
       )
       .build
     val read = this.read(metadata, document)
@@ -167,7 +194,11 @@ object WireFormsSuite extends SimpleIOSuite:
         wire.Document.newBuilder
           .setRelativePath("A.java")
           .addOccurrences(packedRange(Seq(0, 0, 1)))
-          .addSymbols(wire.SymbolInformation.newBuilder.setSymbol("scip-java maven . . A#").setKindValue(31337))
+          .addSymbols(
+            wire.SymbolInformation.newBuilder
+              .setSymbol("scip-java maven . . A#")
+              .setKindValue(31337)
+          )
       )
       .build
     expect.same(31337, read(metadata, document).symbols.head.kindNum)
