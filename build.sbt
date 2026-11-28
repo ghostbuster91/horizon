@@ -32,6 +32,13 @@ ThisBuild / scalacOptions ++= Seq(
 // assertions do.
 lazy val weaver = "org.typelevel" %% "weaver-cats" % "0.13.1" % Test
 
+// scodec for binary formats. scodec-bits alone in modules/scip, which stays otherwise
+// dependency-free: it is a single jar with no transitive dependencies, and `ByteVector`
+// is what makes the digest pre-images readable as values rather than as a sequence of
+// writes into a mutable buffer.
+lazy val scodecBits = "org.scodec" %% "scodec-bits" % "1.2.5"
+lazy val scodecCore = "org.scodec" %% "scodec-core" % "2.3.3"
+
 // cats-effect and Skunk, chosen for the query layer; see modules/db.
 lazy val skunkVersion = "1.0.0"
 
@@ -50,7 +57,7 @@ lazy val scip = (project in file("modules/scip"))
   .settings(
     name := "horizon-scip",
     javacOptions ++= Seq("--release", "21"),
-    libraryDependencies += weaver
+    libraryDependencies ++= Seq(scodecBits, weaver)
   )
 
 // The streaming reader for aggregated `index.scip` files (notes §1, §6).
@@ -116,9 +123,8 @@ lazy val db = (project in file("modules/db"))
 // persisted format and changing it is a migration. Depends on scip-index for the shape of
 // an occurrence and on scip for telling a `local N` apart from a global symbol.
 //
-// protobuf-java is declared explicitly even though scip-index already brings it: this
-// module uses only its varint and length-prefixed-string codecs, which is a different
-// dependency from "the SCIP schema" and should survive scip-index changing its mind.
+// The body is a scodec codec rather than hand-rolled byte writes: one description for
+// both directions, and a corrupt blob fails inside the codec instead of inside a loop.
 // The `test->test` edge is for the real aggregated index committed under scip-index's test
 // resources: this format's whole job is to survive a round trip of what the indexer
 // actually emits, and a second copy of that fixture would be 97 KB of guaranteed drift.
@@ -127,8 +133,8 @@ lazy val occurrenceBlob = (project in file("modules/occurrence-blob"))
   .settings(
     name := "horizon-occurrence-blob",
     libraryDependencies ++= Seq(
-      "com.github.luben"    % "zstd-jni"      % "1.5.7-29",
-      "com.google.protobuf" % "protobuf-java" % "4.34.2",
+      "com.github.luben" % "zstd-jni" % "1.5.7-29",
+      scodecCore,
       weaver
     )
   )
@@ -152,6 +158,7 @@ lazy val ingest = (project in file("modules/ingest"))
     Test / fork := true,
     libraryDependencies ++= Seq(
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      scodecBits,
       weaver
     )
   )

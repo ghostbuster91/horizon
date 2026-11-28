@@ -2,10 +2,8 @@ package horizon.scip.index
 
 import java.io.InputStream
 
-import scala.annotation.nowarn
+import scala.annotation.{nowarn, tailrec}
 import scala.jdk.CollectionConverters.*
-import scala.util.boundary
-import scala.util.boundary.break
 
 import com.google.protobuf.{CodedInputStream, InvalidProtocolBufferException, WireFormat}
 import org.scip_code.scip as wire
@@ -96,17 +94,19 @@ object ScipIndexReader {
     */
   def readAll(in: InputStream): Either[ScipIndexError, ScipIndex] =
     open(in).flatMap { reader =>
-      boundary {
-        val documents = Vector.newBuilder[ScipDocument]
-        var reading   = true
-        while reading do
-          reader.nextDocument() match {
-            case Right(Some(document)) => val _ = documents.addOne(document)
-            case Right(None)           => reading = false
-            case Left(error)           => break(Left(error))
-          }
-        Right(ScipIndex(reader.metadata, documents.result(), reader.externalSymbolCount))
-      }
+      drain(reader, Vector.empty)
+        .map(documents => ScipIndex(reader.metadata, documents, reader.externalSymbolCount))
+    }
+
+  @tailrec
+  private def drain(
+      reader: ScipIndexReader,
+      collected: Vector[ScipDocument]
+  ): Either[ScipIndexError, Vector[ScipDocument]] =
+    reader.nextDocument() match {
+      case Right(Some(document)) => drain(reader, collected :+ document)
+      case Right(None)           => Right(collected)
+      case Left(error)           => Left(error)
     }
 }
 
@@ -128,38 +128,49 @@ private final class Frames(source: CodedInputStream) {
 
   def externalSymbolCount: Int = external
 
-  def next(): Either[ScipIndexError, Frame] =
-    ScipWire.catching {
-      var frame: Frame = Frame.End
-      var scanning     = true
-      while scanning do {
-        val tag = source.readTag()
-        if tag == 0 then scanning = false
-        else
-          WireFormat.getTagFieldNumber(tag) match {
-            case Frames.MetadataField =>
-              frame = Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray()))
-              scanning = false
-            case Frames.DocumentsField =>
-              frame = Frame.Document(wire.Document.parseFrom(source.readByteArray()))
-              scanning = false
-            case Frames.ExternalSymbolsField =>
-              external += 1
-              val _ = source.skipField(tag)
-            // An unknown top-level field is skipped rather than refused: the schema is
-            // versioned by someone else, and refusing to ingest an index because it grew
-            // a field we have no use for would be the worst possible failure mode.
-            case _ => val _ = source.skipField(tag)
-          }
-        // `setSizeLimit` is a budget on *total* bytes read, not per message, and it
-        // defaults to Int.MaxValue — so without this an index larger than 2 GiB would
-        // fail partway through for no reason that looks like the real one. Rebasing the
-        // counter after each top-level message makes the cap per-document instead. Only
-        // sound at the top level, where no `pushLimit` is active.
-        source.resetSizeCounter()
+  def next(): Either[ScipIndexError, Frame] = ScipWire.catching(scan())
+
+  /** Skips whatever is not a message we read, and stops at the first one that is.
+    *
+    * Recursive rather than a loop with two mutable cursors: the only thing that changes
+    * between steps is the decoder's own position, which belongs to the decoder.
+    */
+  @tailrec
+  private def scan(): Frame = {
+    val tag = source.readTag()
+    if (tag == 0) Frame.End
+    else {
+      val frame =
+        WireFormat.getTagFieldNumber(tag) match {
+          case Frames.MetadataField =>
+            Some(Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray())))
+          case Frames.DocumentsField =>
+            Some(Frame.Document(wire.Document.parseFrom(source.readByteArray())))
+          case Frames.ExternalSymbolsField =>
+            external += 1
+            val _ = source.skipField(tag)
+            None
+          // An unknown top-level field is skipped rather than refused: the schema is
+          // versioned by someone else, and refusing to ingest an index because it grew a
+          // field we have no use for would be the worst possible failure mode.
+          case _ =>
+            val _ = source.skipField(tag)
+            None
+        }
+
+      // `setSizeLimit` is a budget on *total* bytes read, not per message, and it defaults
+      // to Int.MaxValue — so without this an index larger than 2 GiB would fail partway
+      // through for no reason that looks like the real one. Rebasing the counter after each
+      // top-level message makes the cap per-document instead. Only sound at the top level,
+      // where no `pushLimit` is active.
+      source.resetSizeCounter()
+
+      frame match {
+        case Some(found) => found
+        case None        => scan()
       }
-      frame
     }
+  }
 }
 
 private object Frames {
@@ -198,25 +209,34 @@ private object ScipWire {
       tool = ToolInfo(m.getToolInfo.getName, m.getToolInfo.getVersion)
     )
 
-  def document(d: wire.Document): Either[ScipIndexError, ScipDocument] =
-    boundary {
-      val path = d.getRelativePath
-      if path.isEmpty then break(Left(ScipIndexError.DocumentWithoutPath))
-      val occurrences = d.getOccurrencesList.asScala.toVector.zipWithIndex.map { (o, at) =>
-        occurrence(path, at, o) match {
-          case Right(mapped) => mapped
-          case Left(error)   => break(Left(error))
-        }
-      }
-      Right(
-        ScipDocument(
-          relativePath = path,
-          language = optional(d.getLanguage),
-          occurrences = occurrences,
-          symbols = d.getSymbolsList.asScala.toVector.map(symbolInformation),
-          text = optional(d.getText)
-        )
-      )
+  def document(document: wire.Document): Either[ScipIndexError, ScipDocument] = {
+    val path = document.getRelativePath
+    for {
+      _           <- Either.cond(path.nonEmpty, (), ScipIndexError.DocumentWithoutPath)
+      occurrences <- traverse(document.getOccurrencesList.asScala.toVector.zipWithIndex) {
+                       (wireOccurrence, at) => occurrence(path, at, wireOccurrence)
+                     }
+    } yield ScipDocument(
+      relativePath = path,
+      language = optional(document.getLanguage),
+      occurrences = occurrences,
+      symbols = document.getSymbolsList.asScala.toVector.map(symbolInformation),
+      text = optional(document.getText)
+    )
+  }
+
+  /** Stops at the first occurrence that will not decode, because a document missing one
+    * position is a document whose navigation is wrong rather than incomplete — see
+    * [[ScipIndexError.UnreadableRange]].
+    */
+  private def traverse[A, B](
+      values: Vector[A]
+  )(f: A => Either[ScipIndexError, B]): Either[ScipIndexError, Vector[B]] =
+    values.foldLeft[Either[ScipIndexError, Vector[B]]](Right(Vector.empty)) { (acc, value) =>
+      for {
+        done   <- acc
+        mapped <- f(value)
+      } yield done :+ mapped
     }
 
   private def occurrence(

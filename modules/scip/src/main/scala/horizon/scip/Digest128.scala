@@ -2,6 +2,8 @@ package horizon.scip
 
 import java.security.MessageDigest
 
+import scodec.bits.ByteVector
+
 /** A 128-bit digest, carried as two longs rather than a byte array so that equality,
   * hashing and ordering come for free and nothing ever needs a defensive copy.
   *
@@ -14,16 +16,10 @@ import java.security.MessageDigest
 final case class Digest128(hi: Long, lo: Long) {
 
   /** Big-endian, 16 bytes — the form that goes into a Postgres `bytea`. */
-  def toBytes: Array[Byte] = {
-    val out = new Array[Byte](16)
-    var k   = 0
-    while k < 8 do {
-      out(k) = ((hi >>> ((7 - k) * 8)) & 0xff).toByte
-      out(k + 8) = ((lo >>> ((7 - k) * 8)) & 0xff).toByte
-      k += 1
-    }
-    out
-  }
+  def bytes: ByteVector = ByteVector.fromLong(hi) ++ ByteVector.fromLong(lo)
+
+  /** For the JDBC and protobuf boundaries, which both want an array. */
+  def toBytes: Array[Byte] = bytes.toArray
 
   def toHex: String = f"$hi%016x$lo%016x"
 
@@ -32,16 +28,22 @@ final case class Digest128(hi: Long, lo: Long) {
 
 object Digest128 {
 
-  /** Reads back what [[Digest128.toBytes]] wrote — a `bytea` out of Postgres.
+  /** The persisted width, in bytes. */
+  val Width: Int = 16
+
+  /** Reads back what [[Digest128.bytes]] wrote — a `bytea` out of Postgres.
     *
     * Returns the width it found rather than throwing, because the caller is decoding a
     * database row: a stored digest of the wrong width means the row was written by
     * something that disagreed with the schema's `octet_length` check, and that is worth a
     * message naming the width.
     */
+  def fromBytes(bytes: ByteVector): Either[String, Digest128] =
+    if bytes.size == Width then Right(Digest128(bytes.take(8).toLong(), bytes.drop(8).toLong()))
+    else Left(s"a 128-bit digest is $Width bytes, got ${bytes.size}")
+
   def fromBytes(bytes: Array[Byte]): Either[String, Digest128] =
-    if bytes.length == 16 then Right(Digest128(longAt(bytes, 0), longAt(bytes, 8)))
-    else Left(s"a 128-bit digest is 16 bytes, got ${bytes.length}")
+    fromBytes(ByteVector.view(bytes))
 
   /** SHA-256 truncated to its leading 128 bits.
     *
@@ -50,18 +52,8 @@ object Digest128 {
     * JVM versions and machines, and they must not be cheap to collide on purpose, since
     * a chosen collision would be a way to redirect another repository's navigation.
     */
-  def sha256(bytes: Array[Byte]): Digest128 = {
-    val d = MessageDigest.getInstance("SHA-256").digest(bytes)
-    Digest128(longAt(d, 0), longAt(d, 8))
-  }
-
-  private def longAt(bytes: Array[Byte], offset: Int): Long = {
-    var acc = 0L
-    var k   = 0
-    while k < 8 do {
-      acc = (acc << 8) | (bytes(offset + k) & 0xffL)
-      k += 1
-    }
-    acc
+  def sha256(bytes: ByteVector): Digest128 = {
+    val digest = ByteVector.view(MessageDigest.getInstance("SHA-256").digest(bytes.toArray))
+    Digest128(digest.take(8).toLong(), digest.slice(8, 16).toLong())
   }
 }

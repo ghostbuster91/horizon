@@ -1,8 +1,8 @@
 package horizon.occurrence
-import java.io.ByteArrayOutputStream
 
-import com.google.protobuf.CodedOutputStream
-import weaver.{Expectations, SimpleIOSuite}
+import scodec.bits.ByteVector
+import scodec.codecs.vint
+import weaver.SimpleIOSuite
 
 import horizon.scip.Digest128
 import horizon.scip.index.{Fixtures, ScipDocument, ScipOccurrence, ScipRange}
@@ -120,7 +120,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // re-upload be compared or deduplicated rather than assumed different, and it is why
     // the dictionary's frequency order has a lexicographic tie-break.
     val contents = OccurrenceBlobContents.of(document("minimized/InnerClasses.java"))
-    expect.same(OccurrenceBlob.encode(contents).toVector, OccurrenceBlob.encode(contents).toVector)
+    expect.same(OccurrenceBlob.encode(contents), OccurrenceBlob.encode(contents))
   }
 
   pureTest("input order does not change the output") {
@@ -128,7 +128,7 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // order within a document is not promised either, so the format canonicalizes it.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
     val shuffled = contents.copy(occurrences = contents.occurrences.reverse)
-    expect.same(OccurrenceBlob.encode(contents).toVector, OccurrenceBlob.encode(shuffled).toVector)
+    expect.same(OccurrenceBlob.encode(contents), OccurrenceBlob.encode(shuffled))
     expect.same(roundTrip(contents).occurrences, roundTrip(shuffled).occurrences)
   }
 
@@ -138,12 +138,12 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // does. If this test breaks, bump OccurrenceBlob.FormatVersion and plan a re-ingest —
     // blobs already in object storage were written by the old framing.
     val body = OccurrenceBlob.body(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same("262ff294c87be632c7a613d9fdb05419", Digest128.sha256(body).toHex)
+    expect.same("304211bb1a97c97399d782087481c74e", Digest128.sha256(body).toHex)
   }
 
   pureTest("the header is readable without decompressing anything") {
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    expect.same(OccurrenceBlob.Magic.toVector, blob.take(4).toVector)
+    expect.same(OccurrenceBlob.Magic, blob.take(4))
     expect.same(OccurrenceBlob.FormatVersion, blob(4))
     // zstd earned its place on this document.
     expect.same(1.toByte, blob(5))
@@ -186,17 +186,19 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
   }
 
   pureTest("something that is not a blob is refused, not guessed at") {
-    expect.same(Left(OccurrenceBlobError.NotABlob), OccurrenceBlob.decode(Array.fill[Byte](32)(7)))
+    expect.same(Left(OccurrenceBlobError.NotABlob), OccurrenceBlob.decode(ByteVector.fill(32)(7)))
     expect.same(
       Left(OccurrenceBlobError.Malformed("shorter than a header")),
-      OccurrenceBlob.decode(Array.empty)
+      OccurrenceBlob.decode(ByteVector.empty)
     )
   }
 
   pureTest("a blob from a newer format says so rather than reporting corruption") {
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    blob(4) = 99
-    expect.same(Left(OccurrenceBlobError.UnsupportedVersion(99)), OccurrenceBlob.decode(blob))
+    expect.same(
+      Left(OccurrenceBlobError.UnsupportedVersion(99)),
+      OccurrenceBlob.decode(blob.update(4, 99.toByte))
+    )
   }
 
   pureTest("a truncated blob is malformed, not a short occurrence list") {
@@ -204,76 +206,55 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
     // looks like a file with less code in it.
     val blob =
       OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/InnerClasses.java")))
-    val decoded = OccurrenceBlob.decode(blob.take(blob.length - 20))
+    val decoded = OccurrenceBlob.decode(blob.dropRight(20))
     expect(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]))
   }
 
   pureTest("a symbol ref outside the dictionary is caught") {
-    // Hand-framed, because a correct encoder cannot produce it — and a blob with a bit
+    // Framed by hand, because a correct encoder cannot produce it — and a blob with a bit
     // flipped in the wrong place must not resolve to whatever symbol that index happens
     // to hit.
-    val body   = ByteArrayOutputStream()
-    val writer = CodedOutputStream.newInstance(body)
-    writer.writeUInt32NoTag(1) // one dictionary entry
-    writer.writeStringNoTag("scip-java maven . . A#")
-    writer.writeUInt32NoTag(1)   // one occurrence
-    writer.writeUInt32NoTag(0)   // start line delta
-    writer.writeUInt32NoTag(0)   // start character
-    writer.writeUInt32NoTag(0)   // end line delta
-    writer.writeUInt32NoTag(1)   // end character
-    writer.writeUInt32NoTag(9)   // symbol ref — out of range
-    writer.writeUInt32NoTag(1)   // roles
-    writer.writeBoolNoTag(false) // no enclosing range
-    writer.writeUInt32NoTag(0)   // no locals
-    writer.flush()
-
-    val payload = body.toByteArray
-    val blob    = ByteArrayOutputStream()
-    blob.write(OccurrenceBlob.Magic)
-    blob.write(OccurrenceBlob.FormatVersion.toInt)
-    blob.write(0) // codec 0 = uncompressed
-    blob.write((payload.length >>> 24) & 0xff)
-    blob.write((payload.length >>> 16) & 0xff)
-    blob.write((payload.length >>> 8) & 0xff)
-    blob.write(payload.length & 0xff)
-    blob.write(payload)
-
+    val wire = WireBody(
+      symbols = Vector("scip-java maven . . A#"),
+      occurrences = Vector(
+        WireOccurrence(
+          range = WireRange(startLineDelta = 0, startCharacter = 0, lineSpan = 0, endCharacter = 1),
+          symbolRef = 9,
+          roles = 1,
+          enclosing = None
+        )
+      ),
+      locals = Vector.empty
+    )
     expect.same(
       Left(OccurrenceBlobError.Malformed("symbol ref 9 outside dictionary of 1")),
-      OccurrenceBlob.decode(blob.toByteArray)
+      OccurrenceBlob.decode(uncompressed(WireBody.codec.encode(wire).require.bytes))
     )
   }
+
+  pureTest("a corrupt count cannot make the decoder allocate the world") {
+    // Blobs arrive from object storage over the network, and spec §6 treats the read path
+    // as a denial-of-service surface. An element count from a flipped byte must fail on
+    // the bits that are not there rather than after reserving room for four billion
+    // occurrences — which is the scodec decoder's own behaviour, so the format no longer
+    // carries a bounds check of its own.
+    val payload = (vint.encode(0).require ++ vint.encode(Int.MaxValue).require).bytes
+    val decoded = OccurrenceBlob.decode(uncompressed(payload))
+    expect(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]))
+  }
+
+  /** A blob carrying `payload` with compression switched off, for the cases a correct
+    * encoder will not produce.
+    */
+  private def uncompressed(payload: ByteVector): ByteVector =
+    OccurrenceBlob.Magic ++
+      ByteVector(OccurrenceBlob.FormatVersion, 0) ++
+      ByteVector.fromInt(payload.size.toInt) ++
+      payload
 
   private def roundTrip(contents: OccurrenceBlobContents): OccurrenceBlobContents =
     OccurrenceBlob.decode(OccurrenceBlob.encode(contents)) match {
       case Right(decoded) => decoded
       case Left(error)    => unexpected(error.message)
     }
-
-  pureTest("a corrupt count cannot make the decoder allocate the world") {
-    // Blobs arrive from object storage over the network, and spec §6 treats the read path
-    // as a denial-of-service surface. A flipped byte in a count must fail immediately
-    // rather than after reserving room for four billion occurrences.
-    val body   = ByteArrayOutputStream()
-    val writer = CodedOutputStream.newInstance(body)
-    writer.writeUInt32NoTag(0)            // empty dictionary
-    writer.writeUInt32NoTag(Int.MaxValue) // ...and an occurrence count from a corrupt byte
-    writer.flush()
-
-    val payload = body.toByteArray
-    val blob    = ByteArrayOutputStream()
-    blob.write(OccurrenceBlob.Magic)
-    blob.write(OccurrenceBlob.FormatVersion.toInt)
-    blob.write(0) // codec 0 = uncompressed
-    blob.write((payload.length >>> 24) & 0xff)
-    blob.write((payload.length >>> 16) & 0xff)
-    blob.write((payload.length >>> 8) & 0xff)
-    blob.write(payload.length & 0xff)
-    blob.write(payload)
-
-    expect.same(
-      Left(OccurrenceBlobError.Malformed(s"occurrence count ${Int.MaxValue} exceeds the blob")),
-      OccurrenceBlob.decode(blob.toByteArray)
-    )
-  }
 }

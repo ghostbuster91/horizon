@@ -1,6 +1,7 @@
 package horizon.ingest
 
 import cats.effect.{IO, Ref}
+import scodec.bits.ByteVector
 
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
 
@@ -10,12 +11,12 @@ import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
   * write path records a URI that resolves to the bytes it wrote, which is also the only
   * promise ingest relies on.
   */
-final class InMemoryObjectStore(state: Ref[IO, Map[String, Array[Byte]]]) extends ObjectStore {
+final class InMemoryObjectStore(state: Ref[IO, Map[String, ByteVector]]) extends ObjectStore {
 
-  override def put(key: String, bytes: Array[Byte]): IO[String] =
+  override def put(key: String, bytes: ByteVector): IO[String] =
     state.update(_.updated(key, bytes)).as(s"memory://$key")
 
-  override def get(uri: String): IO[Array[Byte]] =
+  override def get(uri: String): IO[ByteVector] =
     state.get.flatMap { stored =>
       IO.fromOption(stored.get(uri.stripPrefix("memory://")))(
         RuntimeException(s"no object at $uri")
@@ -35,7 +36,7 @@ final class InMemoryObjectStore(state: Ref[IO, Map[String, Array[Byte]]]) extend
 
 object InMemoryObjectStore {
   def create: IO[InMemoryObjectStore] =
-    Ref.of[IO, Map[String, Array[Byte]]](Map.empty).map(InMemoryObjectStore(_))
+    Ref.of[IO, Map[String, ByteVector]](Map.empty).map(InMemoryObjectStore(_))
 }
 
 /** A git mirror that has every path, with a sha derived from the path.

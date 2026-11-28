@@ -42,22 +42,11 @@ private[occurrence] object SymbolDictionary {
     * the dictionary is not just "the locals and the referenced globals of this file".
     */
   def build(contents: OccurrenceBlobContents): SymbolDictionary = {
-    val counts = scala.collection.mutable.LinkedHashMap.empty[String, Int]
-
-    def seen(symbol: String): Unit = {
-      val _ = counts.updateWith(symbol)(previous => Some(previous.getOrElse(0) + 1))
+    val mentioned = contents.occurrences.map(_.symbol) ++ contents.localSymbols.flatMap { local =>
+      local.symbol +: (local.enclosingSymbol.toVector ++ local.relationships.map(_.symbol))
     }
-
-    contents.occurrences.foreach(occurrence => seen(occurrence.symbol))
-    contents.localSymbols.foreach { local =>
-      seen(local.symbol)
-      local.enclosingSymbol.foreach(seen)
-      local.relationships.foreach(relationship => seen(relationship.symbol))
-    }
-
-    SymbolDictionary(
-      counts.toVector.sortBy((symbol, count) => (-count, symbol)).map((symbol, _) => symbol)
-    )
+    val counts = mentioned.groupMapReduce(identity)(_ => 1)(_ + _)
+    SymbolDictionary(counts.toVector.sortBy((symbol, count) => (-count, symbol)).map(_._1))
   }
 
   /** Which of a document's symbols belong to the blob at all. Exposed for the encoder's

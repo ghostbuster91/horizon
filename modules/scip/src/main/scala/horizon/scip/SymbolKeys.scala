@@ -1,7 +1,6 @@
 package horizon.scip
 
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets.UTF_8
+import scodec.bits.ByteVector
 
 /** The two hash keys every join in Horizon runs through (spec §2).
   *
@@ -55,8 +54,8 @@ object SymbolKeys {
     * get it wrong: there is no overload that forgets it.
     */
   def symbolHash(symbol: ScipSymbol.Global, repo: RepoId): SymbolHash =
-    if symbol.isSentinelPackage then Framed(Tag.HashRepoScoped).long(repo.value).rest(symbol.text)
-    else Framed(Tag.HashGlobal).rest(symbol.text)
+    if (symbol.isSentinelPackage) preImage(Tag.HashRepoScoped, Some(repo), Nil, symbol.text)
+    else preImage(Tag.HashGlobal, None, Nil, symbol.text)
 
   /** Hashes `(package name, descriptors)`, dropping the version.
     *
@@ -70,9 +69,9 @@ object SymbolKeys {
     * carries the manager's identity in practice (`maven/<g>/<a>`, `jdk`).
     */
   def symbolKey(symbol: ScipSymbol.Global, repo: RepoId): SymbolKey =
-    if symbol.isSentinelPackage then
-      Framed(Tag.KeyRepoScoped).long(repo.value).field(symbol.packageName).rest(symbol.descriptors)
-    else Framed(Tag.KeyGlobal).field(symbol.packageName).rest(symbol.descriptors)
+    if (symbol.isSentinelPackage)
+      preImage(Tag.KeyRepoScoped, Some(repo), List(symbol.packageName), symbol.descriptors)
+    else preImage(Tag.KeyGlobal, None, List(symbol.packageName), symbol.descriptors)
 
   /** Domain separators. Distinct per (which key, how it is scoped) so that no two of the
     * four constructions can ever produce the same digest for related inputs.
@@ -89,34 +88,28 @@ object SymbolKeys {
     * Fields are length-prefixed rather than concatenated, because plain concatenation
     * makes `("a", "bc")` and `("ab", "c")` the same bytes — and with the version dropped,
     * the key's inputs are exactly a package name followed by a descriptor string. The
-    * last field needs no length, so it terminates the builder.
+    * last field carries no length, because nothing follows it.
+    *
+    * A `ByteVector` rather than a mutable builder: the pre-image is a value, concatenation
+    * is how it is described, and the framing is then readable as one expression instead of
+    * a sequence of writes whose order you have to trace.
     */
-  private final class Framed(tag: Byte) {
-    private val out = new ByteArrayOutputStream(96)
-    out.write(tag.toInt)
+  private def preImage(
+      tag: Byte,
+      repo: Option[RepoId],
+      fields: List[String],
+      rest: String
+  ): Digest128 =
+    Digest128.sha256(
+      ByteVector(tag) ++
+        repo.map(id => ByteVector.fromLong(id.value)).getOrElse(ByteVector.empty) ++
+        fields.foldLeft(ByteVector.empty)((acc, field) => acc ++ lengthPrefixed(field)) ++
+        ByteVector.encodeUtf8(rest).fold(throw _, identity)
+    )
 
-    def long(value: Long): this.type = {
-      var shift = 56
-      while shift >= 0 do {
-        out.write(((value >>> shift) & 0xff).toInt)
-        shift -= 8
-      }
-      this
-    }
-
-    def field(value: String): this.type = {
-      val bytes = value.getBytes(UTF_8)
-      out.write((bytes.length >>> 24) & 0xff)
-      out.write((bytes.length >>> 16) & 0xff)
-      out.write((bytes.length >>> 8) & 0xff)
-      out.write(bytes.length & 0xff)
-      out.write(bytes)
-      this
-    }
-
-    def rest(value: String): Digest128 = {
-      out.write(value.getBytes(UTF_8))
-      Digest128.sha256(out.toByteArray)
-    }
+  /** A four-byte big-endian length, then the UTF-8 bytes. */
+  private def lengthPrefixed(field: String): ByteVector = {
+    val bytes = ByteVector.encodeUtf8(field).fold(throw _, identity)
+    ByteVector.fromInt(bytes.size.toInt) ++ bytes
   }
 }

@@ -1,6 +1,7 @@
 package horizon.ingest
 
 import cats.effect.IO
+import scodec.bits.ByteVector
 
 /** Where occurrence blobs and raw uploads live (spec §3: MinIO or S3).
   *
@@ -18,7 +19,7 @@ trait ObjectStore {
     * re-upload writes the same keys again, and with a deterministic blob format those are
     * the same bytes.
     */
-  def put(key: String, bytes: Array[Byte]): IO[String]
+  def put(key: String, bytes: ByteVector): IO[String]
 
-  def get(uri: String): IO[Array[Byte]]
+  def get(uri: String): IO[ByteVector]
 }

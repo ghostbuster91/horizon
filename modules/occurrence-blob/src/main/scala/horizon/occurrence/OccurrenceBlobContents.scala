@@ -1,5 +1,7 @@
 package horizon.occurrence
 
+import scala.annotation.tailrec
+
 import horizon.scip.ScipSymbol
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 
@@ -30,18 +32,23 @@ final case class OccurrenceBlobContents(
     * `endLine` is inclusive, matching the GraphQL field: a viewport is a pair of visible
     * lines, not a half-open interval.
     */
-  def inLines(startLine: Int, endLine: Int): Vector[ScipOccurrence] = {
-    // Binary search for the first candidate rather than filtering: a 5000-line file's
+  def inLines(startLine: Int, endLine: Int): Vector[ScipOccurrence] =
+    // A binary search for the first candidate rather than a filter: a 5000-line file's
     // full occurrence list is exactly what §6 says must not be touched to paint one
-    // screen of it.
-    var low  = 0
-    var high = occurrences.size
-    while low < high do {
+    // screen of it. Recursive rather than a loop with two cursors — the invariant is then
+    // in the signature instead of in a comment.
+    occurrences
+      .drop(firstFrom(startLine, 0, occurrences.size))
+      .takeWhile(_.range.startLine <= endLine)
+
+  @tailrec
+  private def firstFrom(startLine: Int, low: Int, high: Int): Int =
+    if (low >= high) low
+    else {
       val middle = (low + high) >>> 1
-      if occurrences(middle).range.startLine < startLine then low = middle + 1 else high = middle
+      if (occurrences(middle).range.startLine < startLine) firstFrom(startLine, middle + 1, high)
+      else firstFrom(startLine, low, middle)
     }
-    occurrences.drop(low).takeWhile(_.range.startLine <= endLine)
-  }
 }
 
 object OccurrenceBlobContents {
