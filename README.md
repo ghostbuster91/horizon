@@ -23,7 +23,21 @@ the join.
 
 ## Status
 
-Specification only. No implementation yet.
+Early implementation. The SCIP symbol layer is in place; nothing is wired up end to end
+yet.
+
+| Module | What it is |
+|---|---|
+| `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and the two hash keys of [spec §2](docs/spec.md#2-domain-model) |
+
+Next: the streaming `index.scip` reader *(notes §1, §6)*, then the Postgres schema.
+
+## Building
+
+```sh
+nix develop          # sbt + JDK 21
+sbt test
+```
 
 ## Documents
 
@@ -34,7 +48,7 @@ Specification only. No implementation yet.
 
 ## Shape of the system
 
-- **Scala (JVM)**, Mill build
+- **Scala 3 (JVM)**, sbt build
 - **GraphQL** API (Caliban), with bulk index uploads going to object storage via
   presigned PUT rather than through GraphQL
 - **PostgreSQL** for the symbol graph, **S3/MinIO** for per-document occurrence blobs

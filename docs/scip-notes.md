@@ -148,8 +148,9 @@ another team's code, not merely a missing link.
 The symbol grammar as realized here:
 
 ```
-<symbol>      ::= <scheme> " " <manager> " " <package-name> " " <package-version> " " <descriptors>
+<symbol>      ::= <scheme> " " <manager> " " <field> " " <field> " " <descriptors>
                 | "local " <id>
+<field>       ::= <anything-without-a-space> | "`" <anything> "`"   -- package name / version
 <descriptor>  ::= <name> "/"                  -- Package / Namespace
                 | <name> "#"                  -- Type
                 | <name> "."                  -- Term (field/value)
@@ -184,13 +185,19 @@ and a properly-configured dependency reads:
 scip-java maven maven/com.google.guava/guava 31.1-jre com/google/common/collect/ImmutableList#
 ```
 
-Three things to internalize:
+Four things to internalize:
 
 - **The manager is always literally `maven`**, including for JDK symbols
   (`maven jdk 17`). The real discriminator is the package *name*: `jdk`, versus
   `maven/<group>/<artifact>`, versus `.`.
 - **The package name is slash-separated** — `maven/com.google.guava/guava`, not
   `com.google.guava:guava`. Parse it; don't pattern-match a colon.
+- **The name and version fields are backtick-quoted when they contain a space.**
+  `Package.scipTypedEncoding` wraps either field in backticks on seeing a space, with no
+  escaping of an inner backtick (`Package.encode`). So splitting a symbol on whitespace
+  is wrong twice over: a quoted coordinate field can contain a space, and so can a
+  backticked *descriptor* name further right. Scan the four coordinate fields
+  quote-aware, then take everything after the version as the descriptor suffix.
 - **Attribution is by classfile lookup, not symbol prefix.**
   `SymbolDescriptor.toplevel` yields e.g. `com/google/common/collect/ImmutableList`,
   which is resolved to `…/ImmutableList.class` against a map built by scanning every

@@ -49,7 +49,7 @@ is wired up.
 | | |
 |---|---|
 | Deployment | Self-hosted, our GHE instance, many orgs, SSO |
-| Language | Scala (JVM), Mill build |
+| Language | Scala 3 (JVM), sbt build |
 | Ingest | CI pushes `index.scip`; Horizon clones repos for contents |
 | API | GraphQL |
 | Authorization | Mirror GHE per-user permissions, live check + cache |

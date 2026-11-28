@@ -1,0 +1,6 @@
+target/
+.bsp/
+.bloop/
+.metals/
+.scala-build/
+result

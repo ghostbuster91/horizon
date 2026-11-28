@@ -1,0 +1,27 @@
+{
+  description = "Cross-repository code intelligence over SCIP indexes";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs = { nixpkgs, ... }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      eachSystem = nixpkgs.lib.genAttrs systems;
+    in
+    {
+      # Deliberately a devShell only, with no package output yet. Packaging an sbt build
+      # reproducibly needs a dependency lockfile, and there is nothing to ship until a
+      # module produces a binary — see docs/spec.md §4 for the eventual `api` / `worker`
+      # split.
+      devShells = eachSystem (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in {
+          default = pkgs.mkShell {
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 ];
+            shellHook = ''
+              echo "horizon dev shell — 'sbt test'"
+            '';
+          };
+        });
+    };
+}
