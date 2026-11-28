@@ -1,4 +1,5 @@
 package horizon.occurrence
+import weaver.{Expectations, SimpleIOSuite}
 
 import horizon.scip.Digest128
 import horizon.scip.index.{Fixtures, ScipDocument, ScipOccurrence, ScipRange}
@@ -13,16 +14,16 @@ import java.io.ByteArrayOutputStream
   * keep counts and not ranges (spec §3). Anything silently dropped here is navigation that
   * quietly stops working inside one file, with nothing to compare against.
   */
-class OccurrenceBlobTest extends munit.FunSuite:
+object OccurrenceBlobSuite extends SimpleIOSuite:
 
   private val index = Fixtures.readAll("java-common.index.scip")
 
   private def document(suffix: String): ScipDocument =
     index.documents
       .find(_.relativePath.endsWith(suffix))
-      .getOrElse(fail(s"no document ending in $suffix"))
+      .getOrElse(unexpected(s"no document ending in $suffix"))
 
-  test("every document of a real index round-trips exactly"):
+  pureTest("every document of a real index round-trips exactly"):
     val mismatches = index.documents.flatMap: scipDocument =>
       val contents = OccurrenceBlobContents.of(scipDocument)
       OccurrenceBlob.decode(OccurrenceBlob.encode(contents)) match
@@ -30,42 +31,39 @@ class OccurrenceBlobTest extends munit.FunSuite:
         case Right(decoded) if decoded != contents =>
           Some(s"${scipDocument.relativePath}: decoded contents differ")
         case Right(_) => None
-    assertEquals(mismatches, Vector.empty)
+    expect.same(Vector.empty, mismatches)
 
-  test("the round trip covers the whole fixture, not a lucky subset"):
+  pureTest("the round trip covers the whole fixture, not a lucky subset"):
     // Guards against the suite above passing because `of` quietly produced nothing.
     val contents = index.documents.map(OccurrenceBlobContents.of)
-    assertEquals(contents.map(_.occurrences.size).sum, 848)
-    assertEquals(contents.map(_.localSymbols.size).sum, 75)
+    expect.same(848, contents.map(_.occurrences.size).sum)
+    expect.same(75, contents.map(_.localSymbols.size).sum)
 
-  test("global symbol metadata is not duplicated into the blob"):
+  pureTest("global symbol metadata is not duplicated into the blob"):
     // It belongs in Postgres: `symbol` plus `definition` (spec §3). Carrying it here as
     // well would be two sources of truth for a display name, and the blob is the one
     // nothing can correct.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
-    assertEquals(contents.localSymbols.map(_.symbol).sorted.take(3), Vector("local 0", "local 1", "local 10"))
-    assert(
-      contents.localSymbols.forall(_.symbol.startsWith("local ")),
-      "a global symbol's metadata was stored in the blob"
-    )
+    expect.same(Vector("local 0", "local 1", "local 10"), contents.localSymbols.map(_.symbol).sorted.take(3))
+    expect(contents.localSymbols.forall(_.symbol.startsWith("local ")))
     // The occurrences themselves keep every symbol, local and global alike — they are the
     // only record of where anything appears in this file.
-    assert(contents.occurrences.exists(_.symbol.contains("java/lang/String#")))
+    expect(contents.occurrences.exists(_.symbol.contains("java/lang/String#")))
 
-  test("a local's metadata survives, because nothing else stores it"):
+  pureTest("a local's metadata survives, because nothing else stores it"):
     // Spec §2: locals exist only inside the blob. If this were lost, hovering a variable
     // would show nothing at all.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
     val decoded  = roundTrip(contents)
     val local = decoded.localSymbols
       .find(_.symbol == "local 0")
-      .getOrElse(fail("local 0 did not survive the round trip"))
-    assertEquals(local.displayName, Some("value"))
-    assertEquals(local.signature, Some("int value"))
-    assertEquals(local.kindNum, 0)
-    assertEquals(local.enclosingSymbol, Some("scip-java maven . . minimized/Methods#overload()."))
+      .getOrElse(unexpected("local 0 did not survive the round trip"))
+    expect.same(Some("value"), local.displayName)
+    expect.same(Some("int value"), local.signature)
+    expect.same(0, local.kindNum)
+    expect.same(Some("scip-java maven . . minimized/Methods#overload()."), local.enclosingSymbol)
 
-  test("locals carry relationships too, and they survive"):
+  pureTest("locals carry relationships too, and they survive"):
     // 5 of the 75 locals in the fixture have them. Dropping them would lose
     // find-implementations on an anonymous class, which is exactly where locals get
     // interesting.
@@ -73,13 +71,10 @@ class OccurrenceBlobTest extends munit.FunSuite:
       .map(OccurrenceBlobContents.of)
       .flatMap(contents => roundTrip(contents).localSymbols)
       .filter(_.relationships.nonEmpty)
-    assertEquals(withRelationships.size, 5)
-    assert(
-      withRelationships.flatMap(_.relationships).exists(_.isImplementation),
-      "no surviving local relationship is an implementation edge"
-    )
+    expect.same(5, withRelationships.size)
+    expect(withRelationships.flatMap(_.relationships).exists(_.isImplementation))
 
-  test("enclosing ranges survive in both directions"):
+  pureTest("enclosing ranges survive in both directions"):
     // Measured across the fixture: 216 enclosing ranges start on their occurrence's own
     // line and 33 start *above* it — Lombok's generated members, attributed to the
     // annotation that produced them. So the delta has to be signed, and both signs are
@@ -88,52 +83,49 @@ class OccurrenceBlobTest extends munit.FunSuite:
     val enclosing = decoded
       .flatMap(_.occurrences)
       .flatMap(occurrence => occurrence.enclosingRange.map(occurrence.range.startLine -> _.startLine))
-    assertEquals(enclosing.count((occurrence, range) => range == occurrence), 216)
-    assertEquals(enclosing.count((occurrence, range) => range < occurrence), 33)
-    assertEquals(enclosing.count((occurrence, range) => range > occurrence), 0)
+    expect.same(216, enclosing.count((occurrence, range) => range == occurrence))
+    expect.same(33, enclosing.count((occurrence, range) => range < occurrence))
+    expect.same(0, enclosing.count((occurrence, range) => range > occurrence))
 
     val methods = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    assertEquals(
-      methods.occurrences.find(_.symbol == "scip-java maven . . minimized/Methods#").flatMap(_.enclosingRange),
-      Some(ScipRange(2, 0, 27, 1))
-    )
+    expect.same(Some(ScipRange(2, 0, 27, 1)), methods.occurrences.find(_.symbol == "scip-java maven . . minimized/Methods#").flatMap(_.enclosingRange))
 
-  test("multi-line occurrence ranges survive"):
+  pureTest("multi-line occurrence ranges survive"):
     val decoded = roundTrip(OccurrenceBlobContents.of(document("minimized/LombokBuilder.java")))
-    assertEquals(decoded.occurrences.count(!_.range.isSingleLine), 6)
-    assert(decoded.occurrences.exists(_.range == ScipRange(2, 15, 3, 11)))
+    expect.same(6, decoded.occurrences.count(!_.range.isSingleLine))
+    expect(decoded.occurrences.exists(_.range == ScipRange(2, 15, 3, 11)))
 
-  test("the encoding is a deterministic function of the document"):
+  pureTest("the encoding is a deterministic function of the document"):
     // Re-ingesting an unchanged file must produce identical bytes: it is what lets a
     // re-upload be compared or deduplicated rather than assumed different, and it is why
     // the dictionary's frequency order has a lexicographic tie-break.
     val contents = OccurrenceBlobContents.of(document("minimized/InnerClasses.java"))
-    assertEquals(OccurrenceBlob.encode(contents).toVector, OccurrenceBlob.encode(contents).toVector)
+    expect.same(OccurrenceBlob.encode(contents).toVector, OccurrenceBlob.encode(contents).toVector)
 
-  test("input order does not change the output"):
+  pureTest("input order does not change the output"):
     // The reader is explicit that document order is nondeterministic (notes §1); occurrence
     // order within a document is not promised either, so the format canonicalizes it.
     val contents = OccurrenceBlobContents.of(document("minimized/Methods.java"))
     val shuffled = contents.copy(occurrences = contents.occurrences.reverse)
-    assertEquals(OccurrenceBlob.encode(shuffled).toVector, OccurrenceBlob.encode(contents).toVector)
-    assertEquals(roundTrip(shuffled).occurrences, roundTrip(contents).occurrences)
+    expect.same(OccurrenceBlob.encode(contents).toVector, OccurrenceBlob.encode(shuffled).toVector)
+    expect.same(roundTrip(contents).occurrences, roundTrip(shuffled).occurrences)
 
-  test("the framing is pinned: changing it is a migration"):
+  pureTest("the framing is pinned: changing it is a migration"):
     // A digest of the *uncompressed* body, so a zstd upgrade that legitimately changes the
     // compressed bytes does not fire this, but a reordered field or a different delta base
     // does. If this test breaks, bump OccurrenceBlob.FormatVersion and plan a re-ingest —
     // blobs already in object storage were written by the old framing.
     val body = OccurrenceBlob.body(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    assertEquals(Digest128.sha256(body).toHex, "262ff294c87be632c7a613d9fdb05419")
+    expect.same("262ff294c87be632c7a613d9fdb05419", Digest128.sha256(body).toHex)
 
-  test("the header is readable without decompressing anything"):
+  pureTest("the header is readable without decompressing anything"):
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
-    assertEquals(blob.take(4).toVector, OccurrenceBlob.Magic.toVector)
-    assertEquals(blob(4), OccurrenceBlob.FormatVersion)
+    expect.same(OccurrenceBlob.Magic.toVector, blob.take(4).toVector)
+    expect.same(OccurrenceBlob.FormatVersion, blob(4))
     // zstd earned its place on this document.
-    assertEquals(blob(5), 1.toByte)
+    expect.same(1.toByte, blob(5))
 
-  test("compression is skipped when it would make the blob bigger"):
+  pureTest("compression is skipped when it would make the blob bigger"):
     // True of any nearly-empty file, and a format that always compressed would store a
     // zstd frame larger than its payload.
     val tiny = OccurrenceBlobContents(
@@ -141,46 +133,40 @@ class OccurrenceBlobTest extends munit.FunSuite:
       localSymbols = Vector.empty
     )
     val blob = OccurrenceBlob.encode(tiny)
-    assertEquals(blob(5), 0.toByte, "codec 0 is uncompressed")
-    assertEquals(OccurrenceBlob.decode(blob), Right(tiny))
+    expect.same(0.toByte, blob(5))
+    expect.same(Right(tiny), OccurrenceBlob.decode(blob))
 
-  test("an empty document is a valid blob"):
+  pureTest("an empty document is a valid blob"):
     // A file of comments has no occurrences, and ingest must not have to special-case it.
     val empty = OccurrenceBlobContents(Vector.empty, Vector.empty)
-    assertEquals(OccurrenceBlob.decode(OccurrenceBlob.encode(empty)), Right(empty))
+    expect.same(Right(empty), OccurrenceBlob.decode(OccurrenceBlob.encode(empty)))
 
-  test("occurrences can be read for one viewport (spec §6)"):
+  pureTest("occurrences can be read for one viewport (spec §6)"):
     val decoded = roundTrip(OccurrenceBlobContents.of(document("minimized/Methods.java")))
     val viewport = decoded.inLines(7, 9)
-    assert(viewport.nonEmpty)
-    assert(
-      viewport.forall(occurrence => occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9),
-      viewport.map(_.range).toString
-    )
-    assertEquals(viewport.size, decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9))
-    assertEquals(decoded.inLines(1000, 2000), Vector.empty)
-    assertEquals(decoded.inLines(0, 10000).size, decoded.occurrences.size)
+    expect(viewport.nonEmpty)
+    expect(viewport.forall(occurrence => occurrence.range.startLine >= 7 && occurrence.range.startLine <= 9))
+    expect.same(decoded.occurrences.count(o => o.range.startLine >= 7 && o.range.startLine <= 9), viewport.size)
+    expect.same(Vector.empty, decoded.inLines(1000, 2000))
+    expect.same(decoded.occurrences.size, decoded.inLines(0, 10000).size)
 
-  test("something that is not a blob is refused, not guessed at"):
-    assertEquals(OccurrenceBlob.decode(Array.fill[Byte](32)(7)), Left(OccurrenceBlobError.NotABlob))
-    assertEquals(
-      OccurrenceBlob.decode(Array.empty),
-      Left(OccurrenceBlobError.Malformed("shorter than a header"))
-    )
+  pureTest("something that is not a blob is refused, not guessed at"):
+    expect.same(Left(OccurrenceBlobError.NotABlob), OccurrenceBlob.decode(Array.fill[Byte](32)(7)))
+    expect.same(Left(OccurrenceBlobError.Malformed("shorter than a header")), OccurrenceBlob.decode(Array.empty))
 
-  test("a blob from a newer format says so rather than reporting corruption"):
+  pureTest("a blob from a newer format says so rather than reporting corruption"):
     val blob = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/Methods.java")))
     blob(4) = 99
-    assertEquals(OccurrenceBlob.decode(blob), Left(OccurrenceBlobError.UnsupportedVersion(99)))
+    expect.same(Left(OccurrenceBlobError.UnsupportedVersion(99)), OccurrenceBlob.decode(blob))
 
-  test("a truncated blob is malformed, not a short occurrence list"):
+  pureTest("a truncated blob is malformed, not a short occurrence list"):
     // The failure mode to avoid: a half-read blob that decodes into fewer occurrences and
     // looks like a file with less code in it.
     val blob    = OccurrenceBlob.encode(OccurrenceBlobContents.of(document("minimized/InnerClasses.java")))
     val decoded = OccurrenceBlob.decode(blob.take(blob.length - 20))
-    assert(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]), decoded.toString)
+    expect(decoded.left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed]))
 
-  test("a symbol ref outside the dictionary is caught"):
+  pureTest("a symbol ref outside the dictionary is caught"):
     // Hand-framed, because a correct encoder cannot produce it — and a blob with a bit
     // flipped in the wrong place must not resolve to whatever symbol that index happens
     // to hit.
@@ -210,17 +196,14 @@ class OccurrenceBlobTest extends munit.FunSuite:
     blob.write(payload.length & 0xff)
     blob.write(payload)
 
-    assertEquals(
-      OccurrenceBlob.decode(blob.toByteArray),
-      Left(OccurrenceBlobError.Malformed("symbol ref 9 outside dictionary of 1"))
-    )
+    expect.same(Left(OccurrenceBlobError.Malformed("symbol ref 9 outside dictionary of 1")), OccurrenceBlob.decode(blob.toByteArray))
 
   private def roundTrip(contents: OccurrenceBlobContents): OccurrenceBlobContents =
     OccurrenceBlob.decode(OccurrenceBlob.encode(contents)) match
       case Right(decoded) => decoded
-      case Left(error)    => fail(error.message)
+      case Left(error)    => unexpected(error.message)
 
-  test("a corrupt count cannot make the decoder allocate the world"):
+  pureTest("a corrupt count cannot make the decoder allocate the world"):
     // Blobs arrive from object storage over the network, and spec §6 treats the read path
     // as a denial-of-service surface. A flipped byte in a count must fail immediately
     // rather than after reserving room for four billion occurrences.
@@ -241,7 +224,4 @@ class OccurrenceBlobTest extends munit.FunSuite:
     blob.write(payload.length & 0xff)
     blob.write(payload)
 
-    assertEquals(
-      OccurrenceBlob.decode(blob.toByteArray),
-      Left(OccurrenceBlobError.Malformed(s"occurrence count ${Int.MaxValue} exceeds the blob"))
-    )
+    expect.same(Left(OccurrenceBlobError.Malformed(s"occurrence count ${Int.MaxValue} exceeds the blob")), OccurrenceBlob.decode(blob.toByteArray))

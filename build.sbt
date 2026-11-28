@@ -2,6 +2,8 @@ ThisBuild / organization := "io.github.ghostbuster91"
 ThisBuild / version      := sys.env.getOrElse("HORIZON_VERSION", "0.1.0-SNAPSHOT").stripPrefix("v")
 ThisBuild / scalaVersion := "3.9.0"
 
+ThisBuild / testFrameworks += TestFramework("weaver.framework.CatsEffect")
+
 ThisBuild / scalacOptions ++= Seq(
   "-deprecation",
   "-feature",
@@ -12,7 +14,11 @@ ThisBuild / scalacOptions ++= Seq(
   "-Wimplausible-patterns"
 )
 
-lazy val munit = "org.scalameta" %% "munit" % "1.3.6" % Test
+// Weaver for tests: suites are values, expectations are values, and effectful suites get a
+// shared `Resource` without a fixture protocol — which is what the database and ingest
+// suites need, since booting a Postgres cluster per test would cost more than the
+// assertions do.
+lazy val weaver = "org.typelevel" %% "weaver-cats" % "0.13.1" % Test
 
 lazy val root = (project in file("."))
   .aggregate(scip, scipIndex, db, occurrenceBlob)
@@ -29,7 +35,7 @@ lazy val scip = (project in file("modules/scip"))
   .settings(
     name := "horizon-scip",
     javacOptions ++= Seq("--release", "21"),
-    libraryDependencies += munit
+    libraryDependencies += weaver
   )
 
 // The streaming reader for aggregated `index.scip` files (notes §1, §6).
@@ -51,7 +57,7 @@ lazy val scipIndex = (project in file("modules/scip-index"))
     libraryDependencies ++= Seq(
       "org.scip-code"       % "scip-java-bindings" % "0.10.0",
       "com.google.protobuf" % "protobuf-java"      % "4.34.2",
-      munit
+      weaver
     )
   )
 
@@ -66,7 +72,7 @@ lazy val scipIndex = (project in file("modules/scip-index"))
 // dependency because the digests that go into `symbol` are produced there, and the column
 // width is only meaningful if the producer agrees with it.
 lazy val db = (project in file("modules/db"))
-  .dependsOn(scip % "test->compile")
+  .dependsOn(scip)
   .settings(
     name := "horizon-db",
     // The test JVM must be able to exit, because that is what stops the Postgres cluster
@@ -79,7 +85,7 @@ lazy val db = (project in file("modules/db"))
       "org.flywaydb"   % "flyway-core"                % "13.13.0",
       "org.flywaydb"   % "flyway-database-postgresql" % "13.13.0",
       "org.postgresql" % "postgresql"                 % "42.7.15",
-      munit
+      weaver
     )
   )
 
@@ -104,6 +110,6 @@ lazy val occurrenceBlob = (project in file("modules/occurrence-blob"))
     libraryDependencies ++= Seq(
       "com.github.luben"    % "zstd-jni"      % "1.5.7-29",
       "com.google.protobuf" % "protobuf-java" % "4.34.2",
-      munit
+      weaver
     )
   )

@@ -1,5 +1,7 @@
 package horizon.db
 
+import weaver.{Expectations, SimpleIOSuite}
+
 import Jdbc.*
 
 /** That the migrations apply, and that what they leave behind is the schema spec §3
@@ -9,15 +11,15 @@ import Jdbc.*
   * a sequential scan over the largest table in the system, and a missing partition is a
   * GC that takes a table lock. Neither shows up in a test that only inserts and selects.
   */
-class SchemaMigrationTest extends munit.FunSuite:
+object SchemaMigrationSuite extends SimpleIOSuite:
 
-  test("every migration applies to an empty database"):
+  pureTest("every migration applies to an empty database"):
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    assertEquals(summary.applied, 1)
-    assertEquals(summary.schemaVersion, Some("1"))
+    expect.same(1, summary.applied)
+    expect.same(Some("1"), summary.schemaVersion)
 
-  test("migrating an already-migrated database does nothing"):
+  pureTest("migrating an already-migrated database does nothing"):
     // The api and worker roles are one binary (spec §4) and both will run this on
     // startup, so a second run has to be a no-op rather than an error — and must still
     // report where the schema stands, which is the point of reading the version back from
@@ -25,19 +27,19 @@ class SchemaMigrationTest extends munit.FunSuite:
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    assertEquals(first.applied, 1)
-    assertEquals(second.applied, 0)
-    assertEquals(second.schemaVersion, Some("1"))
+    expect.same(1, first.applied)
+    expect.same(0, second.applied)
+    expect.same(Some("1"), second.schemaVersion)
 
-  test("a migration can be driven from an existing DataSource"):
+  pureTest("a migration can be driven from an existing DataSource"):
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    assertEquals(Migrations.run(database.dataSource).applied, 1)
-    assertEquals(Migrations.run(database.dataSource).applied, 0)
+    expect.same(1, Migrations.run(database.dataSource).applied)
+    expect.same(0, Migrations.run(database.dataSource).applied)
 
   private val database = TestPostgres.migrated("schema")
 
-  test("the tables spec §3 names all exist"):
+  pureTest("the tables spec §3 names all exist"):
     val tables = database.withConnection:
       _.query(
         """SELECT table_name FROM information_schema.tables
@@ -46,33 +48,16 @@ class SchemaMigrationTest extends munit.FunSuite:
               AND table_name <> 'flyway_schema_history'
             ORDER BY table_name"""
       )(_.getString(1))
-    assertEquals(
-      tables,
-      Vector(
-        "definition",
-        "document",
-        "index_upload",
-        "ingest_job",
-        "package",
-        "package_consumed_by",
-        "package_provided_by",
-        "repo",
-        "snapshot",
-        "snapshot_warning",
-        "symbol",
-        "symbol_document",
-        "symbol_relationship"
-      )
-    )
+    expect.same(Vector( "definition", "document", "index_upload", "ingest_job", "package", "package_consumed_by", "package_provided_by", "repo", "snapshot", "snapshot_warning", "symbol", "symbol_document", "symbol_relationship" ), tables)
 
-  test("both retention rules exist as views"):
+  pureTest("both retention rules exist as views"):
     val views = database.withConnection:
       _.query(
         "SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name"
       )(_.getString(1))
-    assertEquals(views, Vector("droppable_release_snapshot", "unprovided_package"))
+    expect.same(Vector("droppable_release_snapshot", "unprovided_package"), views)
 
-  test("symbol_document is hash-partitioned by repo_id into 16 partitions"):
+  pureTest("symbol_document is hash-partitioned by repo_id into 16 partitions"):
     // §3: so that snapshot GC is a partition-local delete rather than a table-wide vacuum
     // storm. The modulus is physical layout — changing it later means moving rows — so it
     // is worth pinning.
@@ -85,7 +70,7 @@ class SchemaMigrationTest extends munit.FunSuite:
             WHERE c.relname = 'symbol_document'
             GROUP BY pt.partstrat"""
       )(r => (r.getString(1), r.getString(2)))
-    assertEquals(strategy, ("h", "repo_id"))
+    expect.same(("h", "repo_id"), strategy)
 
     val partitions = database.withConnection:
       _.count(
@@ -94,9 +79,9 @@ class SchemaMigrationTest extends munit.FunSuite:
              JOIN pg_class parent ON parent.oid = i.inhparent
             WHERE parent.relname = 'symbol_document'"""
       )
-    assertEquals(partitions, 16L)
+    expect.same(16L, partitions)
 
-  test("the indexes spec §3 calls load-bearing exist"):
+  pureTest("the indexes spec §3 calls load-bearing exist"):
     val indexes = database.withConnection:
       _.query("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")(_.getString(1)).toSet
     val required = Set(
@@ -109,17 +94,17 @@ class SchemaMigrationTest extends munit.FunSuite:
       "snapshot_ready_ref",         // Repository.snapshot(revision)
       "ingest_job_queue"            // the SKIP LOCKED claim
     )
-    assertEquals(required.diff(indexes), Set.empty[String])
+    expect.same(Set.empty[String], required.diff(indexes))
 
-  test("the display-name index is a trigram index, not a btree"):
+  pureTest("the display-name index is a trigram index, not a btree"):
     // A btree on display_name would answer prefix queries and silently fail the infix
     // ones searchSymbols is for.
     val definition = database.withConnection:
       _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'symbol_display_name_trgm'")(_.getString(1))
-    assert(definition.contains("gin"), definition)
-    assert(definition.contains("gin_trgm_ops"), definition)
+    expect(definition.contains("gin"))
+    expect(definition.contains("gin_trgm_ops"))
 
-  test("the partitioned table's indexes reach every partition"):
+  pureTest("the partitioned table's indexes reach every partition"):
     // An index created on the parent is only useful if Postgres propagated it; a query
     // against one repository must not fall back to a sequential scan of its partition.
     val perPartition = database.withConnection:
@@ -128,4 +113,4 @@ class SchemaMigrationTest extends munit.FunSuite:
             WHERE schemaname = 'public' AND tablename LIKE 'symbol_document_p%'
               AND indexdef LIKE '%symbol_key%'"""
       )
-    assertEquals(perPartition, 16L)
+    expect.same(16L, perPartition)

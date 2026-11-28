@@ -1,5 +1,7 @@
 package horizon.db
 
+import weaver.{Expectations, SimpleIOSuite}
+
 import Jdbc.*
 
 /** The two rules the schema expresses as SQL: the onboarding queue of spec §7 and the
@@ -10,9 +12,9 @@ import Jdbc.*
   * consumes it". A view is the smallest thing that can be wrong about them, so each one
   * gets the cases that would silently return the wrong answer.
   */
-class RetentionViewsTest extends munit.FunSuite:
+object RetentionViewsSuite extends SimpleIOSuite:
 
-  test("the onboarding queue names unprovided packages, ranked by consumers"):
+  pureTest("the onboarding queue names unprovided packages, ranked by consumers"):
     val database = TestPostgres.migrated("unprovided")
     database.withConnection: connection =>
       val rows = Rows(connection)
@@ -44,15 +46,9 @@ class RetentionViewsTest extends munit.FunSuite:
              FROM unprovided_package ORDER BY consumer_snapshots DESC, name"""
       )(r => (r.getString(1), r.getString(2), r.getLong(3), r.getLong(4)))
 
-      assertEquals(
-        queue,
-        Vector(
-          ("maven/com.example/wanted", "2.0.0", 2L, 2L),
-          ("maven/com.example/niche", "0.1.0", 1L, 1L)
-        )
-      )
+      expect.same(Vector( ("maven/com.example/wanted", "2.0.0", 2L, 2L), ("maven/com.example/niche", "0.1.0", 1L, 1L) ), queue)
 
-  test("a package provided only by a snapshot nobody can read still counts as a gap"):
+  pureTest("a package provided only by a snapshot nobody can read still counts as a gap"):
     // Reads only ever see `ready` (§4), so a provider stuck in `failed` or `pending`
     // provides nothing as far as navigation is concerned — and the onboarding queue has to
     // agree with navigation, or it will tell someone to onboard a repo they already did.
@@ -64,7 +60,7 @@ class RetentionViewsTest extends munit.FunSuite:
       val failed    = rows.snapshot(rows.repo("acme", "provider"), commitSha = Rows.sha(2), status = "failed")
       rows.consumes(library, consumer)
       rows.provides(library, failed)
-      assertEquals(connection.count("SELECT count(*) FROM unprovided_package"), 1L)
+      expect.same(1L, connection.count("SELECT count(*) FROM unprovided_package"))
 
       // Once a ready snapshot provides it, it leaves the queue.
       val ready = rows.snapshot(
@@ -74,18 +70,18 @@ class RetentionViewsTest extends munit.FunSuite:
         ref = "refs/tags/v1.0.0"
       )
       rows.provides(library, ready)
-      assertEquals(connection.count("SELECT count(*) FROM unprovided_package"), 0L)
+      expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
 
-  test("a consumer that is not ready does not put a package on the queue"):
+  pureTest("a consumer that is not ready does not put a package on the queue"):
     val database = TestPostgres.migrated("unprovided_consumer")
     database.withConnection: connection =>
       val rows     = Rows(connection)
       val library  = rows.pkg("maven/com.example/wanted-by-nobody", "1.0.0")
       val pending  = rows.snapshot(rows.repo("acme", "mid-ingest"), commitSha = Rows.sha(1), status = "ingesting")
       rows.consumes(library, pending)
-      assertEquals(connection.count("SELECT count(*) FROM unprovided_package"), 0L)
+      expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
 
-  test("a release is droppable exactly when no ready snapshot consumes what it provides"):
+  pureTest("a release is droppable exactly when no ready snapshot consumes what it provides"):
     // §3: the rule that replaces "keep the last K releases", which would break navigation
     // for the one laggard service still pinned to an old version.
     val database = TestPostgres.migrated("droppable")
@@ -109,15 +105,15 @@ class RetentionViewsTest extends munit.FunSuite:
       def droppable(): Vector[String] =
         connection.query("SELECT ref FROM droppable_release_snapshot ORDER BY ref")(_.getString(1))
 
-      assertEquals(droppable(), Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0"))
-      assert(!droppable().contains("refs/heads/main"), "a branch head is not a release")
-      assert(head > 0 && providesNothing > 0)
+      expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0"), droppable())
+      expect(!droppable().contains("refs/heads/main"))
+      expect(head > 0 && providesNothing > 0)
 
       // The laggard moves on: nothing consumes 1.0.0 any more, so its release is droppable.
       val _ = connection.exec("DELETE FROM package_consumed_by WHERE snapshot_id = ?", laggard)
-      assertEquals(droppable(), Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0", "refs/tags/v1.0.0"))
+      expect.same(Vector("refs/tags/v0.8.0", "refs/tags/v0.9.0", "refs/tags/v1.0.0"), droppable())
 
-  test("a release consumed only by an unreadable snapshot is droppable"):
+  pureTest("a release consumed only by an unreadable snapshot is droppable"):
     // Symmetry with the onboarding queue: if a consumer is not `ready`, no read can follow
     // the link, so keeping the provider's data buys nothing.
     val database = TestPostgres.migrated("droppable_status")
@@ -129,9 +125,9 @@ class RetentionViewsTest extends munit.FunSuite:
 
       val superseded = rows.snapshot(rows.repo("acme", "old-consumer"), commitSha = Rows.sha(2), status = "superseded")
       rows.consumes(library, superseded)
-      assertEquals(connection.count("SELECT count(*) FROM droppable_release_snapshot"), 1L)
+      expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
 
-  test("a release that consumes its own package does not keep itself alive"):
+  pureTest("a release that consumes its own package does not keep itself alive"):
     // A release snapshot records what it consumes too, and a multi-module build can
     // consume a package it also provides. Without the `consumer.id <> s.id` guard every
     // such release would be immortal.
@@ -142,4 +138,4 @@ class RetentionViewsTest extends munit.FunSuite:
       val library = rows.pkg("maven/com.example/self", "1.0.0")
       rows.provides(library, release)
       rows.consumes(library, release)
-      assertEquals(connection.count("SELECT count(*) FROM droppable_release_snapshot"), 1L)
+      expect.same(1L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))

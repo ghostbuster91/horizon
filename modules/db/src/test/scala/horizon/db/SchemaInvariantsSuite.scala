@@ -1,5 +1,7 @@
 package horizon.db
 
+import weaver.{Expectations, SimpleIOSuite}
+
 import Jdbc.*
 
 /** The constraints that stand between Horizon and *confidently wrong* navigation.
@@ -9,81 +11,64 @@ import Jdbc.*
   * shared between unrelated services. Those are the failures spec §7 says are worse than
   * a missing link.
   */
-class SchemaInvariantsTest extends munit.FunSuite:
+object SchemaInvariantsSuite extends SimpleIOSuite:
 
   private val database = TestPostgres.migrated("invariants")
 
   private def withRows[A](use: Rows => A): A =
     database.withConnection(connection => use(Rows(connection)))
 
-  test("a GHE repository cannot become two rows through casing"):
+  pureTest("a GHE repository cannot become two rows through casing"):
     // repo.id is hashed into every sentinel-package symbol (spec §2, §7 requirement 1), so
     // a duplicate repo row splits one repository's symbols across two identities and
     // breaks navigation *within* it.
     withRows: rows =>
       val _ = rows.repo("Acme", "Widgets")
-      assertEquals(SqlState.violationOf(rows.repo("acme", "widgets")), SqlState.UniqueViolation)
+      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.repo("acme", "widgets")))
 
-  test("one commit of one repo indexed by one tool is one snapshot"):
+  pureTest("one commit of one repo indexed by one tool is one snapshot"):
     // §4 item 5: CI retries, and a re-upload must replace rather than accumulate.
     withRows: rows =>
       val repo = rows.repo("acme", "idempotent")
       val _    = rows.snapshot(repo, commitSha = Rows.sha(11))
-      assertEquals(
-        SqlState.violationOf(rows.snapshot(repo, commitSha = Rows.sha(11))),
-        SqlState.UniqueViolation
-      )
+      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = Rows.sha(11))))
 
-  test("the same commit indexed by a different tool is a different snapshot"):
+  pureTest("the same commit indexed by a different tool is a different snapshot"):
     // The uniqueness key includes tool_name because scip-java and a future scip-go would
     // each produce a legitimate index of the same commit.
     withRows: rows =>
       val repo = rows.repo("acme", "two-tools")
       val _    = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-java")
       val other = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-go")
-      assert(other > 0)
+      expect(other > 0)
 
-  test("a commit sha must be a full sha, not an abbreviation or a ref"):
+  pureTest("a commit sha must be a full sha, not an abbreviation or a ref"):
     // An abbreviation would slip past the idempotency key above and create a second
     // snapshot for a commit we already have.
     withRows: rows =>
       val repo = rows.repo("acme", "shas")
-      assertEquals(SqlState.violationOf(rows.snapshot(repo, commitSha = "a1b2c3d")), SqlState.CheckViolation)
-      assertEquals(SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main")), SqlState.CheckViolation)
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "a1b2c3d")))
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "refs/heads/main")))
       // Uppercase hex is the same commit spelled differently, and would slip past the
       // idempotency key just as an abbreviation would. Git writes lowercase.
-      assertEquals(SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20)), SqlState.CheckViolation)
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.snapshot(repo, commitSha = "A1" * 20)))
       // SHA-1 and SHA-256 repositories are both acceptable.
-      assert(rows.snapshot(repo, commitSha = "b" * 40) > 0)
-      assert(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
+      expect(rows.snapshot(repo, commitSha = "b" * 40) > 0)
+      expect(rows.snapshot(repo, commitSha = "c" * 64, ref = "refs/heads/other") > 0)
 
-  test("a path appears once per snapshot"):
+  pureTest("a path appears once per snapshot"):
     withRows: rows =>
       val snapshot = rows.snapshot(rows.repo("acme", "paths"))
       val _        = rows.document(snapshot, "src/main/java/A.java")
-      assertEquals(
-        SqlState.violationOf(rows.document(snapshot, "src/main/java/A.java")),
-        SqlState.UniqueViolation
-      )
+      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.document(snapshot, "src/main/java/A.java")))
 
-  test("symbol digests must be the 128 bits the symbol layer produces"):
+  pureTest("symbol digests must be the 128 bits the symbol layer produces"):
     // The width is chosen for the birthday bound (spec §2): a collision is navigation into
     // the wrong definition. A truncated digest would quietly raise that risk.
     database.withConnection: connection =>
-      assertEquals(
-        SqlState.violationOf(
-          connection.exec(
-            """INSERT INTO symbol
-                 (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package)
-               VALUES (?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""",
-            Array[Byte](1, 2, 3, 4, 5, 6, 7, 8),
-            Array.fill[Byte](16)(0)
-          )
-        ),
-        SqlState.CheckViolation
-      )
+      expect.same(SqlState.CheckViolation, SqlState.violationOf( connection.exec( """INSERT INTO symbol (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package) VALUES (?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""", Array[Byte](1, 2, 3, 4, 5, 6, 7, 8), Array.fill[Byte](16)(0) ) ))
 
-  test("two leaf repos keep their identical sentinel symbols apart (spec §8.2)"):
+  pureTest("two leaf repos keep their identical sentinel symbols apart (spec §8.2)"):
     // The correctness invariant of §7 requirement 1, at the storage layer: both repos
     // emit byte-identical symbol *text*, and the rows must still be distinct, because the
     // hash is repo-scoped. Getting this wrong sends a user into another team's service.
@@ -93,7 +78,7 @@ class SchemaInvariantsTest extends munit.FunSuite:
       val right    = rows.repo("acme", "service-b")
       val leftId   = rows.symbol(sentinel, left)
       val rightId  = rows.symbol(sentinel, right)
-      assertNotEquals(leftId, rightId)
+      expect(leftId != rightId)
 
       val (texts, hashes) = database.withConnection: connection =>
         val rowsFound = connection.query(
@@ -102,10 +87,10 @@ class SchemaInvariantsTest extends munit.FunSuite:
           rightId
         )(r => (r.getString(1), r.getString(2)))
         (rowsFound.map(_._1).distinct, rowsFound.map(_._2).distinct)
-      assertEquals(texts, Vector(sentinel), "the two repos do not emit the same text")
-      assertEquals(hashes.size, 2, "the sentinel symbols collapsed into one identity")
+      expect.same(Vector(sentinel), texts)
+      expect.same(2, hashes.size)
 
-  test("a shared library symbol is one identity whatever repo refers to it"):
+  pureTest("a shared library symbol is one identity whatever repo refers to it"):
     // The other half of the same decision (spec §8.1): a non-sentinel symbol must *not* be
     // repo-scoped, or the cross-repo join never happens at all.
     withRows: rows =>
@@ -115,40 +100,34 @@ class SchemaInvariantsTest extends munit.FunSuite:
       val interned  = rows.symbol(guava, consumerA)
       // The second repo interning the same symbol collides on symbol_hash, which is
       // exactly how ingest's batched upsert dedupes it into one row.
-      assertEquals(SqlState.violationOf(rows.symbol(guava, consumerB)), SqlState.UniqueViolation)
-      assert(interned > 0)
+      expect.same(SqlState.UniqueViolation, SqlState.violationOf(rows.symbol(guava, consumerB)))
+      expect(interned > 0)
 
-  test("the unknown-package sentinel is not a package"):
+  pureTest("the unknown-package sentinel is not a package"):
     // §7 requirement 2: it would otherwise head the onboarding queue forever, and nobody
     // can onboard `.`.
     withRows: rows =>
-      assertEquals(SqlState.violationOf(rows.pkg(".", ".")), SqlState.CheckViolation)
-      assertEquals(SqlState.violationOf(rows.pkg("maven/com.example/lib", ".")), SqlState.CheckViolation)
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg(".", ".")))
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.pkg("maven/com.example/lib", ".")))
 
-  test("a posting with no references is meaningless"):
+  pureTest("a posting with no references is meaningless"):
     withRows: rows =>
       val repo     = rows.repo("acme", "refcount")
       val snapshot = rows.snapshot(repo)
       val document = rows.document(snapshot, "A.java")
       val symbol   = rows.symbol("scip-java maven jdk 21 java/lang/String#", repo)
-      assertEquals(
-        SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0)),
-        SqlState.CheckViolation
-      )
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.posting(symbol, document, snapshot, repo, refCount = 0)))
 
-  test("relationship flags stay within the four bits that exist"):
+  pureTest("relationship flags stay within the four bits that exist"):
     withRows: rows =>
       val repo     = rows.repo("acme", "flags")
       val snapshot = rows.snapshot(repo)
       val parent   = rows.symbol("scip-java maven . . minimized/Overrides#", repo)
       val child    = rows.symbol("scip-java maven . . minimized/Overrides#Child#", repo)
       rows.relationship(snapshot, child, parent, flags = 2)
-      assertEquals(
-        SqlState.violationOf(rows.relationship(snapshot, parent, child, flags = 16)),
-        SqlState.CheckViolation
-      )
+      expect.same(SqlState.CheckViolation, SqlState.violationOf(rows.relationship(snapshot, parent, child, flags = 16)))
 
-  test("dropping a snapshot drops everything it owns and nothing it shares"):
+  pureTest("dropping a snapshot drops everything it owns and nothing it shares"):
     // Retention (§3) is a DELETE on `snapshot`. If any of these did not cascade, GC would
     // leave rows pointing at a snapshot that no longer exists; if `symbol` cascaded, a
     // reference from another repository would lose its target for no reason.
@@ -173,19 +152,19 @@ class SchemaInvariantsTest extends munit.FunSuite:
         def remaining(table: String, column: String = "snapshot_id"): Long =
           connection.count(s"SELECT count(*) FROM $table WHERE $column = ?", snapshot)
 
-        assertEquals(remaining("document"), 0L)
-        assertEquals(remaining("definition"), 0L)
-        assertEquals(remaining("symbol_document"), 0L)
-        assertEquals(remaining("symbol_relationship"), 0L)
-        assertEquals(remaining("package_provided_by"), 0L)
-        assertEquals(remaining("package_consumed_by"), 0L)
-        assertEquals(remaining("snapshot_warning"), 0L)
+        expect.same(0L, remaining("document"))
+        expect.same(0L, remaining("definition"))
+        expect.same(0L, remaining("symbol_document"))
+        expect.same(0L, remaining("symbol_relationship"))
+        expect.same(0L, remaining("package_provided_by"))
+        expect.same(0L, remaining("package_consumed_by"))
+        expect.same(0L, remaining("snapshot_warning"))
         // The shared vocabulary survives: another repo's reference to Integer# still
         // resolves, and `package` itself is not snapshot-owned.
-        assertEquals(connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred), 2L)
-        assertEquals(connection.count("SELECT count(*) FROM package WHERE id = ?", library), 1L)
+        expect.same(2L, connection.count("SELECT count(*) FROM symbol WHERE id IN (?, ?)", defined, referred))
+        expect.same(1L, connection.count("SELECT count(*) FROM package WHERE id = ?", library))
 
-  test("a repository's postings live in exactly one partition"):
+  pureTest("a repository's postings live in exactly one partition"):
     // What makes GC partition-local. Routing by hash means we cannot predict *which*
     // partition a repo lands in, but "all of one repo in one place, and the estate spread
     // over several" is the property the design actually rests on.
@@ -202,9 +181,6 @@ class SchemaInvariantsTest extends munit.FunSuite:
             "SELECT DISTINCT tableoid::regclass::text FROM symbol_document WHERE repo_id = ?",
             repo
           )(_.getString(1))
-        assertEquals(partitions.size, 1, s"repo $n is split across $partitions")
+        expect.same(1, partitions.size)
         partitions.head
-      assert(
-        placements.distinct.sizeIs > 1,
-        s"12 repositories all hashed into ${placements.distinct}"
-      )
+      expect(placements.distinct.sizeIs > 1)
