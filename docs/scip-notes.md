@@ -33,6 +33,13 @@ handle documents incrementally.
 Also: shards are processed in parallel by default, so **document order in the output is
 nondeterministic**. Don't depend on it.
 
+**Verified on real bytes.** `scip-java aggregate` over the checked-in `java/common` case
+writes exactly one `Metadata` message followed by 26 `Document` messages, and a
+whole-message parse of the same file yields those same 26 documents and 848 occurrences.
+That is spec §8 item 4, and it is a standing test rather than a one-off measurement:
+`modules/scip-index`'s `StreamLayoutTest` compares the streaming reader against
+`Index.parseFrom` on a committed fixture.
+
 ## 2. `Index.external_symbols` is never populated
 
 Exhaustive grep of the indexer finds no writer for it. A reference to
@@ -102,6 +109,11 @@ The packed field is never written, and both `ScipRange.from()` and
 `startLine == endLine`, else `MultiLineRange`.
 
 > `scip-shared/src/main/java/org/scip_code/scip_java/shared/ScipRange.java`
+
+The schema also marks both packed fields `[deprecated = true]` — checked against
+`Occurrence`'s descriptor in `org.scip-code:scip-java-bindings:0.10.0`, not inferred from
+the source. So reading them takes a deliberate deprecation suppression, which is the
+right shape: they are the upstream-compatibility path, not ours.
 
 Coordinates are **0-based lines, 0-based characters, end-exclusive**.
 `position_encoding` is never set, so characters are UTF-16 code units *by javac

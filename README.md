@@ -23,14 +23,19 @@ the join.
 
 ## Status
 
-Early implementation. The SCIP symbol layer is in place; nothing is wired up end to end
-yet.
+Early implementation. The read side of the wire format is in place; nothing is wired up
+end to end yet.
 
 | Module | What it is |
 |---|---|
 | `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and the two hash keys of [spec §2](docs/spec.md#2-domain-model) |
+| `modules/scip-index` | Streaming reader for an aggregated `index.scip` — one document at a time, never the whole file *(notes §1, §6)* |
 
-Next: the streaming `index.scip` reader *(notes §1, §6)*, then the Postgres schema.
+[spec §8](docs/spec.md#8-verification-plan) item 4, the stream layout, is verified by a
+test against a committed real index rather than taken on trust.
+
+Next: the Postgres schema and the ingest worker that joins the two modules — intern
+symbols, write definitions and postings, re-encode occurrence blobs *(spec §3, §4)*.
 
 ## Building
 

@@ -1,0 +1,50 @@
+¬
+Escip-snapshots/cases/java/common/src/main/java/minimized/Methods.java&minimized/Methods#BZ )minimized/Methods#`<init>`().B3minimized/Methods#overload().BZ local 0B R local 0Bjava/lang/String#B
+5minimized/Methods#overload(+1).BZ	 java/lang/String#B local 1B!&R&local 1B9#minimized/Methods#staticOverload().B#Z local 2B(-R$-local 2Bjava/lang/String#B;%minimized/Methods#staticOverload(+1).B&Z java/lang/String#B'-local 3B.3R'3local 3Bjava/lang/String#B.minimized/Methods#app().BZ local 4B R java/lang/String#B"(local 5B)*R"*%java/lang/RuntimeException#B3C.$java/lang/IndexOutOfBoundsException#BE^minimized/Methods#Blocal 6BR$'minimized/Methods#`<init>`().B!local 7B	R-#minimized/Methods#staticOverload().Blocal 4Bjava/lang/String#B
+local 8BR!/%minimized/Methods#staticOverload(+1).Blocal 5Blocal 9B	R local 6B'minimized/Methods#overload().Blocal 4Bjava/lang/String#B
+local 10BR#local 6B)minimized/Methods#overload(+1).Blocal 5B !local 8Blocal 7Blocal 9Blocal 10B=
+minimized/Methods#(2Methods:"java*public class MethodsC
+minimized/Methods#`<init>`().(	2<init>:"java*public Methods()T
+minimized/Methods#overload().(2overload:'"java*private int overload(int value)B
+local 02value:"java*	int valueBminimized/Methods#overload().\
+minimized/Methods#overload(+1).(2overload:-"java*%private String overload(String value)G
+local 12value:"java*String valueBminimized/Methods#overload(+1).m
+#minimized/Methods#staticOverload().(P2staticOverload:4"java*,private static int staticOverload(int value)H
+local 22value:"java*	int valueB#minimized/Methods#staticOverload().u
+%minimized/Methods#staticOverload(+1).(P2staticOverload::"java*2private static String staticOverload(String value)M
+local 32value:"java*String valueB%minimized/Methods#staticOverload(+1).‡
+minimized/Methods#app().(P2app:d"java*\public static String app(int n, String m) throws RuntimeException, IndexOutOfBoundsException5
+local 42n:"java*int nBminimized/Methods#app().8
+local 52m:"java*String mBminimized/Methods#app().G
+local 6(=2methods:"java*Methods methodsBminimized/Methods#app().7
+local 7(=2a:"java*int aBminimized/Methods#app().:
+local 8(=2b:"java*String bBminimized/Methods#app().7
+local 9(=2c:"java*int cBminimized/Methods#app().;
+local 10(=2d:"java*String dBminimized/Methods#app()."java*ýpackage minimized;
+
+public class Methods {
+  private int overload(int value) {
+    return value + 1;
+  }
+
+  private String overload(String value) {
+    return value + "1";
+  }
+
+  private static int staticOverload(int value) {
+    return value + 1;
+  }
+
+  private static String staticOverload(String value) {
+    return value + "1";
+  }
+
+  public static String app(int n, String m) throws RuntimeException, IndexOutOfBoundsException {
+    Methods methods = new Methods();
+    int a = staticOverload(n);
+    String b = staticOverload(m);
+    int c = methods.overload(n);
+    String d = methods.overload(m);
+    return b + a + c + d;
+  }
+}

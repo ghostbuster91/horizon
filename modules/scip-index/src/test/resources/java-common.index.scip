@@ -1,0 +1,1135 @@
+
+I
+	scip-java0.0.0-SNAPSHOT(file:///home/runner/workspace/scip-java/ ∑
+Hscip-snapshots/cases/java/common/src/main/java/minimized/Docstrings.java=)scip-java maven . . minimized/Docstrings#BZ @4scip-java maven . . minimized/Docstrings#`<init>`().BC/scip-java maven . . minimized/Docstrings#field.BRH2scip-java maven . . minimized/Docstrings#method().BZ Q;scip-java maven . . minimized/Docstrings#methodParameter().B#Z local 0B()R$)local 0B2(scip-java maven jdk 21 java/lang/String#BE/scip-java maven . . minimized/Docstrings#app().BZ 2(scip-java maven jdk 21 java/lang/String#B;1scip-java maven jdk 21 java/lang/String#format().B9/scip-java maven . . minimized/Docstrings#field.B#(<2scip-java maven . . minimized/Docstrings#method().B*0E;scip-java maven . . minimized/Docstrings#methodParameter().B4Cu
+)scip-java maven . . minimized/Docstrings#Example class docstring. (2
+Docstrings:"java*public class Docstrings]
+4scip-java maven . . minimized/Docstrings#`<init>`().(	2<init>:"java*public Docstrings()v
+/scip-java maven . . minimized/Docstrings#field.Example field docstring. (O2field:"java*public static int fieldç
+2scip-java maven . . minimized/Docstrings#method().) Example method docstring.
+
+ @return 42.
+(P2method:""java*public static int method()›
+;scip-java maven . . minimized/Docstrings#methodParameter().Y Example method parameter docstring.
+
+ @param n The parameter.
+ @return The number + 42.
+(P2methodParameter:0"java*(public static int methodParameter(int n)X
+local 02n:"java*int nB;scip-java maven . . minimized/Docstrings#methodParameter().\
+/scip-java maven . . minimized/Docstrings#app().(P2app:""java*public static String app()"java*Øpackage minimized;
+
+/** Example class docstring. */
+public class Docstrings {
+
+  /** Example field docstring. */
+  public static int field = 42;
+
+  /**
+   * Example method docstring.
+   *
+   * @return 42.
+   */
+  public static int method() {
+    return 42;
+  }
+
+  /**
+   * Example method parameter docstring.
+   *
+   * @param n The parameter.
+   * @return The number + 42.
+   */
+  public static int methodParameter(int n) {
+    return n + 42;
+  }
+
+  public static String app() {
+    return String.format("%s%s%s", field, method(), methodParameter(42));
+  }
+}
+ö
+Kscip-snapshots/cases/java/common/src/main/java/minimized/LombokBuilder.java:2scip-java maven jdk 21 java/lang/SuppressWarnings#B&scip-java maven . . java/lang/B!scip-java maven . . java/B-%scip-java maven . . lombok/Generated#B#scip-java maven . . lombok/B0(scip-java maven jdk 21 java/lang/String#B4,scip-java maven . . minimized/Hello#message.Blocal 0BB:scip-java maven jdk 21 java/lang/SuppressWarnings#value().B91scip-java maven . . minimized/Hello#HelloBuilder#B,$scip-java maven . . minimized/Hello#BA9scip-java maven . . minimized/Hello#HelloBuilder#message.Blocal 1B2*scip-java maven jdk 21 java/lang/Override#B%scip-java maven . . lombok/B-#scip-java maven . . lombok/Builder#BE1scip-java maven . . minimized/Hello#HelloBuilder#J RP<scip-java maven . . minimized/Hello#HelloBuilder#`<init>`().J RM9scip-java maven . . minimized/Hello#HelloBuilder#build().J RP<scip-java maven . . minimized/Hello#HelloBuilder#toString().J RB.scip-java maven . . minimized/Hello#builder().J RH<scip-java maven . . minimized/Hello#HelloBuilder#`<init>`().J 8$scip-java maven . . minimized/Hello#BZ A/scip-java maven . . minimized/Hello#`<init>`().BR9/scip-java maven . . minimized/Hello#`<init>`().B2(scip-java maven jdk 21 java/lang/String#B
+@,scip-java maven . . minimized/Hello#message.BRlocal 0BRK9scip-java maven . . minimized/Hello#HelloBuilder#message.BRM;scip-java maven . . minimized/Hello#HelloBuilder#message().BRlocal 1BRM
+$scip-java maven . . minimized/Hello#(2Hello:"java*@Builder
+class HelloY
+,scip-java maven . . minimized/Hello#message.(2message:"java*private String message~
+/scip-java maven . . minimized/Hello#`<init>`().(	2<init>:A"java*9@SuppressWarnings("all")
+@Generated
+Hello(String message)a
+local 02message:"java*final String messageB/scip-java maven . . minimized/Hello#`<init>`().ë
+1scip-java maven . . minimized/Hello#HelloBuilder#(2HelloBuilder:L"java*D@SuppressWarnings("all")
+@Generated
+public static class HelloBuilderä
+9scip-java maven . . minimized/Hello#HelloBuilder#message.(2message:B"java*:@SuppressWarnings("all")
+@Generated
+private String messageÑ
+<scip-java maven . . minimized/Hello#HelloBuilder#`<init>`().(	2<init>::"java*2@SuppressWarnings("all")
+@Generated
+HelloBuilder()∏
+;scip-java maven . . minimized/Hello#HelloBuilder#message().@return {@code this}.(2message:W"java*O@SuppressWarnings("all")
+@Generated
+public HelloBuilder message(String message)m
+local 12message:"java*final String messageB;scip-java maven . . minimized/Hello#HelloBuilder#message().Ü
+9scip-java maven . . minimized/Hello#HelloBuilder#build().(2build:@"java*8@SuppressWarnings("all")
+@Generated
+public Hello build()’
+<scip-java maven . . minimized/Hello#HelloBuilder#toString()."9
+3scip-java maven jdk 21 java/lang/Object#toString().(2toString:N"java*F@Override
+@SuppressWarnings("all")
+@Generated
+public String toString()ç
+.scip-java maven . . minimized/Hello#builder().(P2builder:P"java*H@SuppressWarnings("all")
+@Generated
+public static HelloBuilder builder()"java*Npackage minimized;
+
+@lombok.Builder
+class Hello {
+  private String message;
+}
+ù
+Uscip-snapshots/cases/java/common/src/main/java/minimized/EnumImplementsInterface.java#scip-java maven . . java/B&scip-java maven . . java/io/B6,scip-java maven jdk 21 java/io/Serializable#BJ6scip-java maven . . minimized/EnumImplementsInterface#BZ MAscip-java maven . . minimized/EnumImplementsInterface#`<init>`().B6,scip-java maven jdk 21 java/io/Serializable#B(4L8scip-java maven . . minimized/EnumImplementsInterface#A.BRKAscip-java maven . . minimized/EnumImplementsInterface#`<init>`().BL8scip-java maven . . minimized/EnumImplementsInterface#B.BRKAscip-java maven . . minimized/EnumImplementsInterface#`<init>`().B€
+6scip-java maven . . minimized/EnumImplementsInterface#"*
+&scip-java maven jdk 21 java/lang/Enum#"8
+4scip-java maven jdk 21 java/lang/constant/Constable#"0
+,scip-java maven jdk 21 java/lang/Comparable#"0
+,scip-java maven jdk 21 java/io/Serializable#(2EnumImplementsInterface:<"java*4enum EnumImplementsInterface implements Serializablex
+Ascip-java maven . . minimized/EnumImplementsInterface#`<init>`().(	2<init>:)"java*!private EnumImplementsInterface()p
+8scip-java maven . . minimized/EnumImplementsInterface#A.2A:1"java*)EnumImplementsInterface.A /* ordinal 0 */p
+8scip-java maven . . minimized/EnumImplementsInterface#B.2B:1"java*)EnumImplementsInterface.B /* ordinal 1 */"java*tpackage minimized;
+
+import java.io.Serializable;
+
+enum EnumImplementsInterface implements Serializable {
+  A,
+  B
+}
+‰
+Escip-snapshots/cases/java/common/src/main/java/minimized/ClassOf.java:&scip-java maven . . minimized/ClassOf#BZ =1scip-java maven . . minimized/ClassOf#`<init>`().B2(scip-java maven jdk 21 java/lang/String#BB,scip-java maven . . minimized/ClassOf#app().BZ 0&scip-java maven . . minimized/ClassOf#B6,scip-java maven . . minimized/ClassOf#class.B;1scip-java maven jdk 21 java/lang/Class#getName().B Q
+&scip-java maven . . minimized/ClassOf#(2ClassOf:"java*public class ClassOfW
+1scip-java maven . . minimized/ClassOf#`<init>`().(	2<init>:"java*public ClassOf()Y
+,scip-java maven . . minimized/ClassOf#app().(P2app:""java*public static String app()"java*tpackage minimized;
+
+public class ClassOf {
+  public static String app() {
+    return ClassOf.class.getName();
+  }
+}
+ÇQ
+]scip-snapshots/cases/java/common/src/main/java/minimized/AnnotationsOnParameterizedTypes.java#scip-java maven . . java/B(scip-java maven . . java/lang/B0&scip-java maven . . java/lang/reflect/B?5scip-java maven jdk 21 java/lang/reflect/Constructor#B$#scip-java maven . . java/B(scip-java maven . . java/lang/B0&scip-java maven . . java/lang/reflect/BE;scip-java maven jdk 21 java/lang/reflect/InvocationHandler#B*#scip-java maven . . java/B(scip-java maven . . java/util/B3)scip-java maven . . java/util/concurrent/BH>scip-java maven jdk 21 java/util/concurrent/ConcurrentHashMap#B-#scip-java maven . . java/B(scip-java maven . . java/util/B3)scip-java maven . . java/util/concurrent/BD:scip-java maven jdk 21 java/util/concurrent/ConcurrentMap#B)#scip-java maven . . java/B(scip-java maven . . java/util/B1'scip-java maven . . java/util/function/B=3scip-java maven jdk 21 java/util/function/Function#B"R>scip-java maven . . minimized/AnnotationsOnParameterizedTypes#B0Z H>scip-java maven . . minimized/AnnotationsOnParameterizedTypes#B
+/bLscip-java maven . . minimized/AnnotationsOnParameterizedTypes#getInstance().B
+0;Z
+ WMscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#`<init>`().B2_Kscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[C]BRJ_Kscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[W]BRJ=3scip-java maven jdk 21 java/util/function/Function#B	UKscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[W]BUKscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[C]B\Hscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().BRJ1'scip-java maven jdk 21 java/lang/Class#B %UKscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[C]B&'local 0B)1R 11'scip-java maven jdk 21 java/lang/Class#B38UKscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[W]B9:local 1B<HR3HVBscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#B)Z) YMscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#`<init>`().B)H>scip-java maven . . minimized/AnnotationsOnParameterizedTypes#B5TD:scip-java maven jdk 21 java/util/concurrent/ConcurrentMap#B
+1'scip-java maven jdk 21 java/lang/Class#B?5scip-java maven jdk 21 java/lang/reflect/Constructor#B"-hTscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#proxyConstructors.B2CR`SIscip-java maven jdk 21 java/util/concurrent/ConcurrentHashMap#`<init>`().BJ[4*scip-java maven jdk 21 java/lang/Override#BeOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[C]B
+Z eOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[W]BZ =3scip-java maven jdk 21 java/util/function/Function#BYOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[W]BYOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[C]BbLscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().B&Z 1'scip-java maven jdk 21 java/lang/Class#B',YOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[C]B-.local 2B08R'81'scip-java maven jdk 21 java/lang/Class#B:?YOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[W]B@Alocal 3BCOR:O=3scip-java maven jdk 21 java/util/function/Function#BE;scip-java maven jdk 21 java/lang/reflect/InvocationHandler#BYOscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[C]B !local 4B#.RJ]Sscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().B1?local 2B@H2(scip-java maven jdk 21 java/lang/System#B
+6,scip-java maven jdk 21 java/lang/System#out.BA7scip-java maven jdk 21 java/io/PrintStream#println(+9).Blocal 4B"lVscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T]BZ( =3scip-java maven jdk 21 java/util/function/Function#BE;scip-java maven jdk 21 java/lang/reflect/InvocationHandler#B(`Vscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T]B*+iSscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().B-;Z( 1'scip-java maven jdk 21 java/lang/Class#B<A`Vscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T]BBClocal 5BEMR<M<2scip-java maven jdk 21 java/lang/SuppressWarnings#B ?5scip-java maven jdk 21 java/lang/reflect/Constructor#B!`Vscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T]B!local 6B!Z # ?5scip-java maven jdk 21 java/lang/reflect/Constructor#B!"-`Vscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T]B!./^Tscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#proxyConstructors.B!2CVLscip-java maven jdk 21 java/util/concurrent/ConcurrentMap#computeIfAbsent().B!DSlocal 5B!T\local 7B!^_R!^_2(scip-java maven jdk 21 java/lang/System#B%
+6,scip-java maven jdk 21 java/lang/System#out.B%A7scip-java maven jdk 21 java/io/PrintStream#println(+9).B%local 6B%"ù
+>scip-java maven . . minimized/AnnotationsOnParameterizedTypes#(2AnnotationsOnParameterizedTypes:8"java*0public interface AnnotationsOnParameterizedTypes¢
+Lscip-java maven . . minimized/AnnotationsOnParameterizedTypes#getInstance().(P2getInstance:C"java*;public static AnnotationsOnParameterizedTypes getInstance()ä
+Hscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter()."R
+Lscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().(B2adapter:_"java*Wpublic abstract <C, W> Function<W, C> adapter(Class<C> contract, Class<W> wrappedClass)]
+Kscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[C](:2C:	"java*C]
+Kscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().[W](:2W:	"java*Wx
+local 02contract:"java*Class<C> contractBHscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().Ä
+local 12wrappedClass:"java*Class<W> wrappedClassBHscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().ç
+Bscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#"B
+>scip-java maven . . minimized/AnnotationsOnParameterizedTypes#(2#AnnotationsOnParameterizedTypesImpl:\"java*Tclass AnnotationsOnParameterizedTypesImpl implements AnnotationsOnParameterizedTypesà
+Mscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#`<init>`().(	2<init>:-"java*%AnnotationsOnParameterizedTypesImpl()∂
+Tscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#proxyConstructors.(2proxyConstructors:I"java*Aprivate ConcurrentMap<Class<?>, Constructor<?>> proxyConstructorsã
+Lscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter()."N
+Hscip-java maven . . minimized/AnnotationsOnParameterizedTypes#adapter().(2adapter:`"java*X@Override
+public <C, W> Function<W, C> adapter(Class<C> contract, Class<W> wrappedClass)a
+Oscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[C](:2C:	"java*Ca
+Oscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().[W](:2W:	"java*W|
+local 22contract:"java*Class<C> contractBLscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().Ñ
+local 32wrappedClass:"java*Class<W> wrappedClassBLscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().ö
+local 4(=2constructor:2"java**Function<InvocationHandler, C> constructorBLscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#adapter().Ω
+Sscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().(2getConstructor:T"java*Lprivate <T> Function<InvocationHandler, T> getConstructor(Class<T> contract)h
+Vscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().[T](:2T:	"java*TÉ
+local 52contract:"java*Class<T> contractBSscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().∞
+local 6(=2constructor:A"java*9@SuppressWarnings("unchecked")
+Constructor<T> constructorBSscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor().u
+local 72c:"java*
+Class<?> cBSscip-java maven . . minimized/AnnotationsOnParameterizedTypesImpl#getConstructor()."java*µ	package minimized;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationHandler;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
+
+public interface AnnotationsOnParameterizedTypes {
+
+  public static AnnotationsOnParameterizedTypes getInstance() {
+    return new AnnotationsOnParameterizedTypesImpl();
+  }
+
+  <C, W> Function<W, C> adapter(Class<C> contract, Class<W> wrappedClass);
+}
+
+
+class AnnotationsOnParameterizedTypesImpl implements AnnotationsOnParameterizedTypes {
+  private ConcurrentMap<Class<?>, Constructor<?>> proxyConstructors = new ConcurrentHashMap<>();
+
+  @Override
+  public <C, W> Function<W, C> adapter(Class<C> contract, Class<W> wrappedClass) {
+
+    Function<InvocationHandler, C> constructor = getConstructor(contract);
+
+    System.out.println(constructor);
+
+    return null;
+  }
+
+  private <T> Function<InvocationHandler, T> getConstructor(Class<T> contract) {
+    @SuppressWarnings("unchecked")
+    Constructor<T> constructor = (Constructor<T>) proxyConstructors.computeIfAbsent(contract, c -> {
+      return null;
+    });
+
+    System.out.println(constructor);
+
+    return null;
+  }
+}ƒ
+Oscip-snapshots/cases/java/common/src/main/java/minimized/MinimizedJavaMain.java4*scip-java maven . . minimized/Annotations#B<2scip-java maven . . minimized/Annotations#value().B=3scip-java maven . . minimized/Annotations#format().B$D0scip-java maven . . minimized/MinimizedJavaMain#BZ G;scip-java maven . . minimized/MinimizedJavaMain#`<init>`().BM7scip-java maven . . minimized/MinimizedJavaMain#main().BZ 2(scip-java maven jdk 21 java/lang/String#B local 0B#'R'6,scip-java maven . . minimized/TypeVariables#B<2scip-java maven . . minimized/TypeVariables#app().B6,scip-java maven . . minimized/TypeVariables#B'D:scip-java maven . . minimized/TypeVariables#CT#`<init>`().B(*2(scip-java maven jdk 21 java/lang/System#B
+6,scip-java maven jdk 21 java/lang/System#out.BA7scip-java maven jdk 21 java/io/PrintStream#println(+8).B0&scip-java maven . . minimized/Methods#B6,scip-java maven . . minimized/Methods#app().B.$scip-java maven . . minimized/Enums#B4*scip-java maven . . minimized/Enums#app().B3)scip-java maven . . minimized/Docstrings#B	9/scip-java maven . . minimized/Docstrings#app().B	5+scip-java maven . . minimized/InnerClasses#B
+;1scip-java maven . . minimized/InnerClasses#app().B
+:0scip-java maven . . minimized/ForComprehensions#B@6scip-java maven . . minimized/ForComprehensions#app().B #9/scip-java maven . . minimized/AnonymousClasses#B?5scip-java maven . . minimized/AnonymousClasses#app().B"3)scip-java maven . . minimized/Primitives#B9/scip-java maven . . minimized/Primitives#app().BF<scip-java maven . . minimized/ParameterizedTypes#`<init>`().B$3)scip-java maven jdk 21 java/lang/Integer#B%,2(scip-java maven jdk 21 java/lang/String#B.4A7scip-java maven . . minimized/ParameterizedTypes#app().B8;1'scip-java maven . . minimized/RawTypes#B3)scip-java maven . . minimized/RawTypes#x.B=3scip-java maven jdk 21 java/lang/Object#toString().B!0&scip-java maven . . minimized/ClassOf#B6,scip-java maven . . minimized/ClassOf#app().B3)scip-java maven . . minimized/SubClasses#B9/scip-java maven . . minimized/SubClasses#app().B/%scip-java maven . . minimized/Fields#B5+scip-java maven . . minimized/Fields#app().B†
+0scip-java maven . . minimized/MinimizedJavaMain#(2MinimizedJavaMain:W"java*O@Annotations(value = "value", format = "format")
+public class MinimizedJavaMaink
+;scip-java maven . . minimized/MinimizedJavaMain#`<init>`().(	2<init>:""java*public MinimizedJavaMain()q
+7scip-java maven . . minimized/MinimizedJavaMain#main().(P2main:."java*&public static void main(String[] args)_
+local 02args:"java*String[] argsB7scip-java maven . . minimized/MinimizedJavaMain#main()."java*Üpackage minimized;
+
+@Annotations(value = "value", format = "format")
+public class MinimizedJavaMain {
+  public static void main(String[] args) {
+    TypeVariables.app(new TypeVariables.CT());
+    System.out.println(
+        Methods.app(42, "42")
+            + Enums.app()
+            + Docstrings.app()
+            + InnerClasses.app()
+            + ForComprehensions.app(42)
+            + AnonymousClasses.app(42)
+            + Primitives.app()
+            + new ParameterizedTypes<Integer, String>().app(42, "42")
+            + RawTypes.x.toString()
+            + ClassOf.app()
+            + SubClasses.app()
+            + Fields.app());
+  }
+}
+ÿ
+Iscip-snapshots/cases/java/common/src/main/java/minimized/TabIndented.java>*scip-java maven . . minimized/TabIndented#BZ A5scip-java maven . . minimized/TabIndented#`<init>`().BF0scip-java maven . . minimized/TabIndented#app().BZ 2(scip-java maven jdk 21 java/lang/Object#B
+local 0BZ 2(scip-java maven jdk 21 java/lang/Object#B4*scip-java maven jdk 21 java/lang/Override#Blocal 2BZ 2(scip-java maven jdk 21 java/lang/Object#B"local 3B#(R(4*scip-java maven jdk 21 java/lang/Override#B
+local 4BZ
+ 2(scip-java maven jdk 21 java/lang/System#BE;scip-java maven jdk 21 java/lang/System#identityHashCode().B&4*scip-java maven jdk 21 java/lang/Override#B2(scip-java maven jdk 21 java/lang/String#Blocal 5BZ ]
+*scip-java maven . . minimized/TabIndented#(2TabIndented: "java*public class TabIndented_
+5scip-java maven . . minimized/TabIndented#`<init>`().(	2<init>:"java*public TabIndented()T
+0scip-java maven . . minimized/TabIndented#app().(2app:"java*public void app()R
+local 0(=2o:"java*Object oB0scip-java maven . . minimized/TabIndented#app().å
+local 2"7
+1scip-java maven jdk 21 java/lang/Object#equals().(2equals:5"java*-@Override
+public boolean equals(Object other)Blocal 1/
+local 32other:"java*Object otherBlocal 2Ç
+local 4"9
+3scip-java maven jdk 21 java/lang/Object#hashCode().(2hashCode:'"java*@Override
+public int hashCode()Blocal 1Ö
+local 5"9
+3scip-java maven jdk 21 java/lang/Object#toString().(2toString:*"java*"@Override
+public String toString()Blocal 1"java*¸package minimized;
+
+public class TabIndented {
+  public void app() {
+    Object o = new Object() {
+      @Override
+      public boolean equals(Object other) {
+        return false;
+      }
+
+      @Override
+      public int hashCode() {
+        return System.identityHashCode(this);
+      }
+
+      @Override
+      public String toString() {
+        return "";
+      }
+    };
+  }
+}
+Ä#
+Escip-snapshots/cases/java/common/src/main/java/minimized/Methods.java:&scip-java maven . . minimized/Methods#BZ =1scip-java maven . . minimized/Methods#`<init>`().BG1scip-java maven . . minimized/Methods#overload().BZ local 0B R local 0B2(scip-java maven jdk 21 java/lang/String#B
+I3scip-java maven . . minimized/Methods#overload(+1).BZ	 2(scip-java maven jdk 21 java/lang/String#B local 1B!&R&local 1BM7scip-java maven . . minimized/Methods#staticOverload().B#Z local 2B(-R$-local 2B2(scip-java maven jdk 21 java/lang/String#BO9scip-java maven . . minimized/Methods#staticOverload(+1).B&Z 2(scip-java maven jdk 21 java/lang/String#B'-local 3B.3R'3local 3B2(scip-java maven jdk 21 java/lang/String#BB,scip-java maven . . minimized/Methods#app().BZ local 4B R 2(scip-java maven jdk 21 java/lang/String#B"(local 5B)*R"*<2scip-java maven jdk 21 java/lang/RuntimeException#B3CE;scip-java maven jdk 21 java/lang/IndexOutOfBoundsException#BE^0&scip-java maven . . minimized/Methods#Blocal 6BR$;1scip-java maven . . minimized/Methods#`<init>`().B!local 7B	RA7scip-java maven . . minimized/Methods#staticOverload().Blocal 4B2(scip-java maven jdk 21 java/lang/String#B
+local 8BR!C9scip-java maven . . minimized/Methods#staticOverload(+1).Blocal 5Blocal 9B	R local 6B;1scip-java maven . . minimized/Methods#overload().Blocal 4B2(scip-java maven jdk 21 java/lang/String#B
+local 10BR#local 6B=3scip-java maven . . minimized/Methods#overload(+1).Blocal 5B !local 8Blocal 7Blocal 9Blocal 10BQ
+&scip-java maven . . minimized/Methods#(2Methods:"java*public class MethodsW
+1scip-java maven . . minimized/Methods#`<init>`().(	2<init>:"java*public Methods()h
+1scip-java maven . . minimized/Methods#overload().(2overload:'"java*private int overload(int value)V
+local 02value:"java*	int valueB1scip-java maven . . minimized/Methods#overload().p
+3scip-java maven . . minimized/Methods#overload(+1).(2overload:-"java*%private String overload(String value)[
+local 12value:"java*String valueB3scip-java maven . . minimized/Methods#overload(+1).Å
+7scip-java maven . . minimized/Methods#staticOverload().(P2staticOverload:4"java*,private static int staticOverload(int value)\
+local 22value:"java*	int valueB7scip-java maven . . minimized/Methods#staticOverload().â
+9scip-java maven . . minimized/Methods#staticOverload(+1).(P2staticOverload::"java*2private static String staticOverload(String value)a
+local 32value:"java*String valueB9scip-java maven . . minimized/Methods#staticOverload(+1).õ
+,scip-java maven . . minimized/Methods#app().(P2app:d"java*\public static String app(int n, String m) throws RuntimeException, IndexOutOfBoundsExceptionI
+local 42n:"java*int nB,scip-java maven . . minimized/Methods#app().L
+local 52m:"java*String mB,scip-java maven . . minimized/Methods#app().[
+local 6(=2methods:"java*Methods methodsB,scip-java maven . . minimized/Methods#app().K
+local 7(=2a:"java*int aB,scip-java maven . . minimized/Methods#app().N
+local 8(=2b:"java*String bB,scip-java maven . . minimized/Methods#app().K
+local 9(=2c:"java*int cB,scip-java maven . . minimized/Methods#app().O
+local 10(=2d:"java*String dB,scip-java maven . . minimized/Methods#app()."java*˝package minimized;
+
+public class Methods {
+  private int overload(int value) {
+    return value + 1;
+  }
+
+  private String overload(String value) {
+    return value + "1";
+  }
+
+  private static int staticOverload(int value) {
+    return value + 1;
+  }
+
+  private static String staticOverload(String value) {
+    return value + "1";
+  }
+
+  public static String app(int n, String m) throws RuntimeException, IndexOutOfBoundsException {
+    Methods methods = new Methods();
+    int a = staticOverload(n);
+    String b = staticOverload(m);
+    int c = methods.overload(n);
+    String d = methods.overload(m);
+    return b + a + c + d;
+  }
+}
+§
+Hscip-snapshots/cases/java/common/src/main/java/minimized/SubClasses.java=)scip-java maven . . minimized/SubClasses#BZ @4scip-java maven . . minimized/SubClasses#`<init>`().B8.scip-java maven . . minimized/AbstractClasses#B /3)scip-java maven . . minimized/Interfaces#B;E4*scip-java maven jdk 21 java/lang/Override#B2(scip-java maven jdk 21 java/lang/String#B	XBscip-java maven . . minimized/SubClasses#abstractImplementation().B&Z 4*scip-java maven jdk 21 java/lang/Override#B	2(scip-java maven jdk 21 java/lang/String#B
+	YCscip-java maven . . minimized/SubClasses#abstractInterfaceMethod().B
+'Z	 2(scip-java maven jdk 21 java/lang/String#BE/scip-java maven . . minimized/SubClasses#app().BZ 3)scip-java maven . . minimized/SubClasses#Blocal 0BR$>4scip-java maven . . minimized/SubClasses#`<init>`().B!local 0BLBscip-java maven . . minimized/SubClasses#abstractImplementation().B#local 0B
+PFscip-java maven . . minimized/AbstractClasses#defaultImplementation().B!local 0B
+MCscip-java maven . . minimized/SubClasses#abstractInterfaceMethod().B#local 0B
+LBscip-java maven . . minimized/Interfaces#defaultInterfaceMethod().B"Î
+)scip-java maven . . minimized/SubClasses#"2
+.scip-java maven . . minimized/AbstractClasses#"-
+)scip-java maven . . minimized/Interfaces#(2
+SubClasses:M"java*Epublic class SubClasses extends AbstractClasses implements Interfaces]
+4scip-java maven . . minimized/SubClasses#`<init>`().(	2<init>:"java*public SubClasses()Á
+Bscip-java maven . . minimized/SubClasses#abstractImplementation()."M
+Gscip-java maven . . minimized/AbstractClasses#abstractImplementation().(2abstractImplementation:8"java*0@Override
+public String abstractImplementation()Ê
+Cscip-java maven . . minimized/SubClasses#abstractInterfaceMethod()."I
+Cscip-java maven . . minimized/Interfaces#abstractInterfaceMethod().(2abstractInterfaceMethod:9"java*1@Override
+public String abstractInterfaceMethod()\
+/scip-java maven . . minimized/SubClasses#app().(P2app:""java*public static String app()U
+local 0(=2s:"java*SubClasses sB/scip-java maven . . minimized/SubClasses#app()."java*Ìpackage minimized;
+
+public class SubClasses extends AbstractClasses implements Interfaces {
+
+  @Override
+  public String abstractImplementation() {
+    return "abstract";
+  }
+
+  @Override
+  public String abstractInterfaceMethod() {
+    return "abstractInterface";
+  }
+
+  public static String app() {
+    SubClasses s = new SubClasses();
+    return s.abstractImplementation()
+        + s.defaultImplementation()
+        + s.abstractInterfaceMethod()
+        + s.defaultInterfaceMethod();
+  }
+}
+…
+Pscip-snapshots/cases/java/common/src/main/java/minimized/OverloadResolution.javaE1scip-java maven . . minimized/OverloadResolution#BZ H<scip-java maven . . minimized/OverloadResolution#`<init>`().BM7scip-java maven . . minimized/OverloadResolution#app().BZ @6scip-java maven jdk 21 java/lang/String#lastIndexOf().B	B8scip-java maven jdk 21 java/lang/String#lastIndexOf(+1).B
+B8scip-java maven jdk 21 java/lang/String#lastIndexOf(+2).BB8scip-java maven jdk 21 java/lang/String#lastIndexOf(+3).B›
+1scip-java maven . . minimized/OverloadResolution#Ë Reference-side overload disambiguation migrated from the former TargetedSuite "issue-24" test:
+ references to the four String#lastIndexOf overloads must resolve to distinct disambiguated
+ symbols (lastIndexOf(), (+1), (+2), (+3)).
+(2OverloadResolution:'"java*public class OverloadResolutionm
+<scip-java maven . . minimized/OverloadResolution#`<init>`().(	2<init>:#"java*public OverloadResolution()a
+7scip-java maven . . minimized/OverloadResolution#app().(P2app:"java*public static int app()"java*Œpackage minimized;
+
+/**
+ * Reference-side overload disambiguation migrated from the former TargetedSuite "issue-24" test:
+ * references to the four String#lastIndexOf overloads must resolve to distinct disambiguated
+ * symbols (lastIndexOf(), (+1), (+2), (+3)).
+ */
+public class OverloadResolution {
+  public static int app() {
+    return "".lastIndexOf('a')
+        + "".lastIndexOf('b', 0)
+        + "".lastIndexOf("c")
+        + "".lastIndexOf("d", 0);
+  }
+}
+Á
+Oscip-snapshots/cases/java/common/src/main/java/minimized/ForComprehensions.java#scip-java maven . . java/B(scip-java maven . . java/util/B7-scip-java maven jdk 21 java/util/Collections#B#scip-java maven . . java/B(scip-java maven . . java/util/B0&scip-java maven jdk 21 java/util/List#BD0scip-java maven . . minimized/ForComprehensions#BZ G;scip-java maven . . minimized/ForComprehensions#`<init>`().BL6scip-java maven . . minimized/ForComprehensions#app().BZ local 0BR0&scip-java maven jdk 21 java/util/List#B3)scip-java maven jdk 21 java/lang/Integer#B	local 1BR:7-scip-java maven jdk 21 java/util/Collections#B(G=scip-java maven jdk 21 java/util/Collections#singletonList().B)6local 0B78local 2BRlocal 3B	R		local 1B	local 2B
+local 3B
+local 2Bo
+0scip-java maven . . minimized/ForComprehensions#(2ForComprehensions:&"java*public class ForComprehensionsk
+;scip-java maven . . minimized/ForComprehensions#`<init>`().(	2<init>:""java*public ForComprehensions()e
+6scip-java maven . . minimized/ForComprehensions#app().(P2app:$"java*public static int app(int n)S
+local 02n:"java*int nB6scip-java maven . . minimized/ForComprehensions#app().m
+local 1(=2integers:"java*List<Integer> integersB6scip-java maven . . minimized/ForComprehensions#app()._
+local 2(=2result:"java*
+int resultB6scip-java maven . . minimized/ForComprehensions#app().U
+local 3(=2i:"java*int iB6scip-java maven . . minimized/ForComprehensions#app()."java*™package minimized;
+
+import java.util.Collections;
+import java.util.List;
+
+public class ForComprehensions {
+  public static int app(int n) {
+    List<Integer> integers = Collections.singletonList(n);
+    int result = 0;
+    for (int i : integers) {
+      result += i;
+    }
+    return result;
+  }
+}
+´
+Dscip-snapshots/cases/java/common/src/main/java/minimized/Arrays.java9%scip-java maven . . minimized/Arrays#BZ
+ <0scip-java maven . . minimized/Arrays#`<init>`().B2(scip-java maven jdk 21 java/lang/String#BA+scip-java maven . . minimized/Arrays#app().BZ	 local 0B
+R2(scip-java maven jdk 21 java/lang/String#B
+local 1BR!local 2BR 2(scip-java maven jdk 21 java/lang/String#B
+local 3BR)local 1Blocal 0Blocal 2Blocal 3B#$N
+%scip-java maven . . minimized/Arrays#(2Arrays:"java*public class ArraysU
+0scip-java maven . . minimized/Arrays#`<init>`().(	2<init>:"java*public Arrays()X
++scip-java maven . . minimized/Arrays#app().(P2app:""java*public static String app()L
+local 0(=2a:"java*int[] aB+scip-java maven . . minimized/Arrays#app().O
+local 1(=2b:"java*
+String[] bB+scip-java maven . . minimized/Arrays#app().N
+local 2(=2c:"java*	int[][] cB+scip-java maven . . minimized/Arrays#app().Q
+local 3(=2d:"java*String[][] dB+scip-java maven . . minimized/Arrays#app()."java*Åpackage minimized;
+
+public class Arrays {
+  public static String app() {
+    int[] a = {1, 2, 3};
+    String[] b = {"1", "2", "3"};
+    int[][] c = {{1}, {2}, {3}};
+    String[][] d = {{"1"}, {"2"}, {"3"}};
+    return b[0] + a[0] + c[1][0] + d[1][0];
+  }
+}
+◊
+Gscip-snapshots/cases/java/common/src/main/java/minimized/Overrides.java<(scip-java maven . . minimized/Overrides#BZ ?3scip-java maven . . minimized/Overrides#`<init>`().BD0scip-java maven . . minimized/Overrides#stuff().BR4*scip-java maven jdk 21 java/lang/Override#B
+2(scip-java maven jdk 21 java/lang/String#B	I3scip-java maven . . minimized/Overrides#toString().BZ
+ D.scip-java maven . . minimized/Overrides#Child#BZ E9scip-java maven . . minimized/Overrides#Child#`<init>`().B2(scip-java maven . . minimized/Overrides#B&4*scip-java maven jdk 21 java/lang/Override#BL6scip-java maven . . minimized/Overrides#Child#stuff().BZ 4*scip-java maven jdk 21 java/lang/Override#B2(scip-java maven jdk 21 java/lang/String#BO9scip-java maven . . minimized/Overrides#Child#toString().BZ ≠
+(scip-java maven . . minimized/Overrides#” Override relationships migrated from the former OverridesSuite unit test: same-file overrides and
+ transitive ("multiple") overrides that record more than one `implementation` relationship on a
+ single symbol.
+(2	Overrides:"java*public class Overrides[
+3scip-java maven . . minimized/Overrides#`<init>`().(	2<init>:"java*public Overrides()ñ
+0scip-java maven . . minimized/Overrides#stuff()."<
+6scip-java maven . . minimized/Overrides#Child#stuff().(2stuff:"java*public void stuff()È
+3scip-java maven . . minimized/Overrides#toString()."9
+3scip-java maven jdk 21 java/lang/Object#toString()."?
+9scip-java maven . . minimized/Overrides#Child#toString().(2toString:*"java*"@Override
+public String toString()ï
+.scip-java maven . . minimized/Overrides#Child#",
+(scip-java maven . . minimized/Overrides#(2Child:,"java*$public class Child extends Overrides]
+9scip-java maven . . minimized/Overrides#Child#`<init>`().(	2<init>:"java*public Child()†
+6scip-java maven . . minimized/Overrides#Child#stuff()."6
+0scip-java maven . . minimized/Overrides#stuff().(2stuff:%"java*@Override
+public void stuff()È
+9scip-java maven . . minimized/Overrides#Child#toString()."9
+3scip-java maven jdk 21 java/lang/Object#toString()."9
+3scip-java maven . . minimized/Overrides#toString().(2toString:*"java*"@Override
+public String toString()"java*Ûpackage minimized;
+
+/**
+ * Override relationships migrated from the former OverridesSuite unit test: same-file overrides and
+ * transitive ("multiple") overrides that record more than one `implementation` relationship on a
+ * single symbol.
+ */
+public class Overrides {
+  public void stuff() {}
+
+  @Override
+  public String toString() {
+    return "";
+  }
+
+  public class Child extends Overrides {
+    // Same-file override of a concrete superclass method.
+    @Override
+    public void stuff() {}
+
+    // Transitive override: overrides Overrides#toString, which itself overrides
+    // java/lang/Object#toString, so this symbol has multiple `implementation`
+    // relationships.
+    @Override
+    public String toString() {
+      return "";
+    }
+  }
+}
+“/
+Dscip-snapshots/cases/java/common/src/main/java/minimized/Fields.java9%scip-java maven . . minimized/Fields#BZ! <0scip-java maven . . minimized/Fields#`<init>`().BF2scip-java maven . . minimized/Fields#privateField.B R%H4scip-java maven . . minimized/Fields#protectedField.BR#E1scip-java maven . . minimized/Fields#publicField.BRL8scip-java maven . . minimized/Fields#staticPrivateField.B-R2O;scip-java maven . . minimized/Fields#staticProtectedFields.B,R1K7scip-java maven . . minimized/Fields#staticPublicField.B%R*G1scip-java maven . . minimized/Fields#InnerFields#B
+Z
+ H<scip-java maven . . minimized/Fields#InnerFields#`<init>`().B
+VBscip-java maven . . minimized/Fields#InnerFields#publicInnerField.BR.;1scip-java maven . . minimized/Fields#publicField.B"-M7scip-java maven . . minimized/Fields#InnerStaticFields#B'Z NBscip-java maven . . minimized/Fields#InnerStaticFields#`<init>`().B'eQscip-java maven . . minimized/Fields#InnerStaticFields#publicNonStaticInnerField.B(R-bNscip-java maven . . minimized/Fields#InnerStaticFields#publicStaticInnerField.B,R12(scip-java maven jdk 21 java/lang/String#BA+scip-java maven . . minimized/Fields#app().BZ  /%scip-java maven . . minimized/Fields#B
+local 0BR!:0scip-java maven . . minimized/Fields#`<init>`().B;1scip-java maven . . minimized/Fields#InnerFields#Blocal 1BR7local 0B$F<scip-java maven . . minimized/Fields#InnerFields#`<init>`().B)4A7scip-java maven . . minimized/Fields#InnerStaticFields#Blocal 2B'RBLBscip-java maven . . minimized/Fields#InnerStaticFields#`<init>`().B.?2(scip-java maven jdk 21 java/lang/String#B>4scip-java maven jdk 21 java/lang/String#valueOf(+5).Blocal 0B <2scip-java maven . . minimized/Fields#privateField.B!-local 0B
+>4scip-java maven . . minimized/Fields#protectedField.Blocal 0B
+;1scip-java maven . . minimized/Fields#publicField.BB8scip-java maven . . minimized/Fields#staticPrivateField.B
+E;scip-java maven . . minimized/Fields#staticProtectedFields.B
+A7scip-java maven . . minimized/Fields#staticPublicField.B
+local 1B
+LBscip-java maven . . minimized/Fields#InnerFields#publicInnerField.B&A7scip-java maven . . minimized/Fields#InnerStaticFields#B
+XNscip-java maven . . minimized/Fields#InnerStaticFields#publicStaticInnerField.B2local 2B
+[Qscip-java maven . . minimized/Fields#InnerStaticFields#publicNonStaticInnerField.B5N
+%scip-java maven . . minimized/Fields#(2Fields:"java*public class FieldsU
+0scip-java maven . . minimized/Fields#`<init>`().(	2<init>:"java*public Fields()l
+2scip-java maven . . minimized/Fields#privateField.(2privateField:&"java*private final int privateFieldn
+4scip-java maven . . minimized/Fields#protectedField.(2protectedField:$"java*protected int protectedFieldb
+1scip-java maven . . minimized/Fields#publicField.(2publicField:"java*public int publicFieldÖ
+8scip-java maven . . minimized/Fields#staticPrivateField.(O2staticPrivateField:3"java*+private static final int staticPrivateFieldä
+;scip-java maven . . minimized/Fields#staticProtectedFields.(O2staticProtectedFields:2"java**protected static int staticProtectedFields{
+7scip-java maven . . minimized/Fields#staticPublicField.(O2staticPublicField:+"java*#public static int staticPublicFieldd
+1scip-java maven . . minimized/Fields#InnerFields#(2InnerFields: "java*public class InnerFieldsf
+<scip-java maven . . minimized/Fields#InnerFields#`<init>`().(	2<init>:"java*public InnerFields()}
+Bscip-java maven . . minimized/Fields#InnerFields#publicInnerField.(2publicInnerField:#"java*public int publicInnerField}
+7scip-java maven . . minimized/Fields#InnerStaticFields#(2InnerStaticFields:-"java*%public static class InnerStaticFieldsr
+Bscip-java maven . . minimized/Fields#InnerStaticFields#`<init>`().(	2<init>:""java*public InnerStaticFields()û
+Qscip-java maven . . minimized/Fields#InnerStaticFields#publicNonStaticInnerField.(2publicNonStaticInnerField:,"java*$public int publicNonStaticInnerFieldú
+Nscip-java maven . . minimized/Fields#InnerStaticFields#publicStaticInnerField.(O2publicStaticInnerField:0"java*(public static int publicStaticInnerFieldX
++scip-java maven . . minimized/Fields#app().(P2app:""java*public static String app()W
+local 0(=2fields:"java*Fields fieldsB+scip-java maven . . minimized/Fields#app().f
+local 1(=2innerFields:"java*InnerFields innerFieldsB+scip-java maven . . minimized/Fields#app().x
+local 2(=2innerStaticFields:+"java*#InnerStaticFields innerStaticFieldsB+scip-java maven . . minimized/Fields#app()."java*õpackage minimized;
+
+public class Fields {
+  private final int privateField = 0;
+  protected int protectedField = 0;
+  public int publicField = 0;
+  private static final int staticPrivateField = 0;
+  protected static int staticProtectedFields = 0;
+  public static int staticPublicField = 0;
+
+  public class InnerFields {
+    public int publicInnerField = publicField;
+  }
+
+  public static class InnerStaticFields {
+    public int publicNonStaticInnerField = 0;
+    public static int publicStaticInnerField = 0;
+  }
+
+  public static String app() {
+    Fields fields = new Fields();
+    InnerFields innerFields = fields.new InnerFields();
+    InnerStaticFields innerStaticFields = new InnerStaticFields();
+    return String.valueOf(fields.privateField)
+        + fields.protectedField
+        + fields.publicField
+        + staticPrivateField
+        + staticProtectedFields
+        + staticPublicField
+        + innerFields.publicInnerField
+        + InnerStaticFields.publicStaticInnerField
+        + innerStaticFields.publicNonStaticInnerField;
+  }
+}
+ç
+Hscip-snapshots/cases/java/common/src/main/java/minimized/Interfaces.java=)scip-java maven . . minimized/Interfaces#BZ
+ UAscip-java maven . . minimized/Interfaces#staticInterfaceMethod().B#R(2(scip-java maven jdk 21 java/lang/String#BWCscip-java maven . . minimized/Interfaces#abstractInterfaceMethod().B	 R#2(scip-java maven jdk 21 java/lang/String#B
+XBscip-java maven . . minimized/Interfaces#defaultInterfaceMethod().B'Z	 >*scip-java maven . . minimized/BookService#B
+Z K7scip-java maven . . minimized/BookService#checkPages().BR<(scip-java maven . . minimized/MyService#B
+Z 4*scip-java maven . . minimized/BookService#BJ6scip-java maven . . minimized/MyService#bookService().BRH2scip-java maven . . minimized/MyService#example().BZ @6scip-java maven . . minimized/MyService#bookService().BA7scip-java maven . . minimized/BookService#checkPages().B^
+)scip-java maven . . minimized/Interfaces#(2
+Interfaces:#"java*public interface Interfacesê
+Ascip-java maven . . minimized/Interfaces#staticInterfaceMethod().(P2staticInterfaceMethod:2"java**public static void staticInterfaceMethod()Â
+Cscip-java maven . . minimized/Interfaces#abstractInterfaceMethod()."I
+Cscip-java maven . . minimized/SubClasses#abstractInterfaceMethod().(B2abstractInterfaceMethod:8"java*0public abstract String abstractInterfaceMethod()ñ
+Bscip-java maven . . minimized/Interfaces#defaultInterfaceMethod().(2defaultInterfaceMethod:6"java*.public default String defaultInterfaceMethod()Z
+*scip-java maven . . minimized/BookService#(2BookService:"java*interface BookServicer
+7scip-java maven . . minimized/BookService#checkPages().(B2
+checkPages:)"java*!public abstract void checkPages()T
+(scip-java maven . . minimized/MyService#(2	MyService:"java*interface MyServicez
+6scip-java maven . . minimized/MyService#bookService().(B2bookService:1"java*)public abstract BookService bookService()f
+2scip-java maven . . minimized/MyService#example().(2example:%"java*public default void example()"java*Ôpackage minimized;
+
+public interface Interfaces {
+  static void staticInterfaceMethod() {}
+
+  String abstractInterfaceMethod();
+
+  default String defaultInterfaceMethod() {
+    return "default";
+  }
+}
+
+interface BookService {
+  void checkPages();
+}
+
+interface MyService {
+  BookService bookService();
+
+  default void example() {
+    bookService().checkPages();
+  }
+}
+¨
+Hscip-snapshots/cases/java/common/src/main/java/minimized/Primitives.java#scip-java maven . . java/B(scip-java maven . . java/util/B2(scip-java maven jdk 21 java/util/Random#B=)scip-java maven . . minimized/Primitives#BZ @4scip-java maven . . minimized/Primitives#`<init>`().B2(scip-java maven jdk 21 java/lang/String#BE/scip-java maven . . minimized/Primitives#app().BZ 2(scip-java maven jdk 21 java/util/Random#B
+local 0BR!=3scip-java maven jdk 21 java/util/Random#`<init>`().Blocal 1B	
+R%local 0B<2scip-java maven jdk 21 java/util/Random#nextInt().B"local 2B
+R'local 0B<2scip-java maven jdk 21 java/util/Random#nextInt().B$local 3B		R	local 0B	<2scip-java maven jdk 21 java/util/Random#nextInt().B	local 4B
+	
+R
+local 0B
+=3scip-java maven jdk 21 java/util/Random#nextLong().B
+local 5B	
+R%local 0B<2scip-java maven jdk 21 java/util/Random#nextInt().B"local 6B
+R*local 0B?5scip-java maven jdk 21 java/util/Random#nextDouble().B'local 7BR,local 0B?5scip-java maven jdk 21 java/util/Random#nextDouble().B)local 8BR%local 0B@6scip-java maven jdk 21 java/util/Random#nextBoolean().B"local 1Blocal 2Blocal 3Blocal 4Blocal 5B !local 6B$%local 7B()local 8B,-D0scip-java maven . . minimized/Primitives#test().BRZ
+)scip-java maven . . minimized/Primitives#(2
+Primitives:"java*public class Primitives]
+4scip-java maven . . minimized/Primitives#`<init>`().(	2<init>:"java*public Primitives()\
+/scip-java maven . . minimized/Primitives#app().(P2app:""java*public static String app()[
+local 0(=2random:"java*Random randomB/scip-java maven . . minimized/Primitives#app().O
+local 1(=2a:"java*byte aB/scip-java maven . . minimized/Primitives#app().P
+local 2(=2b:"java*short bB/scip-java maven . . minimized/Primitives#app().N
+local 3(=2c:"java*int cB/scip-java maven . . minimized/Primitives#app().O
+local 4(=2d:"java*long dB/scip-java maven . . minimized/Primitives#app().O
+local 5(=2e:"java*char eB/scip-java maven . . minimized/Primitives#app().P
+local 6(=2f:"java*float fB/scip-java maven . . minimized/Primitives#app().Q
+local 7(=2g:"java*double gB/scip-java maven . . minimized/Primitives#app().R
+local 8(=2h:"java*	boolean hB/scip-java maven . . minimized/Primitives#app().]
+0scip-java maven . . minimized/Primitives#test().(P2test:!"java*public static void test()"java*épackage minimized;
+
+import java.util.Random;
+
+public class Primitives {
+  public static String app() {
+    Random random = new Random();
+    byte a = (byte) random.nextInt();
+    short b = (short) random.nextInt();
+    int c = random.nextInt();
+    long d = random.nextLong();
+    char e = (char) random.nextInt();
+    float f = (float) random.nextDouble();
+    double g = (double) random.nextDouble();
+    boolean h = random.nextBoolean();
+    return "" + a + b + c + d + e + f + g + h;
+  }
+
+  public static void test() {}
+}
+„	
+Fscip-snapshots/cases/java/common/src/main/java/minimized/RawTypes.java#scip-java maven . . java/B(scip-java maven . . java/util/B7-scip-java maven jdk 21 java/util/Collections#B#scip-java maven . . java/B(scip-java maven . . java/util/B0&scip-java maven jdk 21 java/util/List#B<2scip-java maven jdk 21 java/lang/SuppressWarnings#B;'scip-java maven . . minimized/RawTypes#BZ >2scip-java maven . . minimized/RawTypes#`<init>`().B0&scip-java maven jdk 21 java/util/List#B=)scip-java maven . . minimized/RawTypes#x.BR=7-scip-java maven jdk 21 java/util/Collections#B*G=scip-java maven jdk 21 java/util/Collections#singletonList().B+8m
+'scip-java maven . . minimized/RawTypes#(2RawTypes:6"java*.@SuppressWarnings("ALL")
+public class RawTypesY
+2scip-java maven . . minimized/RawTypes#`<init>`().(	2<init>:"java*public RawTypes()T
+)scip-java maven . . minimized/RawTypes#x.(O2x:""java*public static final List x"java*ªpackage minimized;
+
+import java.util.Collections;
+import java.util.List;
+
+@SuppressWarnings("ALL")
+public class RawTypes {
+  public static final List x = Collections.singletonList(42);
+}
+ô
+Nscip-snapshots/cases/java/common/src/main/java/minimized/AnonymousClasses.java#scip-java maven . . java/B(scip-java maven . . java/util/B1'scip-java maven . . java/util/function/B=3scip-java maven jdk 21 java/util/function/Function#B"<2scip-java maven jdk 21 java/lang/SuppressWarnings#BC/scip-java maven . . minimized/AnonymousClasses#BZ F:scip-java maven . . minimized/AnonymousClasses#`<init>`().BK5scip-java maven . . minimized/AnonymousClasses#app().BZ local 0BR=3scip-java maven jdk 21 java/util/function/Function#B3)scip-java maven jdk 21 java/lang/Integer#B3)scip-java maven jdk 21 java/lang/Integer#Blocal 1B!Z 
+=3scip-java maven jdk 21 java/util/function/Function#B3)scip-java maven jdk 21 java/lang/Integer#B3)scip-java maven jdk 21 java/lang/Integer#B%4*scip-java maven jdk 21 java/lang/Override#B	3)scip-java maven jdk 21 java/lang/Integer#B
+local 3B
+Z	
+ 3)scip-java maven jdk 21 java/lang/Integer#B
+&local 4B
+'.R
+.local 4Blocal 0Blocal 1BE;scip-java maven jdk 21 java/util/function/Function#apply().Blocal 0BÖ
+/scip-java maven . . minimized/AnonymousClasses#(2AnonymousClasses:>"java*6@SuppressWarnings("ALL")
+public class AnonymousClassesi
+:scip-java maven . . minimized/AnonymousClasses#`<init>`().(	2<init>:!"java*public AnonymousClasses()d
+5scip-java maven . . minimized/AnonymousClasses#app().(P2app:$"java*public static int app(int n)R
+local 02n:"java*int nB5scip-java maven . . minimized/AnonymousClasses#app().m
+local 1(=2fn:%"java*Function<Integer, Integer> fnB5scip-java maven . . minimized/AnonymousClasses#app().ó
+local 3"A
+;scip-java maven jdk 21 java/util/function/Function#apply().(2apply:7"java*/@Override
+public Integer apply(Integer integer)Blocal 24
+local 42integer:"java*Integer integerBlocal 3"java*˛package minimized;
+
+import java.util.function.Function;
+
+@SuppressWarnings("ALL")
+public class AnonymousClasses {
+  public static int app(int n) {
+    Function<Integer, Integer> fn =
+        new Function<Integer, Integer>() {
+          @Override
+          public Integer apply(Integer integer) {
+            return integer + n;
+          }
+        };
+
+    return fn.apply(n);
+  }
+}
+é
+
+Mscip-snapshots/cases/java/common/src/main/java/minimized/AbstractClasses.javaB.scip-java maven . . minimized/AbstractClasses#B%Z E9scip-java maven . . minimized/AbstractClasses#`<init>`().B%2(scip-java maven jdk 21 java/lang/String#B	\Fscip-java maven . . minimized/AbstractClasses#defaultImplementation().B%Z 2(scip-java maven jdk 21 java/lang/String#B[Gscip-java maven . . minimized/AbstractClasses#abstractImplementation().B/R2r
+.scip-java maven . . minimized/AbstractClasses#(2AbstractClasses:-"java*%public abstract class AbstractClassesg
+9scip-java maven . . minimized/AbstractClasses#`<init>`().(	2<init>: "java*public AbstractClasses()ê
+Fscip-java maven . . minimized/AbstractClasses#defaultImplementation().(2defaultImplementation:-"java*%public String defaultImplementation()Ê
+Gscip-java maven . . minimized/AbstractClasses#abstractImplementation()."H
+Bscip-java maven . . minimized/SubClasses#abstractImplementation().(B2abstractImplementation:7"java*/public abstract String abstractImplementation()"java*Øpackage minimized;
+
+public abstract class AbstractClasses {
+  public String defaultImplementation() {
+    return "";
+  }
+
+  public abstract String abstractImplementation();
+}
+⁄ 
+Rscip-snapshots/cases/java/common/src/main/java/minimized/AnnotationParameters.java6"scip-java maven . . minimized/Bar#BZ >*scip-java maven . . minimized/Bar#value().B	R7#scip-java maven . . minimized/BarB#BZ ?+scip-java maven . . minimized/BarB#value().B
+R;'scip-java maven . . minimized/Nullable#B
+Z
+ 2(scip-java maven jdk 21 java/lang/String#BC/scip-java maven . . minimized/Nullable#value().B	R9%scip-java maven . . minimized/BarRef#BZ <2scip-java maven jdk 21 java/lang/SuppressWarnings#BA-scip-java maven . . minimized/BarRef#value().BR6"scip-java maven . . minimized/Foo#B
+Z# ,"scip-java maven . . minimized/Bar#B?)scip-java maven . . minimized/Foo#test().B	Z ,"scip-java maven . . minimized/Bar#B<2scip-java maven jdk 21 java/lang/SuppressWarnings#BD:scip-java maven jdk 21 java/lang/SuppressWarnings#value().B@*scip-java maven . . minimized/Foo#test2().B	Z -#scip-java maven . . minimized/BarB#B@*scip-java maven . . minimized/Foo#test3().B	Z 1'scip-java maven . . minimized/Nullable#B,"scip-java maven . . minimized/Foo#B@*scip-java maven . . minimized/Foo#test4().BZ ,"scip-java maven . . minimized/Bar#B!C-scip-java maven . . minimized/Foo#testCast().B"	Z!" :&scip-java maven . . minimized/TestRef#B%
+Z%( /%scip-java maven . . minimized/BarRef#B&	<2scip-java maven jdk 21 java/lang/SuppressWarnings#B&D:scip-java maven jdk 21 java/lang/SuppressWarnings#value().B&!G1scip-java maven . . minimized/TestRef#testCase().B'Z&' Ä
+"scip-java maven . . minimized/Bar#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2Bar:"java*@interface Bar]
+*scip-java maven . . minimized/Bar#value().(B2value:&"java*public abstract double value()É
+#scip-java maven . . minimized/BarB#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2BarB:"java*@interface BarB_
++scip-java maven . . minimized/BarB#value().(B2value:'"java*public abstract boolean value()è
+'scip-java maven . . minimized/Nullable#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2Nullable:"java*@interface Nullableb
+/scip-java maven . . minimized/Nullable#value().(B2value:&"java*public abstract String value()â
+%scip-java maven . . minimized/BarRef#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2BarRef:"java*@interface BarRefj
+-scip-java maven . . minimized/BarRef#value().(B2value:0"java*(public abstract SuppressWarnings value()B
+"scip-java maven . . minimized/Foo#(2Foo:"java*interface Fooe
+)scip-java maven . . minimized/Foo#test().(B2test:0"java*(@Bar(-1.0)
+public abstract double test()Ö
+*scip-java maven . . minimized/Foo#test2().(B2test2:N"java*F@Bar(~5)
+@SuppressWarnings("unchecked")
+public abstract double test2()j
+*scip-java maven . . minimized/Foo#test3().(B2test3:3"java*+@BarB(!true)
+public abstract double test3()l
+*scip-java maven . . minimized/Foo#test4().(B2test4:5"java*-@Nullable("what")
+public abstract Foo test4()x
+-scip-java maven . . minimized/Foo#testCast().(B2testCast:;"java*3@Bar((double) -1)
+public abstract double testCast()N
+&scip-java maven . . minimized/TestRef#(2TestRef:"java*interface TestRefí
+1scip-java maven . . minimized/TestRef#testCase().(B2testCase:Q"java*I@BarRef(@SuppressWarnings("unchecked"))
+public abstract double testCase()"java*öpackage minimized;
+
+@interface Bar {
+  double value();
+}
+
+@interface BarB {
+  boolean value();
+}
+
+@interface Nullable {
+  String value() default "";
+}
+
+
+@interface BarRef{
+  SuppressWarnings value();
+}
+
+interface Foo {
+  @Bar(-1d)
+  double test();
+
+  @Bar(~5)
+  @SuppressWarnings(value = "unchecked")
+  double test2();
+
+  @BarB(!true)
+  double test3();
+
+  @Nullable(("what"))
+  Foo test4();
+
+  @Bar((double) -1)
+  double testCast();
+}
+
+interface TestRef {
+  @BarRef(@SuppressWarnings(value = "unchecked"))
+  abstract double testCase();
+}
+™
+Kscip-snapshots/cases/java/common/src/main/java/minimized/TypeVariables.java@,scip-java maven . . minimized/TypeVariables#BZ C7scip-java maven . . minimized/TypeVariables#`<init>`().BD.scip-java maven . . minimized/TypeVariables#C#BZ
+ E9scip-java maven . . minimized/TypeVariables#C#`<init>`().BM9scip-java maven . . minimized/TypeVariables#C#mCPublic().BRP<scip-java maven . . minimized/TypeVariables#C#mCProtected().BR#N:scip-java maven . . minimized/TypeVariables#C#mCPackage().B		R	D.scip-java maven . . minimized/TypeVariables#I#BZ G3scip-java maven . . minimized/TypeVariables#I#mI().B	RE/scip-java maven . . minimized/TypeVariables#CT#BZ F:scip-java maven . . minimized/TypeVariables#CT#`<init>`().B8.scip-java maven . . minimized/TypeVariables#C#B8.scip-java maven . . minimized/TypeVariables#I#B'(H4scip-java maven . . minimized/TypeVariables#CT#mI().BRK5scip-java maven . . minimized/TypeVariables#app().[T]BZ 8.scip-java maven . . minimized/TypeVariables#C#B8.scip-java maven . . minimized/TypeVariables#I#B H2scip-java maven . . minimized/TypeVariables#app().B'*Z ?5scip-java maven . . minimized/TypeVariables#app().[T]B+,local 0B-.R+.local 0B=3scip-java maven . . minimized/TypeVariables#I#mI().Blocal 0BC9scip-java maven . . minimized/TypeVariables#C#mCPublic().Blocal 0BF<scip-java maven . . minimized/TypeVariables#C#mCProtected().Blocal 0BD:scip-java maven . . minimized/TypeVariables#C#mCPackage().B∑
+,scip-java maven . . minimized/TypeVariables#RExample from https://docs.oracle.com/javase/specs/jls/se8/html/jls-4.html#jls-4.4 (2TypeVariables:""java*public class TypeVariablesc
+7scip-java maven . . minimized/TypeVariables#`<init>`().(	2<init>:"java*public TypeVariables()M
+.scip-java maven . . minimized/TypeVariables#C#(2C:"java*static class CR
+9scip-java maven . . minimized/TypeVariables#C#`<init>`().(	2<init>:"java*C()g
+9scip-java maven . . minimized/TypeVariables#C#mCPublic().(2mCPublic:"java*public void mCPublic()s
+<scip-java maven . . minimized/TypeVariables#C#mCProtected().(2mCProtected:$"java*protected void mCProtected()c
+:scip-java maven . . minimized/TypeVariables#C#mCPackage().(2	mCPackage:"java*void mCPackage()J
+.scip-java maven . . minimized/TypeVariables#I#(2I:"java*interface Iö
+3scip-java maven . . minimized/TypeVariables#I#mI().":
+4scip-java maven . . minimized/TypeVariables#CT#mI().(B2mI:!"java*public abstract void mI()œ
+/scip-java maven . . minimized/TypeVariables#CT#"2
+.scip-java maven . . minimized/TypeVariables#C#"2
+.scip-java maven . . minimized/TypeVariables#I#(2CT:."java*&static class CT extends C implements IT
+:scip-java maven . . minimized/TypeVariables#CT#`<init>`().(	2<init>:"java*CT()ë
+4scip-java maven . . minimized/TypeVariables#CT#mI()."9
+3scip-java maven . . minimized/TypeVariables#I#mI().(2mI:"java*public void mI()r
+2scip-java maven . . minimized/TypeVariables#app().(P2app:5"java*-public static <T extends C & I> void app(T t)U
+5scip-java maven . . minimized/TypeVariables#app().[T](:2T:"java*T extends C & IM
+local 02t:"java*T tB2scip-java maven . . minimized/TypeVariables#app()."java*Ëpackage minimized;
+
+/** Example from https://docs.oracle.com/javase/specs/jls/se8/html/jls-4.html#jls-4.4 */
+public class TypeVariables {
+  static class C {
+    public void mCPublic() {}
+
+    protected void mCProtected() {}
+
+    void mCPackage() {}
+  }
+
+  interface I {
+    void mI();
+  }
+
+  static class CT extends C implements I {
+    public void mI() {}
+  }
+
+  public static <T extends C & I> void app(T t) {
+    t.mI();
+    t.mCPublic();
+    t.mCProtected();
+    t.mCPackage();
+  }
+}
+ÿ
+Mscip-snapshots/cases/java/common/src/main/java/minimized/TypeAnnotations.java#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/BB8scip-java maven jdk 21 java/lang/annotation/ElementType#B'#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/B=3scip-java maven jdk 21 java/lang/annotation/Target#B"=3scip-java maven jdk 21 java/lang/annotation/Target#BB8scip-java maven jdk 21 java/lang/annotation/ElementType#B
+KAscip-java maven jdk 21 java/lang/annotation/ElementType#TYPE_USE.BA-scip-java maven . . minimized/TypeAnnotation#BZ K7scip-java maven . . minimized/TypeAnnotation#integer().BRA-scip-java maven . . minimized/ClassProcessed#BZ D0scip-java maven . . minimized/ClassProcessed#[T]B5Z 7-scip-java maven . . minimized/TypeAnnotation#B$2(scip-java maven jdk 21 java/lang/Number#B/5N8scip-java maven . . minimized/ClassProcessed#`<init>`().BZ 2(scip-java maven jdk 21 java/lang/String#Blocal 0BR07-scip-java maven . . minimized/TypeAnnotation#B&=3scip-java maven jdk 21 java/lang/String#`<init>`().B'-2(scip-java maven jdk 21 java/lang/String#B'-¡
+-scip-java maven . . minimized/TypeAnnotation#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2TypeAnnotation:A"java*9@Target({ElementType.TYPE_USE})
+@interface TypeAnnotationk
+7scip-java maven . . minimized/TypeAnnotation#integer().(B2integer:%"java*public abstract int integer()q
+-scip-java maven . . minimized/ClassProcessed#(2ClassProcessed:."java*&class ClassProcessed<T extends Number>Q
+0scip-java maven . . minimized/ClassProcessed#[T](:2T:"java*T extends Numbere
+8scip-java maven . . minimized/ClassProcessed#`<init>`().(	2<init>:"java*public ClassProcessed()Z
+local 0(=2s:"java*String sB8scip-java maven . . minimized/ClassProcessed#`<init>`()."java*òpackage minimized;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Target;
+
+@Target({ ElementType.TYPE_USE })
+@interface TypeAnnotation {
+    int integer() default 1;
+}
+
+// FIXME(issue: GRAPH-1122): Definition range for T below is incorrect
+class ClassProcessed<@TypeAnnotation T extends Number> {
+
+    public ClassProcessed() {
+        String s = new @TypeAnnotation String();
+    }
+}
+∫*
+Pscip-snapshots/cases/java/common/src/main/java/minimized/ParameterizedTypes.java#scip-java maven . . java/B(scip-java maven . . java/util/B3)scip-java maven jdk 21 java/util/HashMap#B#scip-java maven . . java/B(scip-java maven . . java/util/B4*scip-java maven jdk 21 java/util/Iterator#B#scip-java maven . . java/B(scip-java maven . . java/util/B0&scip-java maven jdk 21 java/util/List#B#scip-java maven . . java/B(scip-java maven . . java/util/B/%scip-java maven jdk 21 java/util/Map#BE1scip-java maven . . minimized/ParameterizedTypes#BZ H<scip-java maven . . minimized/ParameterizedTypes#`<init>`().BH4scip-java maven . . minimized/ParameterizedTypes#[A]B !Z H4scip-java maven . . minimized/ParameterizedTypes#[B]B#$Z 2(scip-java maven jdk 21 java/lang/String#B-3WCscip-java maven . . minimized/ParameterizedTypes#iteratorable().[T]B
+RQ4*scip-java maven jdk 21 java/lang/Iterable#B>4scip-java maven . . minimized/ParameterizedTypes#[A]B4*scip-java maven jdk 21 java/util/Iterator#B"*>4scip-java maven . . minimized/ParameterizedTypes#[B]B+,T@scip-java maven . . minimized/ParameterizedTypes#iteratorable().B4@RQ0&scip-java maven jdk 21 java/util/List#BAEMCscip-java maven . . minimized/ParameterizedTypes#iteratorable().[T]BFGlocal 0BIMRAM2(scip-java maven jdk 21 java/lang/String#B
+	M7scip-java maven . . minimized/ParameterizedTypes#app().B
+Z
+ >4scip-java maven . . minimized/ParameterizedTypes#[A]B
+local 1B
+R
+>4scip-java maven . . minimized/ParameterizedTypes#[B]B
+local 2B
+R
+local 1B=3scip-java maven jdk 21 java/lang/Object#toString().Blocal 2B/%scip-java maven jdk 21 java/util/Map#B	2(scip-java maven jdk 21 java/lang/String#BO;scip-java maven . . minimized/ParameterizedTypes#doStuff().B")R<F<scip-java maven . . minimized/ParameterizedTypes#Quadruplet#B	2(scip-java maven jdk 21 java/lang/String#B2(scip-java maven jdk 21 java/lang/Object#B%3)scip-java maven jdk 21 java/lang/Integer#B/6XDscip-java maven . . minimized/ParameterizedTypes#createQuadruplet().B8HR[P<scip-java maven . . minimized/ParameterizedTypes#Quadruplet#B R/SGscip-java maven . . minimized/ParameterizedTypes#Quadruplet#`<init>`().B S?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[T]B!"R/S?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[S]B$%R/S?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[X]B'(R/S?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[Y]B*+R/á
+1scip-java maven . . minimized/ParameterizedTypes#(2ParameterizedTypes:<"java*4public class ParameterizedTypes<A, B extends String>F
+4scip-java maven . . minimized/ParameterizedTypes#[A](:2A:	"java*AU
+4scip-java maven . . minimized/ParameterizedTypes#[B](:2B:"java*B extends Stringm
+<scip-java maven . . minimized/ParameterizedTypes#`<init>`().(	2<init>:#"java*public ParameterizedTypes()®
+@scip-java maven . . minimized/ParameterizedTypes#iteratorable().(2iteratorable:T"java*Lpublic <T extends Iterable<A> & Iterator<B>> void iteratorable(List<T> list)w
+Cscip-java maven . . minimized/ParameterizedTypes#iteratorable().[T](:2T:+"java*#T extends Iterable<A> & Iterator<B>g
+local 02list:"java*List<T> listB@scip-java maven . . minimized/ParameterizedTypes#iteratorable().e
+7scip-java maven . . minimized/ParameterizedTypes#app().(2app:#"java*public String app(A a, B b)R
+local 12a:"java*A aB7scip-java maven . . minimized/ParameterizedTypes#app().R
+local 22b:"java*B bB7scip-java maven . . minimized/ParameterizedTypes#app().{
+;scip-java maven . . minimized/ParameterizedTypes#doStuff().(2doStuff:1"java*)public Map<? extends String, ?> doStuff()¨
+Dscip-java maven . . minimized/ParameterizedTypes#createQuadruplet().(2createQuadruplet:P"java*Hpublic Quadruplet<String, ?, Object, ? super Integer> createQuadruplet()Ä
+<scip-java maven . . minimized/ParameterizedTypes#Quadruplet#(2
+Quadruplet:2"java**public static class Quadruplet<T, S, X, Y>Q
+?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[T](:2T:	"java*TQ
+?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[S](:2S:	"java*SQ
+?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[X](:2X:	"java*XQ
+?scip-java maven . . minimized/ParameterizedTypes#Quadruplet#[Y](:2Y:	"java*Yp
+Gscip-java maven . . minimized/ParameterizedTypes#Quadruplet#`<init>`().(	2<init>:"java*public Quadruplet()"java*êpackage minimized;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+
+public class ParameterizedTypes<A, B extends String> {
+  public <T extends Iterable<A> & Iterator<B>> void iteratorable(List<T> list) {}
+
+  public String app(A a, B b) {
+    return a.toString() + b;
+  }
+
+  public Map<? extends String, ?> doStuff() { return null; }
+
+  public Quadruplet<String, ?, Object, ? super Integer> createQuadruplet() { return null; }
+
+  public static class Quadruplet<T, S, X, Y> {}
+}
+§
+Iscip-snapshots/cases/java/common/src/main/java/minimized/Annotations.java#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/BA7scip-java maven jdk 21 java/lang/annotation/Documented#B&#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/B@6scip-java maven jdk 21 java/lang/annotation/Retention#B%#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/BF<scip-java maven jdk 21 java/lang/annotation/RetentionPolicy#B+#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/B=3scip-java maven jdk 21 java/lang/annotation/Target#B"#scip-java maven . . java/B(scip-java maven . . java/lang/B3)scip-java maven . . java/lang/annotation/B"B8scip-java maven jdk 21 java/lang/annotation/ElementType#B#.A7scip-java maven jdk 21 java/lang/annotation/Documented#B	@6scip-java maven jdk 21 java/lang/annotation/Retention#B
+
+F<scip-java maven jdk 21 java/lang/annotation/RetentionPolicy#B
+NDscip-java maven jdk 21 java/lang/annotation/RetentionPolicy#RUNTIME.B
+"=3scip-java maven jdk 21 java/lang/annotation/Target#BE;scip-java maven jdk 21 java/lang/annotation/Target#value().BNDscip-java maven jdk 21 java/lang/annotation/ElementType#CONSTRUCTOR.BH>scip-java maven jdk 21 java/lang/annotation/ElementType#FIELD.BQGscip-java maven jdk 21 java/lang/annotation/ElementType#LOCAL_VARIABLE.BI?scip-java maven jdk 21 java/lang/annotation/ElementType#METHOD.BJ@scip-java maven jdk 21 java/lang/annotation/ElementType#PACKAGE.BLBscip-java maven jdk 21 java/lang/annotation/ElementType#PARAMETER.BG=scip-java maven jdk 21 java/lang/annotation/ElementType#TYPE.B>*scip-java maven . . minimized/Annotations#BZ	 2(scip-java maven jdk 21 java/lang/String#BF2scip-java maven . . minimized/Annotations#value().B	R2(scip-java maven jdk 21 java/lang/String#BG3scip-java maven . . minimized/Annotations#format().B	R°
+*scip-java maven . . minimized/Annotations#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2Annotations:¶"java*ù@Documented
+@Retention(RetentionPolicy.RUNTIME)
+@Target({CONSTRUCTOR, FIELD, LOCAL_VARIABLE, METHOD, PACKAGE, PARAMETER, TYPE})
+public @interface Annotationse
+2scip-java maven . . minimized/Annotations#value().(B2value:&"java*public abstract String value()h
+3scip-java maven . . minimized/Annotations#format().(B2format:'"java*public abstract String format()"java*Äpackage minimized;
+
+import java.lang.annotation.Documented;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+import static java.lang.annotation.ElementType.*;
+
+@Documented
+@Retention(RetentionPolicy.RUNTIME)
+@Target(value = {CONSTRUCTOR,
+        FIELD,
+        LOCAL_VARIABLE,
+        METHOD,
+        PACKAGE,
+        PARAMETER,
+        TYPE}
+)
+public @interface Annotations {
+
+  String value() default "";
+
+  String format() default "";
+}
+Î
+Cscip-snapshots/cases/java/common/src/main/java/minimized/Enums.java#scip-java maven . . java/B(scip-java maven . . java/util/B2(scip-java maven jdk 21 java/util/Arrays#B#scip-java maven . . java/B(scip-java maven . . java/util/B/%scip-java maven . . java/util/stream/B=3scip-java maven jdk 21 java/util/stream/Collectors#B"8$scip-java maven . . minimized/Enums#B
+Z :&scip-java maven . . minimized/Enums#A.BR9/scip-java maven . . minimized/Enums#`<init>`().B:&scip-java maven . . minimized/Enums#B.BR9/scip-java maven . . minimized/Enums#`<init>`().B:&scip-java maven . . minimized/Enums#C.BR9/scip-java maven . . minimized/Enums#`<init>`().B2(scip-java maven jdk 21 java/lang/String#B		>*scip-java maven . . minimized/Enums#value.B	R	E/scip-java maven . . minimized/Enums#`<init>`().BZ 2(scip-java maven jdk 21 java/lang/String#Blocal 0BRlocal 1BR4*scip-java maven . . minimized/Enums#value.B	local 0B2(scip-java maven jdk 21 java/lang/String#B@*scip-java maven . . minimized/Enums#app().BZ 2(scip-java maven jdk 21 java/lang/String#B
+local 2BRw2(scip-java maven jdk 21 java/util/Arrays#B;1scip-java maven jdk 21 java/util/Arrays#stream().B7-scip-java maven . . minimized/Enums#values().B%?5scip-java maven jdk 21 java/util/stream/Stream#map().B),local 3B-.R-.local 3B234*scip-java maven . . minimized/Enums#value.B49?5scip-java maven jdk 21 java/util/stream/Stream#map().B;>.$scip-java maven . . minimized/Enums#B?D8.scip-java maven . . minimized/Enums#valueOf().BFME;scip-java maven jdk 21 java/util/stream/Stream#collect(+1).BOV=3scip-java maven jdk 21 java/util/stream/Collectors#BWaF<scip-java maven jdk 21 java/util/stream/Collectors#toList().Bbh=3scip-java maven jdk 21 java/lang/Object#toString().Bltlocal 2B0&scip-java maven . . minimized/Enums#A.B4*scip-java maven . . minimized/Enums#value.B0&scip-java maven . . minimized/Enums#B.B4*scip-java maven . . minimized/Enums#value.B"0&scip-java maven . . minimized/Enums#C.B%&4*scip-java maven . . minimized/Enums#value.B',ç
+$scip-java maven . . minimized/Enums#"*
+&scip-java maven jdk 21 java/lang/Enum#"8
+4scip-java maven jdk 21 java/lang/constant/Constable#"0
+,scip-java maven jdk 21 java/lang/Comparable#"0
+,scip-java maven jdk 21 java/io/Serializable#(2Enums:"java*
+enum Enums`
+&scip-java maven . . minimized/Enums#A.2A("A", 420):)"java*!Enums.A("A", 420) /* ordinal 0 */\
+&scip-java maven . . minimized/Enums#B.2	B("B", 1):'"java*Enums.B("B", 1) /* ordinal 1 */\
+&scip-java maven . . minimized/Enums#C.2	C("C", 5):'"java*Enums.C("C", 5) /* ordinal 2 */R
+*scip-java maven . . minimized/Enums#value.(2value:"java*public String valueg
+/scip-java maven . . minimized/Enums#`<init>`().(	2<init>:*"java*"private Enums(String value, int a)W
+local 02value:"java*String valueB/scip-java maven . . minimized/Enums#`<init>`().L
+local 12a:"java*int aB/scip-java maven . . minimized/Enums#`<init>`().W
+*scip-java maven . . minimized/Enums#app().(P2app:""java*public static String app()P
+local 2(=2all:"java*
+String allB*scip-java maven . . minimized/Enums#app().I
+local 32e:"java*Enums eB*scip-java maven . . minimized/Enums#app()."java*ßpackage minimized;
+
+import java.util.Arrays;
+import java.util.stream.Collectors;
+
+enum Enums {
+  A("A", 420),
+  B("B", 1),
+  C("C", 5);
+  public String value;
+
+  Enums(String value, int a) {
+    this.value = value;
+  }
+
+  public static String app() {
+    String all = Arrays.stream(values()).map(e -> e.value).map(Enums::valueOf).collect(Collectors.toList()).toString();
+    return all + A.value + B.value + C.value;
+  }
+}
+íÅ
+Jscip-snapshots/cases/java/common/src/main/java/minimized/InnerClasses.java?+scip-java maven . . minimized/InnerClasses#BZb L8scip-java maven . . minimized/InnerClasses#exampleField.B R!2(scip-java maven jdk 21 java/lang/String#BF2scip-java maven . . minimized/InnerClasses#STRING.B$R.C/scip-java maven . . minimized/InnerClasses#top.BR#F2scip-java maven . . minimized/InnerClasses#bottom.B	!R	'L6scip-java maven . . minimized/InnerClasses#`<init>`().B	Z local 0B&R&B8scip-java maven . . minimized/InnerClasses#exampleField.B	local 0B$K5scip-java maven . . minimized/InnerClasses#InnerEnum#BZ L@scip-java maven . . minimized/InnerClasses#InnerEnum#`<init>`().BK7scip-java maven . . minimized/InnerClasses#InnerEnum#A.BRJ@scip-java maven . . minimized/InnerClasses#InnerEnum#`<init>`().BK7scip-java maven . . minimized/InnerClasses#InnerEnum#B.BRJ@scip-java maven . . minimized/InnerClasses#InnerEnum#`<init>`().BK7scip-java maven . . minimized/InnerClasses#InnerEnum#C.BRJ@scip-java maven . . minimized/InnerClasses#InnerEnum#`<init>`().BP:scip-java maven . . minimized/InnerClasses#InnerInterface#B!Z S=scip-java maven . . minimized/InnerClasses#InnerInterface#[A]B"#Z S=scip-java maven . . minimized/InnerClasses#InnerInterface#[B]B%&Z G=scip-java maven . . minimized/InnerClasses#InnerInterface#[B]BVBscip-java maven . . minimized/InnerClasses#InnerInterface#apply().BRG=scip-java maven . . minimized/InnerClasses#InnerInterface#[A]Blocal 1BRQ;scip-java maven . . minimized/InnerClasses#InnerAnnotation#B#Z WCscip-java maven . . minimized/InnerClasses#InnerAnnotation#value().BR<2scip-java maven jdk 21 java/lang/SuppressWarnings#B<2scip-java maven . . minimized/InnerClasses#STRING.BE;scip-java maven . . minimized/InnerClasses#InnerAnnotation#B9/scip-java maven . . minimized/InnerClasses#top.B<2scip-java maven . . minimized/InnerClasses#bottom.BR<scip-java maven . . minimized/InnerClasses#InnerStaticClass#B&Z" SGscip-java maven . . minimized/InnerClasses#InnerStaticClass#`<init>`().B&dPscip-java maven . . minimized/InnerClasses#InnerStaticClass#innerStaticMethod().B!(R!-L6scip-java maven . . minimized/InnerClasses#InnerClass#B$Z$3 D:scip-java maven . . minimized/InnerClasses#InnerInterface#B$%33)scip-java maven jdk 21 java/lang/Integer#B$4;3)scip-java maven jdk 21 java/lang/Integer#B$=DP<scip-java maven . . minimized/InnerClasses#InnerClass#field.B%R%WAscip-java maven . . minimized/InnerClasses#InnerClass#`<init>`().B'Z') local 2B'R'F<scip-java maven . . minimized/InnerClasses#InnerClass#field.B(local 2B(ZDscip-java maven . . minimized/InnerClasses#InnerClass#innerMethod().B+Z+- 2(scip-java maven jdk 21 java/lang/System#B,6,scip-java maven jdk 21 java/lang/System#out.B,A7scip-java maven jdk 21 java/io/PrintStream#println(+3).B,F<scip-java maven . . minimized/InnerClasses#InnerClass#field.B,B8scip-java maven . . minimized/InnerClasses#exampleField.B,!-4*scip-java maven jdk 21 java/lang/Override#B/3)scip-java maven jdk 21 java/lang/Integer#B0T>scip-java maven . . minimized/InnerClasses#InnerClass#apply().B0Z/2 3)scip-java maven jdk 21 java/lang/Integer#B0 local 3B0!(R0(F<scip-java maven . . minimized/InnerClasses#InnerClass#field.B1local 3B1XBscip-java maven . . minimized/InnerClasses#runInnerInterface().[A]B5Z57 XBscip-java maven . . minimized/InnerClasses#runInnerInterface().[B]B5Z57 LBscip-java maven . . minimized/InnerClasses#runInnerInterface().[B]B5U?scip-java maven . . minimized/InnerClasses#runInnerInterface().B5+Z57 D:scip-java maven . . minimized/InnerClasses#InnerInterface#B5,:LBscip-java maven . . minimized/InnerClasses#runInnerInterface().[A]B5;<LBscip-java maven . . minimized/InnerClasses#runInnerInterface().[B]B5>?local 4B5ACR5,CLBscip-java maven . . minimized/InnerClasses#runInnerInterface().[A]B5EFlocal 5B5GHR5EHlocal 4B6LBscip-java maven . . minimized/InnerClasses#InnerInterface#apply().B6local 5B6L6scip-java maven . . minimized/InnerClasses#testEnum().B9Z9J ?5scip-java maven . . minimized/InnerClasses#InnerEnum#B9'local 6B9(1R912(scip-java maven jdk 21 java/lang/System#B:=3scip-java maven jdk 21 java/lang/System#nanoTime().B:2(scip-java maven jdk 21 java/lang/System#B:"F<scip-java maven jdk 21 java/lang/System#currentTimeMillis().B:#4local 6B;?5scip-java maven . . minimized/InnerClasses#InnerEnum#B;A7scip-java maven . . minimized/InnerClasses#InnerEnum#B.B;local 6B=A7scip-java maven . . minimized/InnerClasses#InnerEnum#B.B>2(scip-java maven jdk 21 java/lang/System#B?6,scip-java maven jdk 21 java/lang/System#out.B?A7scip-java maven jdk 21 java/io/PrintStream#println(+8).B?A7scip-java maven . . minimized/InnerClasses#InnerEnum#A.BA2(scip-java maven jdk 21 java/lang/System#BB6,scip-java maven jdk 21 java/lang/System#out.BBA7scip-java maven jdk 21 java/io/PrintStream#println(+8).BBlocal 6BG?5scip-java maven . . minimized/InnerClasses#InnerEnum#BGA7scip-java maven . . minimized/InnerClasses#InnerEnum#A.BG 2(scip-java maven jdk 21 java/lang/System#BG"(6,scip-java maven jdk 21 java/lang/System#out.BG),A7scip-java maven jdk 21 java/io/PrintStream#println(+8).BG-4local 6BH?5scip-java maven . . minimized/InnerClasses#InnerEnum#BH#A7scip-java maven . . minimized/InnerClasses#InnerEnum#C.BH$%2(scip-java maven jdk 21 java/lang/System#BH'-6,scip-java maven jdk 21 java/lang/System#out.BH.1A7scip-java maven jdk 21 java/io/PrintStream#println(+8).BH292(scip-java maven jdk 21 java/lang/System#BI	6,scip-java maven jdk 21 java/lang/System#out.BIA7scip-java maven jdk 21 java/io/PrintStream#println(+8).BIL6scip-java maven . . minimized/InnerClasses#testAnon().BLZLU D:scip-java maven . . minimized/InnerClasses#InnerInterface#BM2(scip-java maven jdk 21 java/lang/String#BM2(scip-java maven jdk 21 java/lang/String#BM!local 7BM#%ZMS 
+D:scip-java maven . . minimized/InnerClasses#InnerInterface#BN2(scip-java maven jdk 21 java/lang/String#BN!2(scip-java maven jdk 21 java/lang/String#BN#)4*scip-java maven jdk 21 java/lang/Override#BO2(scip-java maven jdk 21 java/lang/String#BPlocal 9BPZO
+R 2(scip-java maven jdk 21 java/lang/String#BP$local 10BP%&RP&local 10BQ2(scip-java maven jdk 21 java/lang/System#BT
+6,scip-java maven jdk 21 java/lang/System#out.BTA7scip-java maven jdk 21 java/io/PrintStream#println(+8).BTlocal 7BTLBscip-java maven . . minimized/InnerClasses#InnerInterface#apply().BT2(scip-java maven jdk 21 java/lang/String#BWG1scip-java maven . . minimized/InnerClasses#app().BWZWa local 11BX	RXF<scip-java maven . . minimized/InnerClasses#InnerStaticClass#BYZPscip-java maven . . minimized/InnerClasses#InnerStaticClass#innerStaticMethod().BY&5+scip-java maven . . minimized/InnerClasses#BZlocal 12BZRZ4@6scip-java maven . . minimized/InnerClasses#`<init>`().BZ$0local 11BZ12@6scip-java maven . . minimized/InnerClasses#InnerClass#B[local 13B[R[;local 12B[(KAscip-java maven . . minimized/InnerClasses#InnerClass#`<init>`().B[-7local 11B[89local 13B\NDscip-java maven . . minimized/InnerClasses#InnerClass#innerMethod().B\2(scip-java maven jdk 21 java/lang/System#B]
+6,scip-java maven jdk 21 java/lang/System#out.B]A7scip-java maven jdk 21 java/io/PrintStream#println(+9).B]I?scip-java maven . . minimized/InnerClasses#runInnerInterface().B](local 13B])3local 11B]56@6scip-java maven . . minimized/InnerClasses#testEnum().B^?5scip-java maven . . minimized/InnerClasses#InnerEnum#B^A7scip-java maven . . minimized/InnerClasses#InnerEnum#A.B^@6scip-java maven . . minimized/InnerClasses#testAnon().B_`
++scip-java maven . . minimized/InnerClasses#(2InnerClasses:!"java*public class InnerClassesr
+8scip-java maven . . minimized/InnerClasses#exampleField.(2exampleField:&"java*private final int exampleFieldj
+2scip-java maven . . minimized/InnerClasses#STRING.(O2STRING:*"java*"private static final String STRING^
+/scip-java maven . . minimized/InnerClasses#top.(O2top:$"java*private static final int topg
+2scip-java maven . . minimized/InnerClasses#bottom.(O2bottom:'"java*private static final int bottomq
+6scip-java maven . . minimized/InnerClasses#`<init>`().(	2<init>:-"java*%public InnerClasses(int exampleField)i
+local 02exampleField:"java*int exampleFieldB6scip-java maven . . minimized/InnerClasses#`<init>`().≠
+5scip-java maven . . minimized/InnerClasses#InnerEnum#"*
+&scip-java maven jdk 21 java/lang/Enum#"8
+4scip-java maven jdk 21 java/lang/constant/Constable#"0
+,scip-java maven jdk 21 java/lang/Comparable#"0
+,scip-java maven jdk 21 java/io/Serializable#(2	InnerEnum:"java*public enum InnerEnumi
+@scip-java maven . . minimized/InnerClasses#InnerEnum#`<init>`().(	2<init>:"java*private InnerEnum()a
+7scip-java maven . . minimized/InnerClasses#InnerEnum#A.2A:#"java*InnerEnum.A /* ordinal 0 */a
+7scip-java maven . . minimized/InnerClasses#InnerEnum#B.2B:#"java*InnerEnum.B /* ordinal 1 */a
+7scip-java maven . . minimized/InnerClasses#InnerEnum#C.2C:#"java*InnerEnum.C /* ordinal 2 */}
+:scip-java maven . . minimized/InnerClasses#InnerInterface#(2InnerInterface:-"java*%public interface InnerInterface<A, B>O
+=scip-java maven . . minimized/InnerClasses#InnerInterface#[A](:2A:	"java*AO
+=scip-java maven . . minimized/InnerClasses#InnerInterface#[B](:2B:	"java*Bπ
+Bscip-java maven . . minimized/InnerClasses#InnerInterface#apply()."D
+>scip-java maven . . minimized/InnerClasses#InnerClass#apply().(B2apply:$"java*public abstract B apply(A a)]
+local 12a:"java*A aBBscip-java maven . . minimized/InnerClasses#InnerInterface#apply().∏
+;scip-java maven . . minimized/InnerClasses#InnerAnnotation#";
+7scip-java maven jdk 21 java/lang/annotation/Annotation#(2InnerAnnotation:)"java*!public @interface InnerAnnotations
+Cscip-java maven . . minimized/InnerClasses#InnerAnnotation#value().(B2value:#"java*public abstract int value()ø
+<scip-java maven . . minimized/InnerClasses#InnerStaticClass#(2InnerStaticClass:k"java*c@SuppressWarnings(STRING + " ")
+@InnerAnnotation(top / bottom)
+public static class InnerStaticClassv
+Gscip-java maven . . minimized/InnerClasses#InnerStaticClass#`<init>`().(	2<init>:!"java*public InnerStaticClass()ó
+Pscip-java maven . . minimized/InnerClasses#InnerStaticClass#innerStaticMethod().(P2innerStaticMethod:."java*&public static void innerStaticMethod()”
+6scip-java maven . . minimized/InnerClasses#InnerClass#">
+:scip-java maven . . minimized/InnerClasses#InnerInterface#(2
+InnerClass:K"java*Cpublic class InnerClass implements InnerInterface<Integer, Integer>h
+<scip-java maven . . minimized/InnerClasses#InnerClass#field.(2field:"java*private final int fields
+Ascip-java maven . . minimized/InnerClasses#InnerClass#`<init>`().(	2<init>:$"java*public InnerClass(int field)f
+local 22field:"java*	int fieldBAscip-java maven . . minimized/InnerClasses#InnerClass#`<init>`().x
+Dscip-java maven . . minimized/InnerClasses#InnerClass#innerMethod().(2innerMethod:!"java*public void innerMethod()Ã
+>scip-java maven . . minimized/InnerClasses#InnerClass#apply()."H
+Bscip-java maven . . minimized/InnerClasses#InnerInterface#apply().(2apply:7"java*/@Override
+public Integer apply(Integer integer)k
+local 32integer:"java*Integer integerB>scip-java maven . . minimized/InnerClasses#InnerClass#apply().ß
+?scip-java maven . . minimized/InnerClasses#runInnerInterface().(P2runInnerInterface:O"java*Gprivate static <A, B> B runInnerInterface(InnerInterface<A, B> fn, A a)T
+Bscip-java maven . . minimized/InnerClasses#runInnerInterface().[A](:2A:	"java*AT
+Bscip-java maven . . minimized/InnerClasses#runInnerInterface().[B](:2B:	"java*Bo
+local 42fn:"java*InnerInterface<A, B> fnB?scip-java maven . . minimized/InnerClasses#runInnerInterface().Z
+local 52a:"java*A aB?scip-java maven . . minimized/InnerClasses#runInnerInterface().~
+6scip-java maven . . minimized/InnerClasses#testEnum().(P2testEnum:8"java*0public static void testEnum(InnerEnum magicEnum)i
+local 62	magicEnum:"java*InnerEnum magicEnumB6scip-java maven . . minimized/InnerClasses#testEnum().k
+6scip-java maven . . minimized/InnerClasses#testAnon().(P2testAnon:%"java*public static void testAnon()r
+local 7(=2fn:)"java*!InnerInterface<String, String> fnB6scip-java maven . . minimized/InnerClasses#testAnon().ñ
+local 9"H
+Bscip-java maven . . minimized/InnerClasses#InnerInterface#apply().(2apply:/"java*'@Override
+public String apply(String s)Blocal 8(
+local 102s:"java*String sBlocal 9^
+1scip-java maven . . minimized/InnerClasses#app().(P2app:""java*public static String app()Q
+local 11(=2a:"java*int aB1scip-java maven . . minimized/InnerClasses#app().p
+local 12(=2innerClasses:!"java*InnerClasses innerClassesB1scip-java maven . . minimized/InnerClasses#app().j
+local 13(=2
+innerClass:"java*InnerClass innerClassB1scip-java maven . . minimized/InnerClasses#app()."java*™package minimized;
+
+public class InnerClasses {
+
+  private final int exampleField;
+
+  private static final String STRING = "asdf";
+
+  private static final int top = 5;
+  private static final int bottom = 10;
+
+  public InnerClasses(int exampleField) {
+    this.exampleField = exampleField;
+  }
+
+  public enum InnerEnum {
+    A,
+    B,
+    C
+  }
+
+  public interface InnerInterface<A, B> {
+    B apply(A a);
+  }
+
+  public @interface InnerAnnotation {
+    int value();
+  }
+
+  @SuppressWarnings(STRING + " ")
+  @InnerAnnotation(top / bottom)
+  public static class InnerStaticClass {
+
+    public static void innerStaticMethod() {}
+  }
+
+  public class InnerClass implements InnerInterface<Integer, Integer> {
+    private final int field;
+
+    public InnerClass(int field) {
+      this.field = field;
+    }
+
+    public void innerMethod() {
+      System.out.println(field + exampleField);
+    }
+
+    @Override
+    public Integer apply(Integer integer) {
+      return field * integer;
+    }
+  }
+
+  private static <A, B> B runInnerInterface(InnerInterface<A, B> fn, A a) {
+    return fn.apply(a);
+  }
+
+  public static void testEnum(InnerEnum magicEnum) {
+    if (System.nanoTime() > System.currentTimeMillis()) {
+      magicEnum = InnerEnum.B;
+    }
+    switch (magicEnum) {
+      case B:
+        System.out.println("b");
+        break;
+      case A:
+        System.out.println("a");
+        break;
+      default:
+        break;
+    }
+    if (magicEnum == InnerEnum.A) System.out.println("a");
+    else if (magicEnum == InnerEnum.C) System.out.println("b");
+    else System.out.println("c");
+  }
+
+  public static void testAnon() {
+    InnerInterface<String, String> fn =
+        new InnerInterface<String, String>() {
+          @Override
+          public String apply(String s) {
+            return s + "b";
+          }
+        };
+    System.out.println(fn.apply("a"));
+  }
+
+  public static String app() {
+    int a = 42;
+    InnerStaticClass.innerStaticMethod();
+    InnerClasses innerClasses = new InnerClasses(a);
+    InnerClass innerClass = innerClasses.new InnerClass(a);
+    innerClass.innerMethod();
+    System.out.println(runInnerInterface(innerClass, a));
+    testEnum(InnerEnum.A);
+    testAnon();
+    return "";
+  }
+}
