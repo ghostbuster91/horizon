@@ -1,0 +1,187 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Horizon: cross-repository code intelligence over SCIP indexes for a self-hosted GHE
+instance. It ingests SCIP indexes produced in CI by `scip-java`, keeps bare git mirrors
+for file contents, and serves go-to-definition / find-references / find-implementations
+/ hover across repository boundaries. The cross-repo join works because, after
+aggregation, every SCIP symbol string is fully qualified with package coordinates
+(`scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().`) — a reference in
+one repo and a definition in another are the same string.
+
+**Read `docs/spec.md` and `docs/scip-notes.md` before making design decisions.**
+`scip-notes.md` records what the indexer *actually* emits, verified against its source —
+several points contradict upstream SCIP docs, and each one changes the design. `spec.md`
+is the architecture doc (data model, storage, ingest pipeline, auth, GraphQL API, known
+risks); where the schema (`modules/db/src/main/resources/db/migration`) disagrees with
+its sketch, the migration's comments say why.
+
+## Commands
+
+```sh
+nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage — required, see below
+sbt test             # everything
+sbt formatAll        # scalafmt + scalafix; run on modified files before committing
+```
+
+Single module / single suite / single test:
+
+```sh
+sbt "db/testOnly horizon.db.SchemaInvariantsSuite"
+sbt "ingest/testOnly horizon.ingest.IngestWorkerSuite"
+sbt "ingest/testOnly horizon.ingest.IngestWorkerSuite -- -t \"runOnce claims the job*\""
+sbt "db/compile"
+sbt "ingest/Test/compile"
+```
+
+Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
+`git`, `objectStore`, `ingest` (see `build.sbt`'s `lazy val` names, not the `name :=`
+artifact strings).
+
+**The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
+cluster with `initdb`/`pg_ctl`, and `modules/object-store`'s tests boot a throwaway
+Garage — both fail loudly rather than skip when the binary is absent, because the schema
+and the object-store wire behavior (presigned-URL signing, non-AWS server quirks) are the
+things under test, not something a mock could stand in for. If sbt was already running
+when the flake changed, restart it — the running server keeps the `PATH` it started with.
+
+`modules/db` and `modules/object-store` (and anything depending on them, e.g.
+`ingest`) set `Test / fork := true` so the forked JVM's shutdown hook actually runs and
+stops the cluster/server it booted; the long-lived sbt server JVM never exits on its own.
+
+## Architecture
+
+### Module graph (dependency order)
+
+```
+scip  →  scipIndex  →  occurrenceBlob
+  ↓          ↓               ↓
+  └──────────┴────→ ingest ←─┴── git, objectStore, db
+```
+
+- **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
+  coordinates, the two hash keys (`symbol_hash`, `symbol_key`). Dependency-free on
+  purpose: ingest, the API, and future tooling all share it without dragging in a
+  database or protobuf runtime.
+- **`scip-index`** — streams an aggregated `index.scip` one `Document` at a time. Not one
+  protobuf message: the aggregator concatenates a metadata-only `Index` with one `Index`
+  per document (scip-notes §1), so a naive `Index.parseFrom(wholeFile)` would materialize
+  the whole index at once. `ScipIndexReader.open` walks the top-level fields by hand with
+  `CodedInputStream`; everything inside a document goes through generated classes.
+  Document order is **nondeterministic** (parallel shard aggregation) — nothing may
+  depend on it.
+- **`occurrence-blob`** — Horizon's own persisted format (tier 2 below): a document's
+  occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed.
+- **`git`** — bare mirrors on local disk, read with JGit (no subprocess, no working
+  tree). The only stateful non-Postgres component. Required, not optional: SCIP indexes
+  carry no source text by default (scip-notes §4).
+- **`object-store`** — occurrence blobs and raw uploaded indexes over any S3 API (AWS SDK
+  v2). Tests run against a real **Garage** server, not a mock — MinIO was the original
+  plan but nixpkgs marks it insecure/abandoned, hence `garage_2` in `flake.nix`.
+- **`db`** — only the Flyway migrations (`src/main/resources/db/migration`) plus Skunk
+  session plumbing. No query logic lives here; the schema is the thing under test.
+- **`ingest`** — where everything meets: turns an aggregated index into a snapshot
+  (`SnapshotIngest`/`SnapshotWriter`), and runs the job queue that gets it there
+  (`IndexUploads`, `IngestJobs`, `IngestWorker`).
+
+### Storage model (Postgres + S3, no graph DB)
+
+Every navigation query is a one-hop index lookup (`position → symbol`, `symbol →
+definition`, `symbol → references`); the only recursive one is a type-hierarchy walk,
+which a recursive CTE handles fine at real Java depths. Hence Postgres, not Neo4j.
+
+Occurrences are split by access pattern because a large snapshot produces tens of
+millions of individually-uninteresting rows:
+
+- **Tier 1 — coarse postings, in Postgres** (`symbol_document`): one row per
+  `(symbol, document)`, hash-partitioned by `repo_id` into 16 partitions so a snapshot's
+  GC is a partition-local delete. Answers "which files/repos reference this symbol."
+- **Tier 2 — precise ranges, in object storage**: each document's full occurrence list,
+  re-encoded with a local symbol dictionary and zstd-compressed (`modules/occurrence-blob`).
+  Fetched only when a file is opened. Definitions stay fully precise in Postgres (at most
+  one per symbol, so it's cheap).
+
+Two snapshot **kinds** drive two different retention profiles (`snapshot.kind`):
+`branch_head` (full data: definitions + postings + blobs, aggressively GC'd) and
+`release` (definitions only, kept indefinitely — exact cross-repo resolution needs the
+*immutable* version a caller actually compiled against). Ingest branches on `kind` in
+several places (`SnapshotIngest.storeBlob`, `linkPackages`) — check both when touching
+the write path.
+
+Two keys per symbol serve two different directions and must not be conflated:
+`symbol_hash` (exact, version included — definition resolution) vs. `symbol_key`
+(version-stripped — reference aggregation, "who calls this API across versions").
+
+### Ingest pipeline and the job queue
+
+One binary, two roles (`api`, `worker`) — not yet split into separate `main`s. The flow:
+
+1. CI calls `createIndexUpload` → gets a presigned PUT → uploads the raw `index.scip`
+   directly to object storage → calls `finalizeIndexUpload`.
+2. `IndexUploads.finalize` `stat`s the object and checks the size against what was
+   declared at creation (the presigned URL's signature deliberately covers `host` alone,
+   not content-length — see `docs/spec.md` §6 for why). Only then does it flip
+   `index_upload.state` to `finalized` and insert the one `ingest_job` row it owns,
+   idempotently (`ON CONFLICT (upload_id) DO NOTHING`, falls back to the existing job) —
+   a CI retry must not create a second job.
+3. A worker claims the oldest `queued` job with a single `SELECT … FOR UPDATE SKIP
+   LOCKED` CTE + `UPDATE … RETURNING` (`IngestJobs.claim`) — one statement, so there's no
+   window between reading and locking for a second worker to race into.
+4. The worker (`IngestWorker`) streams the raw index straight out of object storage
+   (`fs2.io.toInputStreamResource`, never materialized as bytes — peak memory must scale
+   with the largest *document*, not the upload), opens the git mirror, and hands both to
+   `SnapshotIngest.run`.
+5. `SnapshotIngest` writes one document per transaction (never one long transaction for
+   the whole snapshot), then does the **atomic visibility flip**: every read filters
+   `snapshot.status = 'ready'`, so ingest can write freely and flip status in one final
+   tiny transaction, with no staging schema and no half-visible snapshot.
+6. The job lands in `ready` (with the snapshot id, read back by the `(repo, commit_sha,
+   tool_name)` unique key rather than threading it through `IngestSummary`) or gets
+   requeued to `queued` — a crashed worker must never leave a job stuck `running`
+   forever, and `IngestJobs.markFailed` decides requeue-vs-permanently-failed from the
+   attempt count the claim already incremented.
+
+Idempotency is load-bearing throughout: same `(repo, commit_sha, tool_name)` replaces
+cleanly (CI retries), same `upload_id` finalizes to the same job.
+
+GraphQL (Caliban, for its ZQuery batching and complexity-analysis support — not yet
+wired up) sits in front of this as a thin control plane; bulk bytes never go through it.
+
+## Conventions specific to this codebase
+
+- **Enumerated schema columns are `text` + `CHECK`, never Postgres enum types** (a
+  migration adding a value shouldn't need `ALTER TYPE`, which can't run in the same
+  transaction as its use). Each corresponds to a Scala 3 enum in `horizon.db.SchemaVocabulary`
+  with a `wireName` matching the SQL string exactly, decoded via `Codecs` with
+  `text.eimap(X.fromWireName)(_.wireName)`. Adding a new status/kind means touching the
+  migration's `CHECK`, the enum, and `Codecs` together.
+- **Every surrogate id is its own opaque type** in `horizon.db.Ids`
+  (`SnapshotId`, `DocumentId`, `UploadId`, `IngestJobId`, ...), declared `<: Long` or
+  `<: UUID` rather than fully abstract — Skunk's `*:` codec composition is a match type
+  that cannot reduce over a fully abstract type, so the bound is required, not stylistic.
+  `RepoId` is the one exception: it lives in `horizon.scip` because it participates in
+  the hash of sentinel-package symbols (spec §2/§7), so it's part of the symbol
+  vocabulary rather than the schema.
+- **`instance`, not `apply`**, for a class you construct once at startup; **`sql`** for a
+  SQL-statements wrapper around a `Session`, constructed per use (e.g.
+  `SnapshotWriter.sql(session)`); constructors are private so there's one way to build
+  each. Statements are named `Query`/`Command` values next to their row-shape case
+  classes, not inline strings, so a parameter/decoder mismatch is visible at the
+  declaration site.
+- **`F[_]` on traits, concrete `IO` on implementations** where there's genuinely one
+  runtime (e.g. `SnapshotIngest`, `IngestWorker` are `IO`-only — there's one effect
+  system and no prospect of a second); interfaces that need a test double
+  (`ObjectStore[F[_]]`, `GitSnapshot[F[_]]`, `GitMirrors[F[_]]`) stay polymorphic.
+- **Test doubles exist only where the real thing would need a bucket/mirror the test
+  doesn't care about** (`InMemoryObjectStore`, `GitHasEverything`/`GitMissing`,
+  `TestGitMirrors`) — anything that is itself under test (the schema, S3 wire behavior,
+  the job queue's SQL) runs against the real Postgres/Garage the devShell boots. Each
+  mutating-state suite (job queue, uploads) gets its own throwaway database
+  (`IngestHarness.create("some_name")`, underscores not hyphens — `CREATE DATABASE`
+  doesn't quote the name) rather than sharing one across tests, specifically so "the
+  queue starts empty" is a property of the code, not a race against test order.
+- `-Wunused:all -Werror` is on; unused imports are left alone while iterating and
+  cleaned up by `sbt formatAll` (scalafix `RemoveUnused`) right before committing.
