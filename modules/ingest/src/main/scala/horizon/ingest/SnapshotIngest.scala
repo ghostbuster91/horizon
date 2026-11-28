@@ -330,7 +330,13 @@ private final case class ParsedDocument(
     }
 
   /** Tier 1 (spec §3): one row per `(symbol, document)`, carrying how many times the symbol
-    * occurs and whether one of those is its definition.
+    * is *referenced* in that document and whether one of its occurrences is its definition.
+    *
+    * The defining occurrence is not a reference to the symbol, so it does not count
+    * towards `ref_count` — the same rule the `symbol_document.ref_count` comment states,
+    * with `has_definition` recording that the definition itself is here. A file that only
+    * defines a symbol therefore posts a `ref_count` of 0, which is why `V4` relaxed that
+    * column's check to `>= 0`.
     */
   def postingRows(
       snapshot: SnapshotId,
@@ -351,7 +357,7 @@ private final case class ParsedDocument(
           document = document,
           snapshot = snapshot,
           repo = repo,
-          refCount = group.size,
+          refCount = group.count(occurrence => !occurrence.isDefinition),
           hasDefinition = group.exists(_.isDefinition)
         )
       }

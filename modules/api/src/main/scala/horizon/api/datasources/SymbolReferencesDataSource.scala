@@ -141,6 +141,11 @@ object SymbolReferencesDataSource {
     // Windowed per `symbol_key` rather than a flat `LIMIT`: batching turns one
     // `symbol_key = X LIMIT n` into one `symbol_key IN (...)`, and only a window
     // function keeps the per-key overfetch-by-one page size intact across the batch.
+    //
+    // `ref_count > 0` drops the postings whose only occurrence is the definition (§3):
+    // those are not reference groups, and listing them would render an empty group, cost
+    // a blob fetch that yields no `nodes`, and disagree with `totalCount` — which sums
+    // the very same `ref_count`s.
     def page(
         size: Int
     ): skunk.Query[(List[Digest128], Long, Int), (Digest128, ReferencePostingRow)] =
@@ -158,6 +163,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND r.visibility <> 'private'
+                   AND sd.ref_count > 0
                    AND doc.id > $int8
               ) ranked
              WHERE rn <= $int4

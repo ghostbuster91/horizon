@@ -97,7 +97,14 @@ object ReferencesResolver {
                            .map(e => IllegalStateException(e.toString))
                        )
           } yield decoded.occurrences.toList.flatMap { occurrence =>
-            Option.when(occurrenceKey(occurrence.symbol, row.repoId) == key) {
+            // The defining occurrence is not a reference to the symbol, so it is no more a
+            // part of `nodes` than it is of the posting's `ref_count` (§3): `groups` and
+            // `nodes` are the same postings seen through the two storage tiers, and they
+            // would contradict each other in a file that defines the symbol otherwise.
+            // `Symbol.definition` is the field that returns it.
+            Option.when(
+              !occurrence.isDefinition && occurrenceKey(occurrence.symbol, row.repoId) == key
+            ) {
               Location(
                 row.org,
                 row.name,

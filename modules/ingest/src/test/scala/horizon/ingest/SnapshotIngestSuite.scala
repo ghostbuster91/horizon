@@ -6,6 +6,7 @@ import skunk.implicits.*
 import weaver.IOSuite
 
 import horizon.db.*
+import horizon.scip.index.{ScipDocument, ScipOccurrence}
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** Ingests the real aggregated index into a real database and checks what landed.
@@ -57,11 +58,41 @@ object SnapshotIngestSuite extends IOSuite {
   private val distinctPostings: Int =
     index.documents.map(_.occurrences.map(_.symbol).filter(isGlobal).distinct.size).sum
 
+  /** The `(document, symbol, references)` triples where the symbol is both defined and
+    * used in that one file — the only shape in which `ref_count` and "number of
+    * occurrences" are different numbers, since the defining occurrence is not a reference
+    * to the symbol it defines.
+    */
+  private val definedAndUsedPostings: Vector[(String, String, Int)] =
+    index.documents.flatMap { document =>
+      globalGroups(document).toVector.collect {
+        case (symbol, group) if group.exists(_.isDefinition) && group.sizeIs > 1 =>
+          (
+            ParsedDocument.normalizePath(document.relativePath),
+            symbol,
+            group.count(occurrence => !occurrence.isDefinition)
+          )
+      }
+    }
+
+  /** Postings whose every occurrence is the definition, so they reference the symbol zero
+    * times — the rows `V4` relaxed `CHECK (ref_count > 0)` for.
+    */
+  private val definitionOnlyPostings: Int =
+    index.documents
+      .map(document => globalGroups(document).count((_, group) => group.forall(_.isDefinition)))
+      .sum
+
+  private def globalGroups(document: ScipDocument): Map[String, Vector[ScipOccurrence]] =
+    document.occurrences.filter(occurrence => isGlobal(occurrence.symbol)).groupBy(_.symbol)
+
   pureTest("the fixture is the index these numbers were derived from") {
     expect.all(
       index.documents.size == 26,
       globalDefinitions == 201,
-      mentionedGlobals.sizeIs > 100
+      mentionedGlobals.sizeIs > 100,
+      definitionOnlyPostings > 0,
+      definedAndUsedPostings.nonEmpty
     )
   }
 
@@ -164,11 +195,15 @@ object SnapshotIngestSuite extends IOSuite {
       .map(expect.same(0L, _))
   }
 
-  test("a reference count is the number of occurrences in that file") { ingested =>
+  test("a reference count is the number of references in that file") { ingested =>
     val harness  = ingested.harness
     val expected = index.documents
       .find(_.relativePath.endsWith("minimized/Methods.java"))
-      .map(_.occurrences.count(_.symbol == "scip-java maven jdk 21 java/lang/String#"))
+      .map(
+        _.occurrences.count(occurrence =>
+          occurrence.symbol == "scip-java maven jdk 21 java/lang/String#" && !occurrence.isDefinition
+        )
+      )
       .getOrElse(unexpected("no Methods.java in the fixture"))
     harness
       .one(
@@ -183,6 +218,43 @@ object SnapshotIngestSuite extends IOSuite {
         // The JDK's String is referenced here and defined nowhere in this repository.
         expect.all(refCount == expected, !hasDefinition)
       }
+  }
+
+  test("the occurrence that defines a symbol is not a reference to it") { ingested =>
+    val harness = ingested.harness
+    // The rule is only visible where one file both defines and uses a symbol, and which
+    // symbols those are is a property of the fixture — so ask it for its most-used such
+    // posting instead of naming one that a regenerated fixture could quietly stop
+    // covering.
+    val (path, symbol, references) = definedAndUsedPostings
+      .maxByOption(_._3)
+      .getOrElse(unexpected("no fixture symbol is both defined and used in one file"))
+    Sessions
+      .single(harness.database.config)
+      .use(
+        _.unique(
+          sql"""SELECT sd.ref_count, sd.has_definition
+                  FROM symbol_document sd
+                  JOIN symbol s ON s.id = sd.symbol_id
+                  JOIN document d ON d.id = sd.document_id
+                 WHERE s.symbol_text = $text AND d.relative_path = $text"""
+            .query(int4 *: bool)
+        )((symbol, path))
+      )
+      .map { (refCount, hasDefinition) =>
+        // `references` is the group size less its one definition, so a `ref_count` that
+        // still counted the definition would be exactly one too high here.
+        expect.all(refCount == references, hasDefinition)
+      }
+  }
+
+  test("a file that only defines a symbol posts no references at all") { ingested =>
+    // The other half of the same rule, and the reason `V4` had to relax
+    // `CHECK (ref_count > 0)`: a definition with no caller in its own file — which is most
+    // definitions — is a legitimate posting of zero.
+    ingested.harness
+      .count("symbol_document WHERE ref_count = 0 AND has_definition")
+      .map(expect.same(definitionOnlyPostings.toLong, _))
   }
 
   test("relationships are written for globals and skipped for locals") { ingested =>
