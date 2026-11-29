@@ -430,6 +430,7 @@ lazy val cli = (project in file("modules/cli"))
     auth        % "compile->compile;test->test",
     db          % "compile->compile;test->test",
     objectStore % "compile->compile;test->test",
+    lsp,
     scip
   )
   .settings(

@@ -1,0 +1,132 @@
+package horizon.cli
+
+import scala.concurrent.duration.*
+
+import cats.effect.std.Console
+import cats.effect.{ExitCode, IO, Resource}
+import cats.syntax.all.*
+import io.circe.Json
+import io.circe.syntax.*
+import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.client.Client
+import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.headers.Authorization
+import org.http4s.{AuthScheme, Credentials as HttpCredentials, Method, Request, Uri}
+
+import horizon.lsp.{Credentials, HorizonApi, LspServer}
+
+/** The editor-facing commands of ADR 0010: `horizon login` and `logout` manage the `hzs_`
+  * session bearer kept in [[Credentials]], and `horizon lsp` runs the language server with
+  * it. Everything prints to stderr except `lsp`'s protocol on stdout.
+  */
+object EditorCommands {
+
+  private def client: Resource[IO, Client[IO]] =
+    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build
+
+  def login(url: Uri): IO[ExitCode] =
+    (client, Resource.eval(Credentials.default)).tupled.use { (http, credentials) =>
+      for {
+        start <- http.expect[Json](Request[IO](Method.POST, url / "auth" / "device" / "start"))
+        c      = start.hcursor
+        code  <- IO.fromEither(c.get[String]("user_code"))
+        uri   <- IO.fromEither(c.get[String]("verification_uri"))
+        every <- IO.fromEither(c.get[Long]("interval"))
+        ttl   <- IO.fromEither(c.get[Long]("expires_in"))
+        hdl   <- IO.fromEither(c.get[String]("handle"))
+        _     <- Console[IO].errorln(s"Open $uri and enter the code: $code")
+        exit  <- poll(http, url, hdl, every.seconds, ttl.seconds).flatMap {
+                  case Right((token, who)) =>
+                    credentials.put(url.renderString, token) *>
+                      Console[IO]
+                        .errorln(
+                          s"Logged in to ${url.renderString} as $who (saved to ${credentials.file})."
+                        )
+                        .as(ExitCode.Success)
+                  case Left(reason) =>
+                    Console[IO].errorln(s"Login failed: $reason").as(ExitCode.Error)
+                }
+      } yield exit
+    }
+
+  /** RFC 8628's client side: wait `interval` between polls, longer when told to slow down,
+    * and give up when the code expires.
+    */
+  private def poll(
+      http: Client[IO],
+      url: Uri,
+      handle: String,
+      interval: FiniteDuration,
+      remaining: FiniteDuration
+  ): IO[Either[String, (String, String)]] =
+    if remaining <= Duration.Zero then IO.pure(Left("the code expired before it was entered"))
+    else
+      IO.sleep(interval) *>
+        http
+          .expect[Json](
+            Request[IO](Method.POST, url / "auth" / "device" / "poll")
+              .withEntity(Json.obj("handle" -> handle.asJson))
+          )
+          .flatMap { json =>
+            val c = json.hcursor
+            c.get[String]("status").getOrElse("failed") match {
+              case "pending"   => poll(http, url, handle, interval, remaining - interval)
+              case "slow_down" =>
+                val next = c.get[Long]("interval").toOption.fold(interval + 5.seconds)(_.seconds)
+                poll(http, url, handle, next, remaining - interval)
+              case "granted" =>
+                IO.fromEither((c.get[String]("token"), c.get[String]("login")).tupled).map(Right(_))
+              case "expired" => IO.pure(Left("the code expired before it was entered"))
+              case "denied"  => IO.pure(Left("access was denied in the browser"))
+              case _         => IO.pure(Left(c.get[String]("error").getOrElse("unknown error")))
+            }
+          }
+
+  def logout(url: Uri): IO[ExitCode] =
+    (client, Resource.eval(Credentials.default)).tupled.use { (http, credentials) =>
+      credentials.get(url.renderString).flatMap {
+        case None =>
+          Console[IO].errorln(s"Not logged in to ${url.renderString}.").as(ExitCode.Success)
+        case Some(token) =>
+          http
+            .status(
+              Request[IO](Method.POST, url / "logout")
+                .withHeaders(Authorization(HttpCredentials.Token(AuthScheme.Bearer, token)))
+            )
+            .flatMap { status =>
+              credentials.remove(url.renderString) *>
+                Console[IO]
+                  .errorln(
+                    if status.isSuccess then s"Logged out of ${url.renderString}."
+                    else s"Forgot the session; Horizon answered ${status.code} to the revocation."
+                  )
+                  .as(ExitCode.Success)
+            }
+      }
+    }
+
+  /** Without `--url`, the one Horizon logged in to is used; with none, the server still
+    * starts but tells the editor why it answers nothing.
+    */
+  def lsp(url: Option[Uri]): IO[ExitCode] =
+    Credentials.default.flatMap(_.all).flatMap { saved =>
+      val chosen: Either[String, Uri] = url match {
+        case Some(u) => Right(u)
+        case None    =>
+          saved.keys.toList match {
+            case only :: Nil => Uri.fromString(only).left.map(_.details)
+            case Nil         => Left("not logged in: run `horizon login --url <horizon>` first")
+            case _           => Left("logged in to several Horizons: pass --url or set HORIZON_URL")
+          }
+      }
+      chosen match {
+        case Left(reason) => Console[IO].errorln(s"horizon lsp: $reason").as(ExitCode.Error)
+        case Right(base)  =>
+          val token = saved.get(Credentials.normalize(base.renderString))
+          Console[IO]
+            .errorln(s"horizon lsp: not logged in to ${base.renderString}; answering as anonymous.")
+            .whenA(token.isEmpty) *>
+            client.use(http => LspServer.run(HorizonApi.instance(http, base, token)))
+      }
+    }
+}

@@ -32,6 +32,9 @@ enum CliCommand {
   case IssueToken(options: IssueTokenOptions)
   case ListTokens
   case RevokeToken(id: UploadTokenId)
+  case Login(url: Uri)
+  case Logout(url: Uri)
+  case Lsp(url: Option[Uri])
 }
 
 final case class UploadOptions(
@@ -315,8 +318,36 @@ object CliCommands {
       issue.orElse(list).orElse(revoke)
     }
 
+  private val horizonUrl: Opts[Uri] =
+    Opts
+      .option[Uri]("url", help = "Horizon base URL.")
+      .orElse(Opts.env[Uri]("HORIZON_URL", help = "Horizon base URL."))
+
+  private val loginCmd: Opts[CliCommand] =
+    Opts.subcommand("login", "Log in to Horizon through GHE (device flow) for editor use.")(
+      horizonUrl.map(CliCommand.Login(_))
+    )
+
+  private val logoutCmd: Opts[CliCommand] =
+    Opts.subcommand("logout", "Revoke and forget the editor session for a Horizon URL.")(
+      horizonUrl.map(CliCommand.Logout(_))
+    )
+
+  private val lspCmd: Opts[CliCommand] =
+    Opts.subcommand(
+      "lsp",
+      "Run the language server on stdin/stdout (cross-repository navigation, ADR 0010)."
+    )(horizonUrl.orNone.map(CliCommand.Lsp(_)))
+
   val opts: Opts[CliCommand] =
-    apiCmd.orElse(workerCmd).orElse(uploadCmd).orElse(registerRepoCmd).orElse(tokenCmd)
+    apiCmd
+      .orElse(workerCmd)
+      .orElse(uploadCmd)
+      .orElse(registerRepoCmd)
+      .orElse(tokenCmd)
+      .orElse(loginCmd)
+      .orElse(logoutCmd)
+      .orElse(lspCmd)
 
   val command: Command[CliCommand] =
     Command(

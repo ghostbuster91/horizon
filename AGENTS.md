@@ -59,7 +59,7 @@ module list is hand-maintained — a new dependency needing another JDK module (
 `munit_3`, which twiddles-core (via Skunk) leaks into the compile scope.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`git`, `objectStore`, `ingest`, `resolution`, `auth`, `api`, `cli` (see `build.sbt`'s
+`git`, `objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `api`, `lsp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -84,7 +84,9 @@ scip  →  scipIndex  →  occurrenceBlob
                        ↓                                      ↓
                       api ←───────────────────────────────────┘
                        ↓
-                      cli   (the one binary: api | worker | upload | repo | token)
+   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | login | lsp)
+        ↓              ↑
+       lsp ────────────┘    (api-queries feeds api too; lsp depends on no server module)
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -123,8 +125,18 @@ scip  →  scipIndex  →  occurrenceBlob
   CI (`UploadTokens`). `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
   separate: GHE serves both off one host (`/api/v3`), github.com splits them.
 - **`api`** — Caliban GraphQL over http4s-ember. See "The API module" below.
-- **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains
-  and to the admin/upload commands.
+- **`api-queries`** — `LspQueries`: the GraphQL text of every query the LSP sends by
+  hash. Dependency-free; `api` registers them as its persisted queries and a test checks
+  each against the schema. Editing a shipped query changes its hash, which breaks installed
+  editors, so add a new query instead.
+- **`lsp`** — `horizon lsp` (ADR 0010), on Langoustine. A client of the GraphQL API only.
+  `Navigator` holds the logic: the scope rule, `nearestSnapshot` over `HEAD`'s ancestry, and
+  the `LineMap` buffer→snapshot translation. It is tested without the protocol. `LspServer`
+  is the wire adapter. stdout is the protocol, so nothing may print there; scribe is
+  pointed at stderr. jsonrpclib rejects messages without `params` (`shutdown`, `exit`), so
+  the input stream adds `{}`.
+- **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
+  the admin/upload commands and the editor commands (`login`/`logout`/`lsp`, `EditorCommands`).
 
 ### Storage model (Postgres + S3, no graph DB)
 
@@ -212,7 +224,10 @@ check `/readyz` against a real `cli/run api` when touching startup.
   every per-symbol field resolves through a `DataSource` in `api/datasources` (one SQL
   query per batch), never a per-item query.
 - **Who is asking** is `ViewerContext`, built per request in `http/ViewerLayer` (session
-  cookie `horizon_session` → human; bearer → CI token/OIDC). Ad-hoc queries are allowed
+  cookie `horizon_session` or an `hzs_`-prefixed bearer → human; any other bearer → CI
+  token/OIDC). `hzs_` bearers come from the device-flow login (`DeviceLoginRoutes`,
+  `auth.DeviceFlow`). Its handle is GHE's device code sealed with the session cipher, so
+  no pending-login state is stored. Ad-hoc queries are allowed
   only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
   must be a persisted query, and CI may only call the ingest root fields.
 - **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"). Private repos

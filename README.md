@@ -34,8 +34,10 @@ the join.
 | `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
 | `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
 | `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, Argon2id scoped upload tokens, and per-user ACL checks *(spec §5)* |
-| `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, and `/healthz` / `/readyz` probes *(spec §6)* |
-| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`) *(spec §4, §5, §6)* |
+| `modules/api-queries` | The GraphQL documents `horizon lsp` sends by hash, shared by the api (which registers and schema-checks them) and the LSP *(ADR 0010)* |
+| `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
+| `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server *(ADR 0010)* |
+| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`) *(spec §4, §5, §6)* |
 
 ## Building & Testing
 
@@ -66,6 +68,31 @@ sbt "cli/run upload --url https://horizon.example.com --index index.scip --repo 
 ```
 
 For local Postgres + Garage infrastructure, see [compose.yaml](compose.yaml).
+
+## In the editor
+
+`horizon lsp` is a language server that runs *next to* the language's own (Metals, jdtls)
+and adds what that one cannot see: other repositories ([ADR 0010](docs/adr/0010-lsp-server.md)).
+
+- In your own checkout it answers only across repositories: go-to-definition into a
+  dependency's repo at the exact version you use, and references/implementations
+  *elsewhere* (your own repo is left to the language server). It finds the newest
+  indexed commit `HEAD` descends from and translates positions past your local edits;
+  an edited line gets no answer rather than a wrong one.
+- Locations in other repos are `horizon://owner/name@sha/path` documents, read-only,
+  where every request (definition, references, implementations, hover) is answered.
+- No completion, diagnostics or rename: the index cannot answer them.
+
+```sh
+horizon login --url https://horizon.example.com   # GHE device flow; once per machine
+horizon lsp                                       # what the editor runs
+horizon logout --url https://horizon.example.com  # revokes the session
+```
+
+`login` stores an `hzs_…` session in `$XDG_CONFIG_HOME/horizon/credentials` (mode 0600);
+the GHE token itself stays on the server. The GHE OAuth app needs **Enable Device Flow**
+ticked. Neovim: see [editors/nvim](editors/nvim/README.md). Other editors need their own
+small handler for the `horizon:` scheme (the custom `horizon/readFile` request).
 
 ## Container image
 
