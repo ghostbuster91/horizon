@@ -50,8 +50,7 @@ sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --wait"
 ```
 
-The api process does not stop on SIGTERM (the server runs inside an uninterruptible
-blocking call); stop it with SIGKILL. sbt 2's `export` prints nothing under `-batch`, so
+sbt 2's `export` prints nothing under `-batch`, so
 to get a runnable classpath use `print cli/Runtime/fullClasspath` and expand
 `${CSR_CACHE}`/`${OUT}`/`${SBT_BOOT}` yourself.
 
@@ -200,7 +199,9 @@ the pool/mirrors/object store, the whole server runs as one `zio.Task`
 call through `Bridge.task`, which needs an `IORuntime` (`AppResources.ioRuntime`).
 **That runtime must come from the process actually running** — `horizon.api.Main.serve(runtime)`
 takes it explicitly because the CLI calling an `IOApp`'s `run` directly leaves that
-`IOApp`'s own `runtime` null. Tests pass `IORuntime.global`, so they cannot catch this;
+`IOApp`'s own `runtime` null. The reverse crossing — `Main` running the server `Task` —
+goes through `Bridge.toIO`, which must stay cancellable: SIGTERM is the IOApp cancelling
+its main fiber, and an `IO.blocking` around `unsafe.run` made the process unkillable. Tests pass `IORuntime.global`, so they cannot catch this;
 check `/readyz` against a real `cli/run api` when touching startup.
 
 - **Batching is mandatory**: a file view fans out `[Occurrence] → Symbol → definition`, so

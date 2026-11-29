@@ -2,19 +2,33 @@ package horizon.api
 
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
-import zio.{Task, ZIO}
+import zio.{Runtime, Task, Unsafe, ZIO}
 
-/** The one seam between this module's cats-effect `IO` (Skunk, JGit, the object store, the
+/** The seam between this module's cats-effect `IO` (Skunk, JGit, the object store, the
   * `auth` module — everything else in this codebase) and Caliban's ZIO (`Task`, `ZQuery`).
   *
   * Rather than pushing ZIO through the database pool, git mirrors or object store, every
   * resolver calls into the existing `IO`-returning APIs and lifts the single result through
-  * here. `unsafeToFuture` needs a runtime because it has to run the `IO` to completion on
-  * *something*; the api role's `Main` supplies its own cats-effect `IORuntime` once at
-  * startup; a `ZIO.fromFuture` is the cheapest honest bridge the other direction, since ZIO
-  * has first-class support for adopting a `Future` it did not start.
+  * [[task]]. `unsafeToFuture` needs a runtime because it has to run the `IO` to completion
+  * on *something*; the api role's `Main` supplies the one it is running on; a
+  * `ZIO.fromFuture` is the cheapest honest bridge that direction, since ZIO has
+  * first-class support for adopting a `Future` it did not start.
+  *
+  * [[toIO]] is the one crossing the other way: `Main` running the whole server.
   */
 object Bridge {
   def task[A](io: IO[A])(using runtime: IORuntime): Task[A] =
     ZIO.fromFuture(_ => io.unsafeToFuture())
+
+  /** Runs `task` on ZIO's default runtime, and **interrupts it when the `IO` is
+    * cancelled**. That second half is the point: the server used to run inside
+    * `IO.blocking { Runtime.default.unsafe.run(...) }`, which no cancellation can reach,
+    * so SIGTERM — the IOApp cancelling its main fiber — waited on it forever, and the
+    * process only ever died to SIGKILL.
+    */
+  def toIO[A](task: Task[A]): IO[A] =
+    IO.fromFutureCancelable(IO {
+      val running = Unsafe.unsafe(implicit u => Runtime.default.unsafe.runToFuture(task))
+      (running, IO.fromFuture(IO(running.cancel())).void)
+    })
 }

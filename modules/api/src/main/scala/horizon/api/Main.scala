@@ -16,7 +16,7 @@ import org.http4s.server.middleware.ErrorAction
 import org.slf4j.LoggerFactory
 import skunk.Session
 import zio.interop.catz.*
-import zio.{Runtime, Task, Unsafe, ZIO}
+import zio.{Task, ZIO}
 
 import horizon.api.http.{CorsPolicy, GraphQLRoutes, HealthRoutes, LoginRoutes}
 import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
@@ -33,9 +33,9 @@ import horizon.objects.{ObjectStore, S3ObjectStore}
   * in this codebase. Rather than rewrite any of that in ZIO, the whole server runs as one
   * `zio.Task` (`http4s-ember-server` works over any `F[_]: Async`, and `zio-interop-cats`
   * supplies `Async[Task]`) and this `IOApp` crosses into it exactly once, at the boundary,
-  * via `Runtime.default.unsafe.run` — the one direction `horizon.api.Bridge` does not
-  * cover, since everywhere else in this module the crossing runs the other way (a
-  * resolver lifting one `IO` call into the `ZQuery`/`Task` Caliban is already running).
+  * via `Bridge.toIO`, which keeps that crossing cancellable so SIGTERM stops the server.
+  * Everywhere else in this module the crossing runs the other way (a resolver lifting one
+  * `IO` call into the `ZQuery`/`Task` Caliban is already running).
   */
 object Main extends IOApp {
 
@@ -77,11 +77,7 @@ object Main extends IOApp {
                  )
                  .flatMap(mounted => serve(config, appResources, mounted))
              IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
-               IO.blocking {
-                 Unsafe.unsafe { implicit u =>
-                   Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
-                 }
-               }
+               Bridge.toIO(server)
            }
     } yield ExitCode.Success
 
