@@ -39,6 +39,22 @@ sbt "db/compile"
 sbt "ingest/Test/compile"
 ```
 
+Running it locally (Postgres + Garage via `compose.yaml`, or booted by hand from the
+devShell; config is `HORIZON_*` env vars, listed in the README):
+
+```sh
+sbt "cli/run worker"   # runs migrations, provisions the S3 bucket — start it before the api
+sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), /login, /callback, /healthz, /readyz
+sbt "cli/run repo register --repo org/name --clone-url ... --visibility public"
+sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
+sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --wait"
+```
+
+The api process does not stop on SIGTERM (the server runs inside an uninterruptible
+blocking call); stop it with SIGKILL. sbt 2's `export` prints nothing under `-batch`, so
+to get a runnable classpath use `print cli/Runtime/fullClasspath` and expand
+`${CSR_CACHE}`/`${OUT}`/`${SBT_BOOT}` yourself.
+
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
 `git`, `objectStore`, `ingest`, `resolution`, `auth`, `api`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
@@ -61,7 +77,11 @@ stops the cluster/server it booted; the long-lived sbt server JVM never exits on
 ```
 scip  →  scipIndex  →  occurrenceBlob
   ↓          ↓               ↓
-  └──────────┴────→ ingest ←─┴── git, objectStore, db ←── resolution
+  └──────────┴────→ ingest ←─┴── git, objectStore, db ←── resolution, auth
+                       ↓                                      ↓
+                      api ←───────────────────────────────────┘
+                       ↓
+                      cli   (the one binary: api | worker | upload | repo | token)
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -92,10 +112,16 @@ scip  →  scipIndex  →  occurrenceBlob
   (`DefinitionResolution`): local definition, then the sentinel stop, then exact
   `symbol_hash`, then the approximate `symbol_key` fallback ranked by `VersionOrder`,
   then the caller's ACL predicate. Pure logic over `db`'s existing schema — no migration
-  of its own. Not yet consumed by anything; the GraphQL API (spec §6) is the eventual
-  caller, and is also where "turn an occurrence's raw symbol text into the `SymbolId`
-  this module's `resolve` takes" belongs (one hash via `horizon.scip.SymbolKeys` plus a
-  `symbol_hash` lookup) — that is not part of the algorithm itself.
+  of its own. Its caller is `api`, which also does the "raw symbol text → `SymbolId`"
+  step (one hash via `horizon.scip.SymbolKeys` plus a `symbol_hash` lookup).
+- **`auth`** — spec §5: GHE OAuth + PKCE with AES-GCM-encrypted server-side sessions
+  (`LoginFlow`, `UserSessions`), Actions OIDC JWT validation against a cached JWKS
+  (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions
+  CI (`UploadTokens`). `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
+  separate: GHE serves both off one host (`/api/v3`), github.com splits them.
+- **`api`** — Caliban GraphQL over http4s-ember. See "The API module" below.
+- **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains
+  and to the admin/upload commands.
 
 ### Storage model (Postgres + S3, no graph DB)
 
@@ -127,7 +153,8 @@ Two keys per symbol serve two different directions and must not be conflated:
 
 ### Ingest pipeline and the job queue
 
-One binary, two roles (`api`, `worker`) — not yet split into separate `main`s. The flow:
+One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
+(`horizon.ingest.Main`, which also runs the stale-job reaper and `SnapshotGc`). The flow:
 
 1. CI calls `createIndexUpload` → gets a presigned PUT → uploads the raw `index.scip`
    directly to object storage → calls `finalizeIndexUpload`.
@@ -157,8 +184,36 @@ One binary, two roles (`api`, `worker`) — not yet split into separate `main`s.
 Idempotency is load-bearing throughout: same `(repo, commit_sha, tool_name)` replaces
 cleanly (CI retries), same `upload_id` finalizes to the same job.
 
-GraphQL (Caliban, for its ZQuery batching and complexity-analysis support — not yet
-wired up) sits in front of this as a thin control plane; bulk bytes never go through it.
+GraphQL sits in front of this as a thin control plane (`IngestResolver`); bulk bytes
+never go through it.
+
+A path the index names but the mirror lacks (build-generated `src_managed` sources, a
+symlink leaving the repo) is a `snapshot_warning`, not a failure. Symlinks inside the
+repo are followed to their target blob (`SymlinkTarget`). `IngestWorker.isPermanentFailure`
+decides which errors skip retries — add deterministic failures there.
+
+### The API module
+
+Caliban is ZIO; everything else in the codebase is cats-effect `IO`. Rather than ZIO-ify
+the pool/mirrors/object store, the whole server runs as one `zio.Task`
+(`zio-interop-cats` supplies `Async[Task]` for ember), and every resolver lifts its `IO`
+call through `Bridge.task`, which needs an `IORuntime` (`AppResources.ioRuntime`).
+**That runtime must come from the process actually running** — `horizon.api.Main.serve(runtime)`
+takes it explicitly because the CLI calling an `IOApp`'s `run` directly leaves that
+`IOApp`'s own `runtime` null. Tests pass `IORuntime.global`, so they cannot catch this;
+check `/readyz` against a real `cli/run api` when touching startup.
+
+- **Batching is mandatory**: a file view fans out `[Occurrence] → Symbol → definition`, so
+  every per-symbol field resolves through a `DataSource` in `api/datasources` (one SQL
+  query per batch), never a per-item query.
+- **Who is asking** is `ViewerContext`, built per request in `http/ViewerLayer` (session
+  cookie `horizon_session` → human; bearer → CI token/OIDC). Ad-hoc queries are allowed
+  only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
+  must be a persisted query, and CI may only call the ingest root fields.
+- **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"). Private repos
+  are currently never visible — the per-user GHE permission check is not implemented yet.
+- Unhandled route errors are logged by `ErrorAction` in `Main.serve`; ember itself logs
+  nothing through our SLF4J config.
 
 ## Conventions specific to this codebase
 
