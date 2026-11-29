@@ -15,6 +15,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted |
 | [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted |
 | [0009](0009-operational-readiness-probes-rate-limits-and-cors.md) | Operational readiness — health probes, ad-hoc rate limiting, CORS, and SLF4J logging | Accepted |
+| [0010](0010-lsp-server.md) | An LSP server over the Horizon API (`horizon lsp`) | Accepted |
 
 ## Conventions
 
