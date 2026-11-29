@@ -1,6 +1,6 @@
 package horizon.ingest
 
-import horizon.db.{SnapshotKind, Visibility}
+import horizon.db.{SnapshotId, SnapshotKind, Visibility}
 import horizon.scip.index.ScipMetadata
 
 /** The repository an index belongs to, as GHE describes it.
@@ -36,6 +36,7 @@ final case class SnapshotRequest(
   * a test, a CLI — can assert on it.
   */
 final case class IngestSummary(
+    snapshotId: SnapshotId,
     documents: Int,
     symbols: Int,
     definitions: Int,

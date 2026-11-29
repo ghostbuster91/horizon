@@ -5,13 +5,7 @@ import java.util.concurrent.CancellationException
 
 import scala.concurrent.duration.*
 
-import cats.effect.{
-  Clock,
-  Deferred,
-  IO,
-  Outcome,
-  Ref
-}
+import cats.effect.{Clock, Deferred, IO, Outcome, Ref}
 import cats.syntax.all.*
 import com.nimbusds.jose.jwk.JWKSet
 import org.http4s.Uri

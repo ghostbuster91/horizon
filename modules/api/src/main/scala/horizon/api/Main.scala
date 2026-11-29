@@ -16,7 +16,7 @@ import zio.{Runtime, Task, Unsafe}
 
 import horizon.api.http.{GraphQLRoutes, LoginRoutes}
 import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
-import horizon.db.Sessions
+import horizon.db.{Migrations, Sessions}
 import horizon.git.GitMirrors
 import horizon.objects.{ObjectStore, S3ObjectStore}
 
@@ -39,20 +39,21 @@ object Main extends IOApp {
     ApiConfig.fromEnv.load[IO].flatMap(startServer)
 
   private def startServer(config: ApiConfig): IO[ExitCode] =
-    resources(config)
-      .use { appResources =>
-        val env                = Env.live(appResources)
-        val server: Task[Unit] =
-          GraphQLRoutes
-            .build(appResources, env, GraphQLRoutes.DefaultApiPath)
-            .flatMap(mounted => serve(config, appResources, mounted))
-        IO.blocking {
-          Unsafe.unsafe { implicit u =>
-            Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
+    Migrations.run(config.db) *>
+      resources(config)
+        .use { appResources =>
+          val env                = Env.live(appResources)
+          val server: Task[Unit] =
+            GraphQLRoutes
+              .build(appResources, env, GraphQLRoutes.DefaultApiPath)
+              .flatMap(mounted => serve(config, appResources, mounted))
+          IO.blocking {
+            Unsafe.unsafe { implicit u =>
+              Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
+            }
           }
         }
-      }
-      .as(ExitCode.Success)
+        .as(ExitCode.Success)
 
   private def serve(
       config: ApiConfig,
@@ -95,7 +96,7 @@ object Main extends IOApp {
     for {
       pool    <- Sessions.pooled(config.db)
       objects <- S3ObjectStore.instance(config.s3)
-      git     <- Resource.eval(GitMirrors.instance(config.mirrorRoot))
+      git     <- Resource.eval(GitMirrors.instance(config.mirrorRoot, config.gitCredentials))
       client  <- EmberClientBuilder.default[IO].build
     } yield (pool, objects, git, client)
 }

@@ -24,6 +24,20 @@ object IngestWorkerLoop {
   ): IO[Nothing] =
     step(worker, minInterval, minInterval, maxInterval)
 
+  /** Runs a periodic background maintenance task (stale-job reaping, snapshot GC) on a
+    * fixed cadence. Errors are logged and swallowed so a transient maintenance failure
+    * never crashes the worker process.
+    */
+  def runMaintenance(interval: FiniteDuration)(task: IO[Unit]): IO[Nothing] =
+    maintenanceStep(interval, task)
+
+  private def maintenanceStep(interval: FiniteDuration, task: IO[Unit]): IO[Nothing] =
+    task.attempt.flatMap {
+      case Right(())   => IO.unit
+      case Left(error) =>
+        Console[IO].errorln(s"ingest worker: maintenance failed: ${describe(error)}")
+    } >> IO.sleep(interval) >> maintenanceStep(interval, task)
+
   private def step(
       worker: IngestWorker[IO],
       delay: FiniteDuration,
@@ -34,7 +48,7 @@ object IngestWorkerLoop {
       case Right(true)  => step(worker, minInterval, minInterval, maxInterval)
       case Right(false) => backoff(worker, delay, minInterval, maxInterval)
       case Left(error)  =>
-        Console[IO].errorln(s"ingest worker: runOnce failed: ${error.getMessage}") >>
+        Console[IO].errorln(s"ingest worker: runOnce failed: ${describe(error)}") >>
           backoff(worker, delay, minInterval, maxInterval)
     }
 
@@ -45,4 +59,7 @@ object IngestWorkerLoop {
       maxInterval: FiniteDuration
   ): IO[Nothing] =
     IO.sleep(delay) >> step(worker, (delay * 2).min(maxInterval), minInterval, maxInterval)
+
+  private def describe(error: Throwable): String =
+    Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.getClass.getName)
 }

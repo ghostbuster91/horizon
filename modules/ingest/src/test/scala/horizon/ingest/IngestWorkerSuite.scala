@@ -2,13 +2,14 @@ package horizon.ingest
 
 import scala.concurrent.duration.*
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO, Ref, Resource}
 import scodec.bits.ByteVector
 import skunk.codec.all.*
 import skunk.implicits.*
 import weaver.SimpleIOSuite
 
 import horizon.db.*
+import horizon.git.{GitBlob, GitError, GitException, GitMirrors, GitSnapshot, MirrorRepo}
 import horizon.objects.{ObjectKeys, RawUploadRetention}
 import horizon.scip.index.Fixtures
 
@@ -51,20 +52,103 @@ object IngestWorkerSuite extends SimpleIOSuite {
     } yield expect(!claimed)
   }
 
-  test("a git mirror that cannot open the commit fails the job without losing it") {
+  test("a transient failure requeues the job with retry backoff") {
     for {
-      harness <- IngestHarness.create("worker_failure")
-      _       <- enqueue(harness, "2" * 40)
-      claimed <- run(harness, TestGitMirrors.failing(RuntimeException("mirror unavailable")))
-      status  <- harness.one(sql"SELECT status FROM ingest_job".query(text))
-      error   <- harness.one(sql"SELECT last_error FROM ingest_job".query(text.opt))
+      harness  <- IngestHarness.create("worker_failure")
+      _        <- enqueue(harness, "2" * 40)
+      claimed  <- run(harness, TestGitMirrors.failing(RuntimeException("mirror unavailable")))
+      status   <- harness.one(sql"SELECT status FROM ingest_job".query(text))
+      error    <- harness.one(sql"SELECT last_error FROM ingest_job".query(text.opt))
+      inFuture <- harness.one(sql"SELECT next_attempt_at > now() FROM ingest_job".query(bool))
     } yield expect.all(
       claimed,
-      // Requeued, not permanently failed: one failure is well under the default
-      // `maxAttempts`, and a dead worker must not cost a job its retries.
       status == "queued",
-      error.contains("mirror unavailable")
+      error.contains("mirror unavailable"),
+      inFuture
     )
+  }
+
+  test("permanent failures fail immediately on the first attempt without retrying") {
+    for {
+      harness <- IngestHarness.create("worker_permanent")
+      _       <- enqueue(harness, "3" * 40)
+      claimed <- run(
+                   harness,
+                   TestGitMirrors.failing(
+                     GitException(GitError.CommitNotFound("acme/common", "3" * 40))
+                   )
+                 )
+      row <- harness.one(
+               sql"SELECT status, attempts, last_error FROM ingest_job"
+                 .query(text *: int4 *: text.opt)
+             )
+    } yield expect.all(
+      claimed,
+      row._1 == "failed",
+      row._2 == 1,
+      row._3.exists(_.contains("3" * 40))
+    )
+  }
+
+  test("runOnce updates documents_ingested progress while the job is running") {
+    for {
+      harness        <- IngestHarness.create("worker_progress")
+      _              <- enqueue(harness, "4" * 40)
+      seenCalls      <- Ref.of[IO, Int](0)
+      observedMidRun <- Ref.of[IO, Option[(String, Int)]](None)
+      observingGit    = new GitSnapshot[IO] {
+                       override def blob(path: String): IO[Option[GitBlob]] =
+                         seenCalls.updateAndGet(_ + 1).flatMap { n =>
+                           val probe =
+                             if n == 15 then
+                               harness
+                                 .one(
+                                   sql"SELECT status, documents_ingested FROM ingest_job"
+                                     .query(text *: int4)
+                                 )
+                                 .flatMap(row => observedMidRun.set(Some(row)))
+                             else IO.unit
+                           probe *> GitHasEverything.blob(path)
+                         }
+
+                       override def contents(path: String): IO[Option[ByteVector]] =
+                         GitHasEverything.contents(path)
+                     }
+      claimed <- run(harness, TestGitMirrors.always(observingGit))
+      midRun  <- observedMidRun.get
+      finalN  <- harness.one(sql"SELECT documents_ingested FROM ingest_job".query(int4))
+    } yield expect.all(
+      claimed,
+      midRun.exists((status, count) => status == "running" && count >= 10),
+      finalN == 26
+    )
+  }
+
+  test("canceling runOnce releases the claimed job back to queued without burning an attempt") {
+    for {
+      harness    <- IngestHarness.create("worker_cancel")
+      _          <- enqueue(harness, "5" * 40)
+      started    <- Deferred[IO, Unit]
+      blockingGit = new GitMirrors[IO] {
+                      override def open(
+                          repo: MirrorRepo,
+                          commitSha: String
+                      ): Resource[IO, GitSnapshot[IO]] =
+                        Resource.eval(started.complete(()) *> IO.never)
+                    }
+      _ <- Sessions.pooled(harness.database.config).use { sessions =>
+             val worker = IngestWorker.instance(sessions, harness.objects, blockingGit, "worker-1")
+             for {
+               fiber <- worker.runOnce.start
+               _     <- started.get
+               _     <- fiber.cancel
+             } yield ()
+           }
+      row <- harness.one(
+               sql"SELECT status, attempts, claimed_by FROM ingest_job"
+                 .query(text *: int4 *: text.opt)
+             )
+    } yield expect.all(row._1 == "queued", row._2 == 0, row._3.isEmpty)
   }
 
   private def run(harness: IngestHarness, git: horizon.git.GitMirrors[IO]): IO[Boolean] =

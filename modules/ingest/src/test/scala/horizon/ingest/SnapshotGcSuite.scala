@@ -1,0 +1,304 @@
+package horizon.ingest
+
+import scala.concurrent.duration.*
+
+import cats.syntax.all.*
+import scodec.bits.ByteVector
+import skunk.codec.all.*
+import skunk.implicits.*
+import weaver.SimpleIOSuite
+
+import horizon.db.*
+import horizon.objects.{ObjectKeys, RawUploadRetention}
+import horizon.scip.index.{ScipDocument, ScipOccurrence, ScipRange}
+
+/** End-to-end tests for [[SnapshotGc]] against a real Postgres database and
+  * [[horizon.objects.InMemoryObjectStore]].
+  */
+object SnapshotGcSuite extends SimpleIOSuite {
+
+  private val sampleDocs = IngestHarness.realIndex.documents.take(2)
+
+  test(
+    "branch_head GC retains K on default_branch, latest ready on feature branches, and deletes S3 blobs"
+  ) {
+    val mainShas    = List("1" * 40, "2" * 40, "3" * 40, "4" * 40)
+    val featureShas = List("5" * 40, "6" * 40)
+
+    for {
+      harness <- IngestHarness.create("gc_branch_heads")
+      mainIds <-
+        mainShas.traverse { sha =>
+          harness
+            .ingest(IngestHarness.request(commitSha = sha, ref = "refs/heads/main"), sampleDocs)
+            .map(_.snapshotId)
+        }
+      featIds <-
+        featureShas.traverse { sha =>
+          harness
+            .ingest(IngestHarness.request(commitSha = sha, ref = "refs/heads/feat"), sampleDocs)
+            .map(_.snapshotId)
+        }
+      // Make ordering strictly deterministic independent of clock resolution.
+      _ <- Sessions.single(harness.database.config).use { session =>
+             (mainIds ++ featIds).zipWithIndex.traverse_ { (id, idx) =>
+               session.execute(
+                 sql"""UPDATE snapshot
+                          SET indexed_at = now() - make_interval(secs => $float8)
+                        WHERE id = ${Codecs.snapshotId}""".command
+               )(((100 - idx) * 60).toDouble, id)
+             }
+           }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(defaultBranchRetainCount = 2))
+                    .runOnce
+                }
+      surviving <- harness.query(sql"SELECT id FROM snapshot ORDER BY id".query(Codecs.snapshotId))
+      keys      <- harness.objects.keys
+    } yield {
+      val expectedKept = List(mainIds(2), mainIds(3), featIds(1)).sortBy(_.value)
+      val droppedIds   = List(mainIds(0), mainIds(1), featIds(0))
+      expect.all(
+        report.branchHeadDropped == 3,
+        report.blobsDeleted == 3 * sampleDocs.size,
+        surviving == expectedKept,
+        droppedIds.forall(id => !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value)))),
+        expectedKept.forall(id => keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value))))
+      )
+    }
+  }
+
+  test(
+    "failed snapshot GC drops old failed snapshots and their partial blobs, sparing recent ones"
+  ) {
+    for {
+      harness <- IngestHarness.create("gc_failed")
+      oldId   <- harness
+                 .ingest(IngestHarness.request(commitSha = "1" * 40), sampleDocs)
+                 .map(_.snapshotId)
+      freshId <- harness
+                   .ingest(IngestHarness.request(commitSha = "2" * 40), sampleDocs)
+                   .map(_.snapshotId)
+      _ <- Sessions.single(harness.database.config).use { session =>
+             session.execute(
+               sql"""UPDATE snapshot
+                        SET status = 'failed', created_at = now() - interval '48 hours'
+                      WHERE id = ${Codecs.snapshotId}""".command
+             )(oldId) *>
+               session.execute(
+                 sql"""UPDATE snapshot
+                          SET status = 'failed'
+                        WHERE id = ${Codecs.snapshotId}""".command
+               )(freshId)
+           }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(failedRetention = 24.hours))
+                    .runOnce
+                }
+      surviving <- harness.query(sql"SELECT id FROM snapshot ORDER BY id".query(Codecs.snapshotId))
+      keys      <- harness.objects.keys
+    } yield expect.all(
+      report.failedDropped == 1,
+      report.blobsDeleted == sampleDocs.size,
+      surviving == List(freshId),
+      !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(oldId.value))),
+      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(freshId.value)))
+    )
+  }
+
+  test("release GC drops only unconsumed releases past the grace period") {
+    val symV1 = "scip-java maven maven/com.acme/lib 1.0.0 com/acme/Lib#"
+    val symV2 = "scip-java maven maven/com.acme/lib 2.0.0 com/acme/Lib#"
+    val symV3 = "scip-java maven maven/com.acme/lib 3.0.0 com/acme/Lib#"
+    val range = ScipRange(0, 0, 0, 3)
+
+    def definingDoc(symbol: String): Vector[ScipDocument] =
+      Vector(
+        ScipDocument(
+          relativePath = "src/Lib.java",
+          language = Some("java"),
+          occurrences = Vector(ScipOccurrence(range, symbol, ScipOccurrence.DefinitionRole, None)),
+          symbols = Vector.empty,
+          text = None
+        )
+      )
+
+    val consumerDoc = Vector(
+      ScipDocument(
+        relativePath = "src/App.java",
+        language = Some("java"),
+        occurrences = Vector(ScipOccurrence(range, symV1, 0, None)),
+        symbols = Vector.empty,
+        text = None
+      )
+    )
+
+    for {
+      harness <- IngestHarness.create("gc_releases")
+      v1      <- harness
+              .ingest(
+                IngestHarness.request(
+                  name = "lib",
+                  kind = SnapshotKind.Release,
+                  commitSha = "1" * 40,
+                  ref = "refs/tags/v1.0.0"
+                ),
+                definingDoc(symV1)
+              )
+              .map(_.snapshotId)
+      v2 <- harness
+              .ingest(
+                IngestHarness.request(
+                  name = "lib",
+                  kind = SnapshotKind.Release,
+                  commitSha = "2" * 40,
+                  ref = "refs/tags/v2.0.0"
+                ),
+                definingDoc(symV2)
+              )
+              .map(_.snapshotId)
+      v3 <- harness
+              .ingest(
+                IngestHarness.request(
+                  name = "lib",
+                  kind = SnapshotKind.Release,
+                  commitSha = "3" * 40,
+                  ref = "refs/tags/v3.0.0"
+                ),
+                definingDoc(symV3)
+              )
+              .map(_.snapshotId)
+      _ <- harness.ingest(
+             IngestHarness.request(
+               name = "app",
+               kind = SnapshotKind.BranchHead,
+               commitSha = "4" * 40,
+               ref = "refs/heads/main"
+             ),
+             consumerDoc
+           )
+      // Backdate v1 and v2 past the grace period; leave v3 fresh inside the grace period.
+      _ <- Sessions.single(harness.database.config).use { session =>
+             List(v1, v2).traverse_ { id =>
+               session.execute(
+                 sql"""UPDATE snapshot
+                          SET indexed_at = now() - interval '2 hours'
+                        WHERE id = ${Codecs.snapshotId}""".command
+               )(id)
+             }
+           }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(releaseGracePeriod = 1.hour))
+                    .runOnce
+                }
+      remainingReleases <- harness.query(
+                             sql"SELECT id FROM snapshot WHERE kind = 'release' ORDER BY id"
+                               .query(Codecs.snapshotId)
+                           )
+    } yield expect.all(
+      report.releaseDropped == 1,
+      remainingReleases == List(v1, v3)
+    )
+  }
+
+  test("GC marks expired uploads abandoned and prunes expired oauth attempts and old sessions") {
+    val payload = ByteVector.encodeUtf8("bytes").getOrElse(unexpected("utf8"))
+    val repo    = RepoCoordinates(
+      org = "acme",
+      name = "housekeeping",
+      cloneUrl = "git@ghe.example.com:acme/housekeeping.git",
+      defaultBranch = "main",
+      visibility = Visibility.Internal
+    )
+
+    for {
+      harness <- IngestHarness.create("gc_housekeeping")
+      ids     <- Sessions.single(harness.database.config).use { session =>
+               val uploads = IndexUploads.sql(session, harness.objects)
+               for {
+                 expired <- uploads.create(
+                              repo,
+                              "1" * 40,
+                              "refs/heads/main",
+                              SnapshotKind.BranchHead,
+                              "scip-java",
+                              payload.size,
+                              15.minutes
+                            )
+                 active <- uploads.create(
+                             repo,
+                             "2" * 40,
+                             "refs/heads/main",
+                             SnapshotKind.BranchHead,
+                             "scip-java",
+                             payload.size,
+                             15.minutes
+                           )
+                 finalized <- uploads.create(
+                                repo,
+                                "3" * 40,
+                                "refs/heads/main",
+                                SnapshotKind.BranchHead,
+                                "scip-java",
+                                payload.size,
+                                15.minutes
+                              )
+                 _ <- harness.objects.put(
+                        ObjectKeys.rawUpload(RawUploadRetention.Expiring, finalized.id.value),
+                        payload
+                      )
+                 _ <- uploads.finalize(finalized.id)
+                 _ <- session.execute(
+                        sql"""UPDATE index_upload
+                                 SET expires_at = now() - interval '1 hour'
+                               WHERE id = ${Codecs.uploadId}""".command
+                      )(expired.id)
+                 // Auth rows: 1 expired + 1 live oauth_attempt; 1 old expired + 1 recent expired + 1 live session.
+                 _ <- session.execute(
+                        sql"""INSERT INTO oauth_attempt (state, code_verifier, expires_at)
+                              VALUES ('expired-state', 'v1', now() - interval '10 minutes'),
+                                     ('live-state',    'v2', now() + interval '10 minutes')""".command
+                      )
+                 userId <- session.unique(
+                             sql"""INSERT INTO app_user (ghe_user_id, ghe_login)
+                                   VALUES (42, 'alice')
+                                   RETURNING id""".query(int8)
+                           )
+                 _ <- session.execute(
+                        sql"""WITH u AS (SELECT $int8::bigint AS id)
+                              INSERT INTO session (token_hash, user_id, encrypted_access_token, scopes, expires_at)
+                              SELECT decode('0101010101010101010101010101010101010101010101010101010101010101', 'hex'), u.id, decode('01', 'hex'), 'repo', now() - interval '10 days' FROM u
+                              UNION ALL
+                              SELECT decode('0202020202020202020202020202020202020202020202020202020202020202', 'hex'), u.id, decode('02', 'hex'), 'repo', now() - interval '1 day' FROM u
+                              UNION ALL
+                              SELECT decode('0303030303030303030303030303030303030303030303030303030303030303', 'hex'), u.id, decode('03', 'hex'), 'repo', now() + interval '1 day' FROM u""".command
+                      )(userId)
+               } yield (expired.id, active.id, finalized.id)
+             }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(sessionExpiredRetention = 7.days))
+                    .runOnce
+                }
+      states <- Sessions.single(harness.database.config).use { session =>
+                  List(ids._1, ids._2, ids._3).traverse(id =>
+                    session.unique(
+                      sql"SELECT state FROM index_upload WHERE id = ${Codecs.uploadId}".query(text)
+                    )(id)
+                  )
+                }
+      remainingOAuth    <- harness.count("oauth_attempt")
+      remainingSessions <- harness.count("session")
+    } yield expect.all(
+      report.uploadsAbandoned == 1,
+      report.oauthAttemptsDeleted == 1,
+      report.sessionsDeleted == 1,
+      states == List("abandoned", "awaiting_upload", "finalized"),
+      remainingOAuth == 1L,
+      remainingSessions == 2L
+    )
+  }
+}

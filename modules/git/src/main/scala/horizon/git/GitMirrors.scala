@@ -15,9 +15,16 @@ import org.eclipse.jgit.errors.{
 }
 import org.eclipse.jgit.lib.{FileMode, ObjectId, Repository}
 import org.eclipse.jgit.revwalk.{RevTree, RevWalk}
-import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.transport.{RefSpec, UsernamePasswordCredentialsProvider}
 import org.eclipse.jgit.treewalk.TreeWalk
 import scodec.bits.ByteVector
+
+/** HTTP(S) credentials for cloning/fetching private GHE repositories (e.g. a GHE bot
+  * personal access token or GitHub App installation token with `username = "x-access-token"`).
+  */
+final case class GitCredentials(username: String, token: String) {
+  override def toString: String = s"GitCredentials($username, <redacted>)"
+}
 
 /** The repository a mirror is of.
   *
@@ -73,9 +80,18 @@ object GitMirrors {
     * is a second worker to test it against.
     */
   def instance(root: Path): IO[GitMirrors[IO]] =
-    Ref.of[IO, Map[String, Mutex[IO]]](Map.empty).map(locks => withLocks(root, locks))
+    instance(root, None)
 
-  private def withLocks(root: Path, locks: Ref[IO, Map[String, Mutex[IO]]]): GitMirrors[IO] =
+  def instance(root: Path, credentials: Option[GitCredentials]): IO[GitMirrors[IO]] =
+    Ref.of[IO, Map[String, Mutex[IO]]](Map.empty).map(locks => withLocks(root, credentials, locks))
+
+  private def withLocks(
+      root: Path,
+      credentials: Option[GitCredentials],
+      locks: Ref[IO, Map[String, Mutex[IO]]]
+  ): GitMirrors[IO] = {
+    val credentialsProvider =
+      credentials.map(creds => UsernamePasswordCredentialsProvider(creds.username, creds.token))
     new GitMirrors[IO] {
 
       override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
@@ -159,14 +175,16 @@ object GitMirrors {
             staging = root / repo.org / s".${repo.name}.git.tmp-$token"
             _      <- IO
                    .blocking {
-                     Git
+                     val command = Git
                        .cloneRepository()
                        .setURI(repo.cloneUrl)
                        .setDirectory(staging.toNioPath.toFile)
                        .setBare(true)
                        .setMirror(true)
-                       .call()
-                       .close()
+                     credentialsProvider.foreach { provider =>
+                       val _ = command.setCredentialsProvider(provider)
+                     }
+                     command.call().close()
                    }
                    .adaptError(unavailable(repo))
                    .onError(_ => Files[IO].deleteRecursively(staging).attempt.void)
@@ -189,12 +207,15 @@ object GitMirrors {
                 config.setString("remote", "origin", "url", repo.cloneUrl)
                 config.save()
               }
-              val _ = git
+              val command = git
                 .fetch()
                 .setRemote("origin")
                 .setRefSpecs(RefSpec("+refs/*:refs/*"))
                 .setRemoveDeletedRefs(true)
-                .call()
+              credentialsProvider.foreach { provider =>
+                val _ = command.setCredentialsProvider(provider)
+              }
+              val _ = command.call()
             } finally git.close()
           }
           .adaptError(unavailable(repo))
@@ -252,6 +273,7 @@ object GitMirrors {
           GitException(GitError.MirrorUnavailable(repo.slug, describe(failure)))
       }
     }
+  }
 
   /** Resolves the commit's tree once per opened snapshot rather than once per file
     * lookup: a document resolver reads many paths out of the same commit, and re-walking

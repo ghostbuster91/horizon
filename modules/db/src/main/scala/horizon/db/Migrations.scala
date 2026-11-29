@@ -2,6 +2,7 @@ package horizon.db
 
 import javax.sql.DataSource
 
+import cats.effect.IO
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.FlywayException
 
@@ -40,6 +41,10 @@ object Migrations {
     */
   def run(jdbcUrl: String, user: String, password: String): Summary =
     migrate(Flyway.configure().dataSource(jdbcUrl, user, password))
+
+  /** Migrates a database described by [[DbConfig]] on the blocking pool. */
+  def run(config: DbConfig): IO[Summary] =
+    IO.blocking(run(config.jdbcUrl, config.user, config.password.getOrElse("")))
 
   private def migrate(
       configuration: org.flywaydb.core.api.configuration.FluentConfiguration

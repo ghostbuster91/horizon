@@ -34,15 +34,22 @@ final class SnapshotIngest private (
   def run(
       request: SnapshotRequest,
       git: GitSnapshot[IO],
-      documents: Stream[IO, ScipDocument]
+      documents: Stream[IO, ScipDocument],
+      onProgress: Int => IO[Unit] = _ => IO.unit,
+      progressEvery: Int = 10
   ): IO[IngestSummary] =
     sessions.use { session =>
       val writer = SnapshotWriter.sql(session, objects)
       for {
         repo     <- writer.upsertRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
-        summary  <- ingest(writer, request, repo, snapshot, git, documents)
-                     .onError(failure => writer.markFailed(snapshot, describe(failure)))
+        summary  <-
+          ingest(writer, request, repo, snapshot, git, documents, onProgress, progressEvery)
+            .onError(failure =>
+              // Best-effort: if the session itself broke, do not let markFailed's
+              // secondary failure mask the original ingest error.
+              writer.markFailed(snapshot, describe(failure)).handleError(_ => ())
+            )
       } yield summary
     }
 
@@ -52,11 +59,18 @@ final class SnapshotIngest private (
       repo: RepoId,
       snapshot: SnapshotId,
       git: GitSnapshot[IO],
-      documents: Stream[IO, ScipDocument]
-  ): IO[IngestSummary] =
+      documents: Stream[IO, ScipDocument],
+      onProgress: Int => IO[Unit],
+      progressEvery: Int
+  ): IO[IngestSummary] = {
+    val step = math.max(1, progressEvery)
     for {
-      tally <- documents
-                 .evalMap(document => writeDocument(writer, request, repo, snapshot, git, document))
+      tally <- documents.zipWithIndex
+                 .evalMap { case (document, idx) =>
+                   val count = (idx + 1L).toInt
+                   writeDocument(writer, request, repo, snapshot, git, document)
+                     .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
+                 }
                  .compile
                  .foldMonoid
       _ <- linkPackages(writer, request.kind, snapshot, tally)
@@ -68,6 +82,7 @@ final class SnapshotIngest private (
              tally.sentinelRatio
            )
     } yield IngestSummary(
+      snapshotId = snapshot,
       documents = tally.documents,
       symbols = tally.symbols,
       definitions = tally.definitions,
@@ -77,6 +92,7 @@ final class SnapshotIngest private (
       warnings = tally.warnings,
       sentinelRatio = tally.sentinelRatio
     )
+  }
 
   /** One document, in one transaction.
     *
