@@ -1,7 +1,10 @@
 package horizon.git
 
 import java.io.IOException
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
+
+import scala.annotation.tailrec
 
 import cats.effect.std.Mutex
 import cats.effect.{IO, Ref, Resource}
@@ -299,19 +302,46 @@ object GitMirrors {
           * about to be read anyway.
           */
         private def load(path: String): IO[Option[(ObjectId, ByteVector)]] =
-          IO.blocking {
-            Option(TreeWalk.forPath(repository, path, tree)).map { entry =>
-              try {
-                val mode = entry.getFileMode(0)
-                if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE)
-                  throw GitException(GitError.NotABlob(repo.slug, path))
-                val id = entry.getObjectId(0)
-                (id, ByteVector.view(repository.open(id).getBytes))
-              } finally entry.close()
-            }
+          IO.blocking(follow(path, MaxSymlinkHops))
+
+        /** A symlink is followed to the file it names, because that file is what the
+          * compiler read when it indexed the link's path — sbt's own build symlinks Scala
+          * sources between projects, and scip-java emits a document for each link. The
+          * blob id is the target's, for the same reason.
+          *
+          * A link that leaves the repository, or that does not settle within
+          * [[MaxSymlinkHops]], names nothing the mirror can serve, which is the same answer
+          * as a path that is not in the commit at all.
+          */
+        @tailrec
+        private def follow(path: String, hopsLeft: Int): Option[(ObjectId, ByteVector)] =
+          entryAt(path) match {
+            case None => None
+            case Some((mode, id))
+                if mode == FileMode.REGULAR_FILE ||
+                  mode == FileMode.EXECUTABLE_FILE =>
+              Some((id, bytesOf(id)))
+            case Some((mode, id)) if mode == FileMode.SYMLINK =>
+              SymlinkTarget.resolve(path, String(bytesOf(id).toArray, UTF_8)) match {
+                case Some(target) if hopsLeft > 0 => follow(target, hopsLeft - 1)
+                case _                            => None
+              }
+            case Some(_) => throw GitException(GitError.NotABlob(repo.slug, path))
           }
+
+        private def entryAt(path: String): Option[(FileMode, ObjectId)] =
+          Option(TreeWalk.forPath(repository, path, tree)).map { entry =>
+            try (entry.getFileMode(0), entry.getObjectId(0))
+            finally entry.close()
+          }
+
+        private def bytesOf(id: ObjectId): ByteVector =
+          ByteVector.view(repository.open(id).getBytes)
       }
     }
+
+  /** Enough for any chain a build would make on purpose, and a bound on a link cycle. */
+  private val MaxSymlinkHops: Int = 8
 
   private def resolveTree(repository: Repository, commit: ObjectId): IO[RevTree] =
     IO.blocking {

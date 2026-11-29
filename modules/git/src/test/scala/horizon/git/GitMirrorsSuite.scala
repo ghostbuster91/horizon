@@ -167,6 +167,41 @@ object GitMirrorsSuite extends IOSuite {
       }
   }
 
+  test("a symlink is read as the file it points at, and only inside the repository") { mirrored =>
+    // sbt's own build symlinks Scala sources between projects, and scip-java emits a
+    // document for each link — failing the path failed the whole snapshot.
+    val (upstream, mirrors) = (mirrored.upstream, mirrored.mirrors)
+    for {
+      sha <- upstream.commitSymlinks(
+               List(
+                 "links/A.java"   -> "../src/A.java",
+                 "links/Chained"  -> "A.java",
+                 "links/outside"  -> "../../outside.txt",
+                 "links/absolute" -> "/etc/hostname",
+                 "links/loop-a"   -> "loop-b",
+                 "links/loop-b"   -> "loop-a",
+                 "links/dangling" -> "../src/Nowhere.java"
+               )
+             )
+      targetSha <- upstream.blobShaOf("src/A.java", sha)
+      read      <- mirrors.open(upstream.repo, sha).use { snapshot =>
+                (
+                  snapshot.contents("links/A.java"),
+                  snapshot.contents("links/Chained"),
+                  snapshot.blob("links/A.java"),
+                  List("links/outside", "links/absolute", "links/loop-a", "links/dangling")
+                    .traverse(snapshot.contents)
+                ).tupled
+              }
+      (direct, chained, blob, unreadable) = read
+    } yield expect.all(
+      direct.flatMap(_.decodeUtf8.toOption) == Some("class A {}\n"),
+      chained == direct,
+      blob.map(_.sha) == Some(targetSha),
+      unreadable.forall(_.isEmpty)
+    )
+  }
+
   test("an already-mirrored commit is served locally without touching upstream") { mirrored =>
     val upstream = mirrored.upstream
     freshMirrors.use { onDisk =>
@@ -213,6 +248,21 @@ final class Upstream(val directory: Path, val firstCommit: String, val secondCom
         Upstream.write(directory, path, contents)
         val _ = git.add().addFilepattern(path).call()
         git.commit().setMessage(s"add $path").setSign(false).call().getName
+      } finally git.close()
+    }
+
+  /** Commits symlinks upstream, each `path -> target` exactly as `ln -s target path`. */
+  def commitSymlinks(links: List[(String, String)]): IO[String] =
+    IO.blocking {
+      val git = Git.open(directory.toNioPath.toFile)
+      try {
+        links.foreach { (path, target) =>
+          val link = directory.toNioPath.resolve(path)
+          val _    = java.nio.file.Files.createDirectories(link.getParent)
+          val _    = java.nio.file.Files.createSymbolicLink(link, java.nio.file.Path.of(target))
+          val _    = git.add().addFilepattern(path).call()
+        }
+        git.commit().setMessage("add symlinks").setSign(false).call().getName
       } finally git.close()
     }
 

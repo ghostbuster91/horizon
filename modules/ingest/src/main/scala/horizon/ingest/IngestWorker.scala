@@ -55,6 +55,7 @@ object IngestWorker {
     case ObjectStoreException(ObjectStoreError.NotFound(_)) => true
     case GitException(GitError.CommitNotFound(_, _))        => true
     case GitException(GitError.InvalidRepoSlug(_))          => true
+    case GitException(GitError.NotABlob(_, _))              => true
     case _                                                  => false
   }
 
