@@ -72,6 +72,7 @@ lazy val root = (project in file("."))
     auth,
     apiQueries,
     api,
+    lsp,
     cli
   )
   .settings(
@@ -284,7 +285,9 @@ lazy val resolution = (project in file("modules/resolution"))
 // JWKS fetch). Pinned to the 0.23 series, not a 1.0 milestone: CLAUDE.md forbids unstable
 // dependency versions, and 0.23 is the maintained stable line.
 lazy val http4sVersion = "0.23.30"
-lazy val circeVersion  = "0.14.10"
+// 0.14.15: what Langoustine (modules/lsp) is built against, so the CLI's classpath holds one
+// circe and the LSP is not run against an older one than it was compiled for.
+lazy val circeVersion = "0.14.15"
 
 // Auth: spec §5 — GHE OAuth + server-side sessions for humans, GHE Actions OIDC (plus a
 // scoped-token fallback) for CI uploads. Pure logic and SQL over its own tables, like
@@ -393,6 +396,27 @@ lazy val api = (project in file("modules/api"))
 // dependencies, so the LSP does not pull in the server to know its own queries.
 lazy val apiQueries = (project in file("modules/api-queries"))
   .settings(name := "horizon-api-queries")
+
+// The language server (ADR 0010): an LSP over stdin/stdout that answers cross-repository
+// navigation from the GraphQL API. A client of the API only — it depends on no server
+// module, so it cannot reach storage around the API's ACL. Langoustine for the protocol
+// (typed LSP 3.17 over cats-effect/fs2 JSON-RPC); JGit to read the workspace's own
+// checkout (its `origin`, its `HEAD` ancestry, its files at a commit).
+lazy val lsp = (project in file("modules/lsp"))
+  .dependsOn(apiQueries)
+  .settings(
+    name := "horizon-lsp",
+    libraryDependencies ++= Seq(
+      "tech.neander"    %% "langoustine-app"     % "0.1.0",
+      "org.http4s"      %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"      %% "http4s-circe"        % http4sVersion,
+      "io.circe"        %% "circe-parser"        % circeVersion,
+      "org.eclipse.jgit" % "org.eclipse.jgit"    % "7.8.1.202611041320-r",
+      "co.fs2"          %% "fs2-io"              % fs2Version,
+      "org.typelevel"   %% "cats-effect"         % catsEffectVersion,
+      weaver
+    )
+  )
 
 // Unified CLI binary (spec §4, §5, §6): dispatches the two server roles (`api`, `worker`),
 // the CI index uploader (`upload`, streaming directly to the presigned PUT URL with automatic
