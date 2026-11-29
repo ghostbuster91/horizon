@@ -67,6 +67,39 @@ sbt "cli/run upload --url https://horizon.example.com --index index.scip --repo 
 
 For local Postgres + Garage infrastructure, see [compose.yaml](compose.yaml).
 
+## Container image
+
+One image serves both roles; the command picks one. Configuration is the `HORIZON_*`
+environment variables below.
+
+```sh
+podman build -t horizon .                     # or docker build (uses BuildKit cache mounts)
+podman build --build-arg HORIZON_VERSION=1.2.3 -t horizon:1.2.3 .
+
+podman run -d --env-file horizon.env -p 8080:8080 \
+  -v horizon-mirrors:/var/lib/horizon/mirrors horizon api
+podman run -d --env-file horizon.env \
+  -v horizon-mirrors:/var/lib/horizon/mirrors horizon worker
+podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/name
+```
+
+- **Persist `/var/lib/horizon/mirrors`** (the bare git mirrors, `HORIZON_GIT_MIRROR_ROOT`);
+  both roles read it, so in a multi-host deployment it must be shared or each host
+  re-clones. Losing it costs a re-clone, not data.
+- Distroless base with a jlinked JVM (~200 MB, about half of it the app's jars): no
+  shell, so `podman exec … sh` won't work, and JVM flags go in `JDK_JAVA_OPTIONS`
+  (default `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`; the JVM echoes it as
+  a `NOTE: Picked up …` line on startup).
+- Runs as distroless's `nonroot`, uid/gid `65532`; a bind-mounted mirror directory must be
+  writable by it (named volumes inherit the ownership from the image).
+- A GHE behind a private CA needs its certificate in a truststore mounted into the
+  container, plus `-Djavax.net.ssl.trustStore=…` in `JDK_JAVA_OPTIONS`.
+- Probes: `GET /healthz` (liveness) and `GET /readyz` (Postgres reachable) on the api.
+  The image has no `HEALTHCHECK`; leave that to the orchestrator.
+- Both roles exit promptly on SIGTERM.
+- Outside a container, `sbt cli/stage` produces a launcher with the same classpath at
+  `target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon`.
+
 ## Key Environment Variables
 
 | Variable | Role | Default |

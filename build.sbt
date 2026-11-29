@@ -8,6 +8,10 @@ ThisBuild / testFrameworks += TestFramework("weaver.framework.CatsEffect")
 // the options below already set.
 ThisBuild / semanticdbEnabled := true
 
+// Nothing here is published with docs, and `cli/stage` would otherwise run scaladoc over
+// every module it depends on just to discard the result.
+ThisBuild / Compile / packageDoc / publishArtifact := false
+
 // The one command to run before committing: format the build, format the sources, then let
 // scalafix drop the unused imports that accumulate while working.
 addCommandAlias("formatAll", "scalafmtSbt; scalafmtAll; scalafixAll")
@@ -386,6 +390,7 @@ lazy val api = (project in file("modules/api"))
 // GitHub Actions OIDC or fallback upload-token auth), and Postgres-backed admin commands
 // (`repo register`, `token issue|list|revoke`).
 lazy val cli = (project in file("modules/cli"))
+  .enablePlugins(JavaAppPackaging)
   .dependsOn(
     api         % "compile->compile;test->test",
     ingest      % "compile->compile;test->test",
@@ -398,6 +403,12 @@ lazy val cli = (project in file("modules/cli"))
     name                := "horizon-cli",
     Test / fork         := true,
     Compile / mainClass := Some("horizon.cli.Main"),
+    // `cli/stage` → target/.../universal/stage/{bin/horizon,lib/}: a real way to run the
+    // binary outside sbt; the Docker image takes lib/ and the launcher's classpath.
+    executableScriptName := "horizon",
+    // twiddles-core 1.0.0 (via Skunk) declares munit as a compile dependency, which drags
+    // munit, junit and hamcrest into the shipped classpath. Nothing uses them at runtime.
+    excludeDependencies += ExclusionRule("org.scalameta", "munit_3"),
     libraryDependencies ++= Seq(
       "com.monovore"  %% "decline-effect"      % "2.6.2",
       "org.http4s"    %% "http4s-ember-client" % http4sVersion,

@@ -1,0 +1,10 @@
+# Only the build definition and the sources go into the build context.
+**/target/
+.bsp/
+.bloop/
+.metals/
+.scala-build/
+.cellar/
+.git/
+result
+docs/
