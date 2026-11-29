@@ -12,6 +12,16 @@ import skunk.implicits.*
 import horizon.db.Codecs
 import horizon.scip.RepoId
 
+/** Metadata for an issued fallback upload token (never carries the secret or its hashes). */
+final case class UploadTokenSummary(
+    id: UploadTokenId,
+    name: String,
+    repos: List[String],
+    createdAt: Instant,
+    expiresAt: Option[Instant],
+    revokedAt: Option[Instant]
+)
+
 /** `upload_token`: spec §5's fallback for CI runners that cannot present a GHE Actions
   * OIDC token — a Horizon-issued secret, bound to an explicit repo set, with an expiry.
   * [[GheActionsOidc]] is the primary path for CI and has no table of its own; this one
@@ -80,6 +90,12 @@ final class UploadTokens private (session: Session[IO]) {
     */
   def revoke(id: UploadTokenId): IO[Unit] =
     session.execute(UploadTokensStatements.revoke)(id).void
+
+  /** Lists all upload tokens (active, expired, and revoked) alongside the repositories
+    * they are bound to, newest first. Never exposes hashes or secrets.
+    */
+  def list(): IO[List[UploadTokenSummary]] =
+    session.execute(UploadTokensStatements.listAll)
 }
 
 object UploadTokens {
@@ -126,4 +142,27 @@ private object UploadTokensStatements {
   val revoke: Command[UploadTokenId] =
     sql"""UPDATE upload_token SET revoked_at = now()
           WHERE id = ${AuthCodecs.uploadTokenId} AND revoked_at IS NULL""".command
+
+  private val summaryDecoder: Decoder[UploadTokenSummary] =
+    (AuthCodecs.uploadTokenId *: text *: _text *: Codecs.instant *: Codecs.instant.opt *: Codecs.instant.opt)
+      .map { case (id, name, repos, createdAt, expiresAt, revokedAt) =>
+        UploadTokenSummary(id, name, repos.flattenTo(List), createdAt, expiresAt, revokedAt)
+      }
+
+  val listAll: Query[Void, UploadTokenSummary] =
+    sql"""SELECT ut.id,
+                 ut.name,
+                 COALESCE(
+                   array_agg(r.ghe_org || '/' || r.ghe_name ORDER BY r.ghe_org, r.ghe_name)
+                     FILTER (WHERE r.id IS NOT NULL),
+                   '{}'::text[]
+                 ),
+                 ut.created_at,
+                 ut.expires_at,
+                 ut.revoked_at
+            FROM upload_token ut
+            LEFT JOIN upload_token_repo utr ON utr.upload_token_id = ut.id
+            LEFT JOIN repo r ON r.id = utr.repo_id
+           GROUP BY ut.id, ut.name, ut.created_at, ut.expires_at, ut.revoked_at
+           ORDER BY ut.id DESC""".query(summaryDecoder)
 }

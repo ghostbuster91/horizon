@@ -1,0 +1,174 @@
+package horizon.cli
+
+import cats.effect.std.Console
+import cats.effect.{Clock, ExitCode, IO}
+import com.monovore.decline.Opts
+import com.monovore.decline.effect.CommandIOApp
+import org.http4s.Uri
+import org.http4s.ember.client.EmberClientBuilder
+
+import horizon.db.Sessions
+
+/** Unified binary entrypoint (spec §4, §5, §6):
+  *
+  *   - `horizon api` — starts the GraphQL/OAuth HTTP server role
+  *   - `horizon worker` — starts the background ingest worker, reaper, and GC role
+  *   - `horizon upload` — streams a SCIP index from CI directly to S3 via GraphQL handshake
+  *   - `horizon repo register` — registers a repository row in Postgres
+  *   - `horizon token issue|list|revoke` — manages fallback scoped CI upload tokens
+  */
+object Main
+    extends CommandIOApp(
+      name = "horizon",
+      header = "Horizon cross-repository code intelligence CLI."
+    ) {
+
+  override def main: Opts[IO[ExitCode]] =
+    CliCommands.opts.map(dispatch)
+
+  private def dispatch(command: CliCommand): IO[ExitCode] =
+    runCommand(command).handleErrorWith { error =>
+      val detail = Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.getClass.getName)
+      Console[IO].errorln(s"error: $detail").as(ExitCode.Error)
+    }
+
+  private def runCommand(command: CliCommand): IO[ExitCode] = command match {
+    case CliCommand.Api                 => horizon.api.Main.run(Nil)
+    case CliCommand.Worker              => horizon.ingest.Main.run(Nil)
+    case CliCommand.Upload(options)     => runUpload(options)
+    case CliCommand.RegisterRepo(opts)  => runRegisterRepo(opts)
+    case CliCommand.IssueToken(options) => runIssueToken(options)
+    case CliCommand.ListTokens          => runListTokens
+    case CliCommand.RevokeToken(id)     => runRevokeToken(id)
+  }
+
+  private def runUpload(options: UploadOptions): IO[ExitCode] =
+    EmberClientBuilder.default[IO].build.use { httpClient =>
+      val uploader = UploadClient.instance(httpClient)
+      val endpoint = UploadClient.graphqlEndpoint(options.url)
+      for {
+        token <- resolveUploadToken(options, ActionsOidcClient.instance(httpClient))
+        job   <- uploader.upload(
+                 UploadRequest(
+                   endpoint = endpoint,
+                   bearerToken = token,
+                   indexPath = options.indexPath,
+                   org = options.repo.org,
+                   name = options.repo.name,
+                   cloneUrl = options.cloneUrl,
+                   defaultBranch = options.defaultBranch,
+                   visibility = options.visibility,
+                   commitSha = options.commitSha,
+                   ref = options.ref,
+                   kind = options.kind,
+                   toolName = options.toolName
+                 )
+               )
+        _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
+        exit <-
+          if !options.waitForReady then IO.pure(ExitCode.Success)
+          else
+            uploader
+              .pollUntilDone(
+                endpoint = endpoint,
+                bearerToken = token,
+                jobId = job.id,
+                interval = options.pollInterval,
+                timeout = options.waitTimeout,
+                onPoll = status =>
+                  Console[IO].println(
+                    s"job ${status.id}: status=${status.status} documents=${status.documentsIngested} attempts=${status.attempts}"
+                  )
+              )
+              .flatMap { finalStatus =>
+                if finalStatus.isReady then IO.pure(ExitCode.Success)
+                else
+                  Console[IO]
+                    .errorln(
+                      s"Ingest job ${finalStatus.id} failed: ${finalStatus.lastError.getOrElse("unknown error")}"
+                    )
+                    .as(ExitCode.Error)
+              }
+      } yield exit
+    }
+
+  private def resolveUploadToken(
+      options: UploadOptions,
+      oidcClient: ActionsOidcClient[IO]
+  ): IO[String] =
+    options.token match {
+      case Some(explicit) => IO.pure(explicit)
+      case None           =>
+        for {
+          reqUrl <- IO(sys.env.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+          reqTok <- IO(sys.env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+          token  <- (reqUrl, reqTok) match {
+                     case (Some(rawUrl), Some(requestToken)) =>
+                       IO.fromEither(
+                         Uri
+                           .fromString(rawUrl)
+                           .left
+                           .map(err =>
+                             CliException(s"Invalid ACTIONS_ID_TOKEN_REQUEST_URL: ${err.details}")
+                           )
+                       ).flatMap(uri =>
+                         oidcClient.fetchToken(uri, requestToken, options.oidcAudience)
+                       )
+                     case _ =>
+                       IO.raiseError(
+                         CliException(
+                           "No upload credentials found. Pass --token / HORIZON_UPLOAD_TOKEN or run inside GitHub Actions with `id-token: write`."
+                         )
+                       )
+                   }
+        } yield token
+    }
+
+  private def runRegisterRepo(options: RegisterRepoOptions): IO[ExitCode] =
+    for {
+      dbConfig <- AdminDbConfig.fromEnv.load[IO]
+      repoId   <- Sessions.single(dbConfig).use { session =>
+                  AdminSql
+                    .sql(session)
+                    .registerRepo(
+                      options.repo.org,
+                      options.repo.name,
+                      options.cloneUrl,
+                      options.defaultBranch,
+                      options.visibility
+                    )
+                }
+      _ <- Console[IO].println(s"Registered ${options.repo.render} (repo_id=${repoId.value})")
+    } yield ExitCode.Success
+
+  private def runIssueToken(options: IssueTokenOptions): IO[ExitCode] =
+    for {
+      dbConfig <- AdminDbConfig.fromEnv.load[IO]
+      issued   <- Sessions.single(dbConfig).use { session =>
+                  AdminSql
+                    .sql(session)
+                    .issueToken(options.name, options.repos.toList, options.expiresIn)
+                }
+      (id, secret) = issued
+      _           <- Console[IO].println(s"Issued upload token id=${id.value} name=${options.name}")
+      _           <- Console[IO].println(s"HORIZON_UPLOAD_TOKEN=$secret")
+      _           <- Console[IO].errorln(
+             "Store this token securely now — it is hashed at rest and cannot be recovered later."
+           )
+    } yield ExitCode.Success
+
+  private val runListTokens: IO[ExitCode] =
+    for {
+      dbConfig <- AdminDbConfig.fromEnv.load[IO]
+      tokens   <- Sessions.single(dbConfig).use(session => AdminSql.sql(session).listTokens())
+      now      <- Clock[IO].realTimeInstant
+      _        <- Console[IO].println(AdminSql.formatTokenTable(tokens, now))
+    } yield ExitCode.Success
+
+  private def runRevokeToken(id: horizon.auth.UploadTokenId): IO[ExitCode] =
+    for {
+      dbConfig <- AdminDbConfig.fromEnv.load[IO]
+      _        <- Sessions.single(dbConfig).use(session => AdminSql.sql(session).revokeToken(id))
+      _        <- Console[IO].println(s"Revoked upload token id=${id.value}")
+    } yield ExitCode.Success
+}

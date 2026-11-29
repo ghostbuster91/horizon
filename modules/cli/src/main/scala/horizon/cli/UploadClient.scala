@@ -1,0 +1,340 @@
+package horizon.cli
+
+import java.time.Instant
+
+import scala.concurrent.duration.*
+
+import cats.effect.{Clock, IO}
+import fs2.io.file.{Files, Path}
+import io.circe.syntax.*
+import io.circe.{Decoder, Json}
+import org.http4s.circe.*
+import org.http4s.client.Client
+import org.http4s.headers.{Accept, Authorization, `Content-Length`}
+import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
+
+import horizon.db.{SnapshotKind, Visibility}
+
+final case class UploadRequest(
+    endpoint: Uri,
+    bearerToken: String,
+    indexPath: Path,
+    org: String,
+    name: String,
+    cloneUrl: String,
+    defaultBranch: String,
+    visibility: Visibility,
+    commitSha: String,
+    ref: String,
+    kind: SnapshotKind,
+    toolName: String
+)
+
+final case class CreatedUploadResponse(
+    uploadId: String,
+    presignedPutUrl: String,
+    expiresAt: Instant
+)
+
+final case class IngestJobStatus(
+    id: String,
+    status: String,
+    documentsIngested: Int,
+    attempts: Int,
+    lastError: Option[String]
+) {
+  def isTerminal: Boolean = status == "READY" || status == "FAILED"
+  def isReady: Boolean    = status == "READY"
+  def isFailed: Boolean   = status == "FAILED"
+}
+
+/** Client for Horizon's CI ingest control plane (spec §6):
+  *
+  *   1. `createIndexUpload` over GraphQL to obtain a presigned PUT URL.
+  *   2. Direct streaming HTTP `PUT` of `index.scip` to object storage (never buffered
+  *      in memory).
+  *   3. `finalizeIndexUpload` over GraphQL to verify the uploaded size and enqueue an
+  *      ingest job.
+  *   4. Optional polling of `ingestJob(id)` until `READY` or `FAILED`.
+  */
+trait UploadClient[F[_]] {
+
+  def upload(request: UploadRequest): F[IngestJobStatus]
+
+  def pollUntilDone(
+      endpoint: Uri,
+      bearerToken: String,
+      jobId: String,
+      interval: FiniteDuration,
+      timeout: FiniteDuration,
+      onPoll: IngestJobStatus => F[Unit]
+  ): F[IngestJobStatus]
+}
+
+object UploadClient {
+
+  /** Normalizes a base Horizon URL (`https://horizon.example.com`) to its GraphQL
+    * endpoint (`/api/graphql`), leaving an explicit path untouched.
+    */
+  def graphqlEndpoint(base: Uri): Uri =
+    if base.path.isEmpty || base.path == Uri.Path.Root then
+      base.withPath(Uri.Path.unsafeFromString("/api/graphql"))
+    else base
+
+  def instance(client: Client[IO]): UploadClient[IO] =
+    new Instance(client)
+
+  private final case class GraphQLErrorItem(message: String)
+
+  private given Decoder[GraphQLErrorItem] =
+    Decoder.forProduct1("message")(GraphQLErrorItem.apply)
+
+  private given Decoder[CreatedUploadResponse] =
+    Decoder.forProduct3("uploadId", "presignedPutUrl", "expiresAt")(CreatedUploadResponse.apply)
+
+  private given Decoder[IngestJobStatus] =
+    Decoder.forProduct5("id", "status", "documentsIngested", "attempts", "lastError")(
+      IngestJobStatus.apply
+    )
+
+  private val FinalizeMutation: String =
+    """mutation FinalizeIndexUpload($uploadId: String!) {
+      |  finalizeIndexUpload(uploadId: $uploadId) {
+      |    id
+      |    status
+      |    documentsIngested
+      |    attempts
+      |    lastError
+      |  }
+      |}""".stripMargin
+
+  private val PollJobQuery: String =
+    """query IngestJob($id: String!) {
+      |  ingestJob(id: $id) {
+      |    id
+      |    status
+      |    documentsIngested
+      |    attempts
+      |    lastError
+      |  }
+      |}""".stripMargin
+
+  private def createMutation(visibility: Visibility, kind: SnapshotKind): String = {
+    val visEnum = visibility match {
+      case Visibility.Public   => "PUBLIC"
+      case Visibility.Internal => "INTERNAL"
+      case Visibility.Private  => "PRIVATE"
+    }
+    val kindEnum = kind match {
+      case SnapshotKind.BranchHead => "BRANCH_HEAD"
+      case SnapshotKind.Release    => "RELEASE"
+    }
+    s"""mutation CreateIndexUpload(
+       |  $$org: String!,
+       |  $$name: String!,
+       |  $$cloneUrl: String!,
+       |  $$defaultBranch: String!,
+       |  $$commitSha: String!,
+       |  $$ref: String!,
+       |  $$sizeBytes: Long!,
+       |  $$toolName: String!
+       |) {
+       |  createIndexUpload(input: {
+       |    repo: {
+       |      org: $$org,
+       |      name: $$name,
+       |      cloneUrl: $$cloneUrl,
+       |      defaultBranch: $$defaultBranch,
+       |      visibility: $visEnum
+       |    },
+       |    commitSha: $$commitSha,
+       |    ref: $$ref,
+       |    kind: $kindEnum,
+       |    sizeBytes: $$sizeBytes,
+       |    toolName: $$toolName
+       |  }) {
+       |    uploadId
+       |    presignedPutUrl
+       |    expiresAt
+       |  }
+       |}""".stripMargin
+  }
+
+  private final class Instance(client: Client[IO]) extends UploadClient[IO] {
+
+    override def upload(request: UploadRequest): IO[IngestJobStatus] =
+      for {
+        exists <- Files[IO].isRegularFile(request.indexPath)
+        _      <- IO.raiseUnless(exists)(
+               CliException(
+                 s"Index file does not exist or is not a regular file: ${request.indexPath}"
+               )
+             )
+        sizeBytes <- Files[IO].size(request.indexPath)
+        _         <- IO.raiseUnless(sizeBytes > 0L)(
+               CliException(s"Index file is empty: ${request.indexPath}")
+             )
+        created <- createUpload(request, sizeBytes)
+        putUri  <-
+          IO.fromEither(
+            Uri
+              .fromString(created.presignedPutUrl)
+              .left
+              .map(err => CliException(s"Invalid presignedPutUrl from server: ${err.details}"))
+          )
+        _   <- putIndex(putUri, request.indexPath, sizeBytes)
+        job <- finalizeUpload(request.endpoint, request.bearerToken, created.uploadId)
+      } yield job
+
+    override def pollUntilDone(
+        endpoint: Uri,
+        bearerToken: String,
+        jobId: String,
+        interval: FiniteDuration,
+        timeout: FiniteDuration,
+        onPoll: IngestJobStatus => IO[Unit]
+    ): IO[IngestJobStatus] =
+      Clock[IO].monotonic.flatMap { started =>
+        val deadline                  = started + timeout
+        def loop: IO[IngestJobStatus] =
+          for {
+            job <- fetchJob(endpoint, bearerToken, jobId)
+            _   <- onPoll(job)
+            res <-
+              if job.isTerminal then IO.pure(job)
+              else
+                Clock[IO].monotonic.flatMap { now =>
+                  if now >= deadline then
+                    IO.raiseError(
+                      CliException(
+                        s"Timed out after $timeout waiting for ingest job $jobId (last status: ${job.status})"
+                      )
+                    )
+                  else IO.sleep(interval) >> loop
+                }
+          } yield res
+
+        loop
+      }
+
+    private def createUpload(request: UploadRequest, sizeBytes: Long): IO[CreatedUploadResponse] = {
+      val variables = Json.obj(
+        "org"           -> request.org.asJson,
+        "name"          -> request.name.asJson,
+        "cloneUrl"      -> request.cloneUrl.asJson,
+        "defaultBranch" -> request.defaultBranch.asJson,
+        "commitSha"     -> request.commitSha.asJson,
+        "ref"           -> request.ref.asJson,
+        "sizeBytes"     -> sizeBytes.asJson,
+        "toolName"      -> request.toolName.asJson
+      )
+      postGraphQL[CreatedUploadResponse](
+        request.endpoint,
+        request.bearerToken,
+        createMutation(request.visibility, request.kind),
+        variables,
+        "createIndexUpload"
+      )
+    }
+
+    private def putIndex(uri: Uri, indexPath: Path, sizeBytes: Long): IO[Unit] = {
+      val body    = Files[IO].readAll(indexPath)
+      val request = Request[IO](
+        method = Method.PUT,
+        uri = uri,
+        headers = Headers(`Content-Length`(sizeBytes)),
+        body = body
+      )
+      client.run(request).use { response =>
+        if response.status.isSuccess then IO.unit
+        else
+          response.bodyText.compile.string.flatMap { msg =>
+            IO.raiseError(
+              CliException(
+                s"Presigned upload PUT failed (${response.status.code}): ${msg.take(300)}"
+              )
+            )
+          }
+      }
+    }
+
+    private def finalizeUpload(
+        endpoint: Uri,
+        bearerToken: String,
+        uploadId: String
+    ): IO[IngestJobStatus] =
+      postGraphQL[IngestJobStatus](
+        endpoint,
+        bearerToken,
+        FinalizeMutation,
+        Json.obj("uploadId" -> uploadId.asJson),
+        "finalizeIndexUpload"
+      )
+
+    private def fetchJob(
+        endpoint: Uri,
+        bearerToken: String,
+        jobId: String
+    ): IO[IngestJobStatus] =
+      postGraphQL[Option[IngestJobStatus]](
+        endpoint,
+        bearerToken,
+        PollJobQuery,
+        Json.obj("id" -> jobId.asJson),
+        "ingestJob"
+      ).flatMap {
+        case Some(job) => IO.pure(job)
+        case None      => IO.raiseError(CliException(s"Ingest job $jobId was not found or not visible"))
+      }
+
+    private def postGraphQL[A: Decoder](
+        endpoint: Uri,
+        bearerToken: String,
+        query: String,
+        variables: Json,
+        field: String
+    ): IO[A] = {
+      val payload = Json.obj("query" -> query.asJson, "variables" -> variables)
+      val request = Request[IO](
+        method = Method.POST,
+        uri = endpoint,
+        headers = Headers(
+          Authorization(Credentials.Token(AuthScheme.Bearer, bearerToken)),
+          Accept(MediaType.application.json)
+        )
+      ).withEntity(payload)
+
+      client.run(request).use { response =>
+        if !response.status.isSuccess then
+          response.bodyText.compile.string.flatMap { body =>
+            IO.raiseError(
+              CliException(s"GraphQL HTTP error (${response.status.code}): ${body.take(300)}")
+            )
+          }
+        else
+          response.asJson.flatMap { json =>
+            val cursor = json.hcursor
+            val errors =
+              cursor
+                .downField("errors")
+                .as[List[GraphQLErrorItem]]
+                .getOrElse(Nil)
+                .map(_.message)
+            if errors.nonEmpty then
+              IO.raiseError(CliException(s"GraphQL error: ${errors.mkString("; ")}"))
+            else
+              IO.fromEither(
+                cursor
+                  .downField("data")
+                  .downField(field)
+                  .as[A]
+                  .left
+                  .map(err =>
+                    CliException(s"Unexpected GraphQL response for $field: ${err.getMessage}")
+                  )
+              )
+          }
+      }
+    }
+  }
+}

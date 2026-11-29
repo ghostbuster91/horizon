@@ -40,8 +40,8 @@ sbt "ingest/Test/compile"
 ```
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`git`, `objectStore`, `ingest`, `resolution` (see `build.sbt`'s `lazy val` names, not the
-`name :=` artifact strings).
+`git`, `objectStore`, `ingest`, `resolution`, `auth`, `api`, `cli` (see `build.sbt`'s
+`lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
 cluster with `initdb`/`pg_ctl`, and `modules/object-store`'s tests boot a throwaway

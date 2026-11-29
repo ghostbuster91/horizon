@@ -65,7 +65,8 @@ lazy val root = (project in file("."))
     ingest,
     resolution,
     auth,
-    api
+    api,
+    cli
   )
   .settings(
     name           := "horizon",
@@ -372,6 +373,37 @@ lazy val api = (project in file("modules/api"))
       "dev.zio"       %% "zio-query"   % "0.7.8",
       "org.tpolecat"  %% "skunk-core"  % skunkVersion,
       "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      ciris,
+      weaver
+    )
+  )
+
+// Unified CLI binary (spec §4, §5, §6): dispatches the two server roles (`api`, `worker`),
+// the CI index uploader (`upload`, streaming directly to the presigned PUT URL with automatic
+// GitHub Actions OIDC or fallback upload-token auth), and Postgres-backed admin commands
+// (`repo register`, `token issue|list|revoke`).
+lazy val cli = (project in file("modules/cli"))
+  .dependsOn(
+    api         % "compile->compile;test->test",
+    ingest      % "compile->compile;test->test",
+    auth        % "compile->compile;test->test",
+    db          % "compile->compile;test->test",
+    objectStore % "compile->compile;test->test",
+    scip
+  )
+  .settings(
+    name                := "horizon-cli",
+    Test / fork         := true,
+    Compile / mainClass := Some("horizon.cli.Main"),
+    libraryDependencies ++= Seq(
+      "com.monovore"  %% "decline-effect"      % "2.6.2",
+      "org.http4s"    %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"    %% "http4s-circe"        % http4sVersion,
+      "io.circe"      %% "circe-generic"       % circeVersion,
+      "io.circe"      %% "circe-parser"        % circeVersion,
+      "co.fs2"        %% "fs2-io"              % fs2Version,
+      "org.tpolecat"  %% "skunk-core"          % skunkVersion,
+      "org.typelevel" %% "cats-effect"         % catsEffectVersion,
       ciris,
       weaver
     )

@@ -83,4 +83,27 @@ object UploadTokensSuite extends SimpleIOSuite {
       .withSession(session => UploadTokens.sql(session).issue("ci-runner", Nil, None).attempt)
       .map(result => expect(result.isLeft))
   }
+
+  test("list returns issued tokens with their bound repo slugs and revocation state") {
+    val harness = AuthHarness.create("upload_tokens_list")
+    harness.withSession { session =>
+      val tokens = UploadTokens.sql(session)
+      for {
+        repoA     <- harness.repo("acme", "alpha")
+        repoB     <- harness.repo("acme", "beta")
+        (id1, _)  <- tokens.issue("runner-1", List(repoB, repoA), None)
+        (id2, _)  <- tokens.issue("runner-2", List(repoA), None)
+        _         <- tokens.revoke(id1)
+        summaries <- tokens.list()
+      } yield expect.all(
+        summaries.map(_.id) == List(id2, id1),
+        summaries.head.name == "runner-2",
+        summaries.head.repos == List("acme/alpha"),
+        summaries.head.revokedAt.isEmpty,
+        summaries(1).name == "runner-1",
+        summaries(1).repos == List("acme/alpha", "acme/beta"),
+        summaries(1).revokedAt.isDefined
+      )
+    }
+  }
 }

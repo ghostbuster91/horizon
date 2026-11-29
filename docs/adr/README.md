@@ -13,6 +13,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted |
 | [0006](0006-text-check-enums-and-flyway-migrations.md) | `text` + `CHECK` enumerations and startup Flyway migrations | Accepted |
 | [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted |
+| [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted |
 
 ## Conventions
 
