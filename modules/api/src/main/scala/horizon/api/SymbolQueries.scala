@@ -55,8 +55,10 @@ object SymbolQueries {
       symbolKey: horizon.scip.Digest128,
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[Location]] =
-    env.symbolDefinitionsDataSource
-      .query(SymbolDefinitionsRequest(symbolKey))
+    ViewerContext.access
+      .flatMap(access =>
+        env.symbolDefinitionsDataSource.query(SymbolDefinitionsRequest(symbolKey, access))
+      )
       .flatMap(rows =>
         ZQuery
           .foreach(rows) { row =>
@@ -81,8 +83,11 @@ object SymbolQueries {
       origin: Option[SymbolOrigin],
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[Relationship]] =
-    env.symbolRelationshipsDataSource
-      .query(SymbolRelationshipsRequest(symbolId, origin.map(_.snapshotId)))
+    ViewerContext.access
+      .flatMap(access =>
+        env.symbolRelationshipsDataSource
+          .query(SymbolRelationshipsRequest(symbolId, origin.map(_.snapshotId), access))
+      )
       .map { rows =>
         rows.map { row =>
           val (isRef, isImpl, isTypeDef, isDef) = unpackFlags(row.flags)

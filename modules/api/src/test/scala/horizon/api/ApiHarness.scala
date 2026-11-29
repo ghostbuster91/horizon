@@ -13,7 +13,9 @@ import horizon.auth.{
   GheOAuth,
   GheOAuthConfig,
   JwksSource,
-  TokenCipher
+  RepoGrants,
+  TokenCipher,
+  UserId
 }
 import horizon.db.{Rows, Sessions, TestPostgres}
 import horizon.git.{GitMirrors, MirrorRepo}
@@ -23,15 +25,16 @@ import horizon.scip.RepoId
 /** A migrated database and an in-memory object store, the same role `AuthHarness`/
   * `IngestHarness` play for their own modules — plus the smallest values that type-check
   * for everything else [[AppResources]] needs. Nothing in this suite exercises GHE OAuth,
-  * GHE Actions OIDC, or a git mirror for real, so those three are doubles that fail loudly
-  * if a test ever does reach them, rather than fakes with behaviour of their own. A suite
-  * that does need file contents (one that drives the ingest worker end to end) passes its
-  * own `git`.
+  * GHE Actions OIDC, GHE repository grants, or a git mirror for real, so those are doubles
+  * that fail loudly if a test ever does reach them, rather than fakes with behaviour of
+  * their own. A suite that does need file contents (one that drives the ingest worker end
+  * to end) passes its own `git`; one about private repositories passes its own `grants`.
   */
 final class ApiHarness(
     val database: TestPostgres.Database,
     val objects: InMemoryObjectStore,
-    val git: GitMirrors[IO] = ApiHarness.NoGit
+    val git: GitMirrors[IO] = ApiHarness.NoGit,
+    val grants: RepoGrants[IO] = ApiHarness.NoGrants
 ) {
 
   /** Acquires the session pool once and builds [[Env]] around it for the duration of
@@ -54,7 +57,8 @@ final class ApiHarness(
         gheActionsOidc = GheActionsOidc.instance(ApiHarness.NoJwks, ApiHarness.OidcConfig),
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         gheDeviceAuth = GheDeviceAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
-        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
+        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
+        repoGrants = grants
       )
     }
 
@@ -82,6 +86,11 @@ object ApiHarness {
       Resource.eval(
         IO.raiseError(new UnsupportedOperationException("ApiHarness does not mirror git repos"))
       )
+  }
+
+  private[api] object NoGrants extends RepoGrants[IO] {
+    override def readablePrivate(user: UserId, accessToken: String): IO[Set[String]] =
+      IO.raiseError(new UnsupportedOperationException("ApiHarness does not reach GHE"))
   }
 
   private val NoClient: Client[IO] =

@@ -26,9 +26,9 @@ trait JwksSource[F[_]] {
   def forceRefresh: F[JWKSet]
 }
 
-/** Fetches GHE's JWKS over HTTP and caches it — no Caffeine here, unlike the per-user ACL
-  * cache spec §5 describes: this is a single key ("the current JWKS"), not a
-  * per-user map, so a bare `Ref` with a timestamp is the whole cache a TTL needs.
+/** Fetches GHE's JWKS over HTTP and caches it. A single key ("the current JWKS"), unlike
+  * [[RepoGrants]]' per-user map, so a bare `Ref` with a timestamp is the whole cache a TTL
+  * needs.
   */
 object JwksSource {
 

@@ -19,23 +19,25 @@ object PackageResolver {
       args: UnprovidedPackagesArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, UnprovidedPackageConnection] =
-    ZQuery.fromZIO(Bridge.task(fetch(env, args))(using env.resources.ioRuntime)).map {
-      case (page, hasMore) =>
-        UnprovidedPackageConnection(
-          page.map(row =>
-            UnprovidedPackage(
-              Package(row.name, row.version),
-              row.consumerSnapshots,
-              row.consumerRepos
+    ViewerContext.access.flatMap { access =>
+      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.ioRuntime)).map {
+        case (page, hasMore) =>
+          UnprovidedPackageConnection(
+            page.map(row =>
+              UnprovidedPackage(
+                Package(row.name, row.version),
+                row.consumerSnapshots,
+                row.consumerRepos
+              )
+            ),
+            PageInfo(
+              hasNextPage = hasMore,
+              hasPreviousPage = args.after.isDefined,
+              startCursor = page.headOption.map(r => encodeCursor(r.consumerRepos, r.packageId)),
+              endCursor = page.lastOption.map(r => encodeCursor(r.consumerRepos, r.packageId))
             )
-          ),
-          PageInfo(
-            hasNextPage = hasMore,
-            hasPreviousPage = args.after.isDefined,
-            startCursor = page.headOption.map(r => encodeCursor(r.consumerRepos, r.packageId)),
-            endCursor = page.lastOption.map(r => encodeCursor(r.consumerRepos, r.packageId))
           )
-        )
+      }
     }
 
   private def encodeCursor(consumerRepos: Int, packageId: Long): String =
@@ -57,12 +59,18 @@ object PackageResolver {
       consumerRepos: Int
   )
 
-  private def fetch(env: Env, args: UnprovidedPackagesArgs): IO[(List[Row], Boolean)] = {
+  private def fetch(
+      env: Env,
+      access: RepoAccess,
+      args: UnprovidedPackagesArgs
+  ): IO[(List[Row], Boolean)] = {
     val pageSize              = Pagination.pageSize(args.first)
     val (afterRepos, afterId) = args.after.flatMap(decodeCursor).getOrElse((Int.MaxValue, -1L))
     env.resources.pool
       .use(session =>
-        session.execute(Statements.page)((afterRepos, afterRepos, afterId, pageSize + 1))
+        session.execute(Statements.page)(
+          (access, access, afterRepos, afterRepos, afterId, pageSize + 1)
+        )
       )
       .map(rows => Pagination.splitOverfetch(rows, pageSize))
   }
@@ -74,11 +82,11 @@ object PackageResolver {
           Row(id, name, version, consumerSnapshots.toInt, consumerRepos.toInt)
       }
 
-    // Spec §5: filter visibility in SQL before counting so private repositories never
-    // contribute to `consumer_repos`/`consumer_snapshots` or reveal private-only packages.
-    // Both consumer and provider sides filter `visibility <> 'private'` so the onboarding
-    // queue agrees with what the viewer's navigation can actually reach (spec §7).
-    val page: skunk.Query[(Int, Int, Long, Int), Row] =
+    // Spec §5: filter by the viewer's access in SQL before counting, so a private
+    // repository they cannot read never contributes to `consumer_repos`/`consumer_snapshots`
+    // or reveals a package only it consumes. Both consumer and provider sides filter, so
+    // the onboarding queue agrees with what the viewer's navigation can reach (spec §7).
+    val page: skunk.Query[(RepoAccess, RepoAccess, Int, Int, Long, Int), Row] =
       sql"""WITH visible_unprovided AS (
               SELECT p.id                                AS package_id,
                      p.name,
@@ -89,14 +97,14 @@ object PackageResolver {
                 JOIN package_consumed_by pc ON pc.package_id = p.id
                 JOIN snapshot consumer      ON consumer.id = pc.snapshot_id AND consumer.status = 'ready'
                 JOIN repo consumer_repo     ON consumer_repo.id = consumer.repo_id
-                                           AND consumer_repo.visibility <> 'private'
+                                           AND ${RepoAccess.visible("consumer_repo")}
                WHERE p.name <> 'jdk'
                  AND NOT EXISTS (
                      SELECT 1
                        FROM package_provided_by pp
                        JOIN snapshot provider  ON provider.id = pp.snapshot_id AND provider.status = 'ready'
                        JOIN repo provider_repo ON provider_repo.id = provider.repo_id
-                                              AND provider_repo.visibility <> 'private'
+                                              AND ${RepoAccess.visible("provider_repo")}
                       WHERE pp.package_id = p.id
                  )
                GROUP BY p.id, p.name, p.version

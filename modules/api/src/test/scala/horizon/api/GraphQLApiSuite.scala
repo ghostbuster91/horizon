@@ -36,10 +36,12 @@ object GraphQLApiSuite extends SimpleIOSuite {
   private val human = ViewerContext(
     RequestIdentity.Human(
       AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX)
-    )
+    ),
+    RepoAccess.publicOnly
   )
-  private val anonymous  = ViewerContext(RequestIdentity.Anonymous)
-  private val fakeBearer = ViewerContext(RequestIdentity.Bearer("not-a-valid-token"))
+  private val anonymous  = ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly)
+  private val fakeBearer =
+    ViewerContext(RequestIdentity.Bearer("not-a-valid-token"), RepoAccess.publicOnly)
 
   private def runZio[A](task: zio.Task[A]): IO[A] =
     IO.fromFuture(IO(Unsafe.unsafe(implicit u => Runtime.default.unsafe.runToFuture(task))))

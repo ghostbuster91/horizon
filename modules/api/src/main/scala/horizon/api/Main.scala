@@ -19,7 +19,15 @@ import zio.interop.catz.*
 import zio.{Task, ZIO}
 
 import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, GraphQLRoutes, HealthRoutes, LoginRoutes}
-import horizon.auth.{GheActionsOidc, GheDeviceAuth, GheOAuth, JwksSource, TokenCipher}
+import horizon.auth.{
+  GheActionsOidc,
+  GheDeviceAuth,
+  GheOAuth,
+  GheRepositories,
+  JwksSource,
+  RepoGrants,
+  TokenCipher
+}
 import horizon.db.{Migrations, Sessions}
 import horizon.git.GitMirrors
 import horizon.objects.{ObjectStore, S3ObjectStore}
@@ -129,6 +137,18 @@ object Main extends IOApp {
       jwks                         <- Resource.eval(
                 JwksSource.instance(client, config.gheActionsOidc.jwksUri, 10.minutes)
               )
+      grants <- Resource.eval(
+                  RepoGrants.instance(
+                    GheRepositories.instance(client, config.gheOAuth.apiBase),
+                    (user, failure) =>
+                      IO(
+                        logger.warn(
+                          s"GHE repository grants for user ${user.value} failed; denying private repositories",
+                          failure
+                        )
+                      )
+                  )
+                )
     } yield AppResources(
       pool,
       git,
@@ -136,7 +156,8 @@ object Main extends IOApp {
       GheActionsOidc.instance(jwks, config.gheActionsOidc),
       GheOAuth.instance(client, config.gheOAuth),
       GheDeviceAuth.instance(client, config.gheOAuth),
-      TokenCipher.instance(config.sessionCipherKey)
+      TokenCipher.instance(config.sessionCipherKey),
+      grants
     )(using runtime)
 
   private def bundled(config: ApiConfig): Resource[IO, Resources] =

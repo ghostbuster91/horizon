@@ -1,0 +1,68 @@
+package horizon.auth
+
+import cats.effect.{IO, Ref}
+import io.circe.Json
+import io.circe.syntax.*
+import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.client.Client
+import org.http4s.headers.Authorization
+import org.http4s.{AuthScheme, Credentials, HttpApp, Response, Status, Uri}
+import weaver.SimpleIOSuite
+
+/** `GET /user/repos`, stubbed at the HTTP layer like `GheOAuthSuite`: what is under test
+  * is the request this sends and how it reads GHE's pages, not GHE.
+  */
+object GheRepositoriesSuite extends SimpleIOSuite {
+
+  private val apiBase = Uri.unsafeFromString("https://ghe.example.com/api/v3")
+
+  private def page(names: Seq[String]): Json =
+    Json.arr(names.map(name => Json.obj("full_name" -> name.asJson, "private" -> true.asJson))*)
+
+  /** Serves `total` repositories named `org/repo-<n>`, `PageSize` to a page. */
+  private def serving(total: Int, seen: Ref[IO, List[Uri]]): Client[IO] =
+    Client.fromHttpApp(HttpApp[IO] { request =>
+      val pageNo = request.uri.query.params.get("page").flatMap(_.toIntOption).getOrElse(1)
+      val from   = (pageNo - 1) * GheRepositories.PageSize
+      val names  =
+        (from until math.min(total, from + GheRepositories.PageSize)).map(n => s"Org/Repo-$n")
+      seen.update(_ :+ request.uri) *>
+        (request.headers.get[Authorization] match {
+          case Some(Authorization(Credentials.Token(AuthScheme.Bearer, "ghu_token"))) =>
+            IO.pure(Response[IO](Status.Ok).withEntity(page(names)))
+          case _ => IO.pure(Response[IO](Status.Unauthorized))
+        })
+    })
+
+  test("reads every page, asks for private repositories only, and lowercases the names") {
+    for {
+      seen  <- Ref.of[IO, List[Uri]](Nil)
+      names <- GheRepositories.instance(serving(250, seen), apiBase).readablePrivate("ghu_token")
+      uris  <- seen.get
+    } yield expect.all(
+      names.size == 250,
+      names.contains("org/repo-0"),
+      names.contains("org/repo-249"),
+      uris.size == 3,
+      uris.forall(_.path.renderString == "/api/v3/user/repos"),
+      uris.forall(_.query.params.get("visibility").contains("private")),
+      uris.forall(_.query.params.get("per_page").contains("100"))
+    )
+  }
+
+  test("a full last page costs one more request, which comes back empty") {
+    for {
+      seen  <- Ref.of[IO, List[Uri]](Nil)
+      names <- GheRepositories.instance(serving(100, seen), apiBase).readablePrivate("ghu_token")
+      uris  <- seen.get
+    } yield expect.all(names.size == 100, uris.size == 2)
+  }
+
+  test("a token GHE rejects is an error, not an empty answer") {
+    for {
+      seen   <- Ref.of[IO, List[Uri]](Nil)
+      result <-
+        GheRepositories.instance(serving(5, seen), apiBase).readablePrivate("revoked").attempt
+    } yield expect(result.isLeft)
+  }
+}

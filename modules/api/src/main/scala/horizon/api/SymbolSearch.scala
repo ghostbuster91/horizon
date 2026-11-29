@@ -22,11 +22,15 @@ object SymbolSearch {
       args: SearchSymbolsArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, SymbolConnection] =
-    ZQuery.fromZIO(Bridge.task(fetch(env, args))(using env.resources.ioRuntime)).map { rows =>
-      SymbolConnection(
-        rows.map(row => SymbolResolver.build(SymbolHandle.Global(row.hash, row.text, None), env)),
-        PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
-      )
+    ViewerContext.access.flatMap { access =>
+      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.ioRuntime)).map {
+        rows =>
+          SymbolConnection(
+            rows
+              .map(row => SymbolResolver.build(SymbolHandle.Global(row.hash, row.text, None), env)),
+            PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
+          )
+      }
     }
 
   private final case class Row(hash: Digest128, text: String)
@@ -37,14 +41,14 @@ object SymbolSearch {
   // anyway, so it's rejected rather than left to degrade performance silently.
   private val MinQueryLength = 3
 
-  private def fetch(env: Env, args: SearchSymbolsArgs): IO[List[Row]] = {
+  private def fetch(env: Env, access: RepoAccess, args: SearchSymbolsArgs): IO[List[Row]] = {
     val trimmed = args.query.trim
     if trimmed.length < MinQueryLength then IO.pure(Nil)
     else {
       val limit   = Pagination.pageSize(args.first)
       val escaped = escapeLike(trimmed)
       env.resources.pool.use(session =>
-        session.execute(Statements.search)((escaped, trimmed, limit))
+        session.execute(Statements.search)((escaped, access, trimmed, limit))
       )
     }
   }
@@ -53,9 +57,9 @@ object SymbolSearch {
     raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
   private object Statements {
-    // Only surface symbols defined in at least one ready, non-private snapshot so private
-    // repositories' symbol names and package coordinates never leak (spec §5).
-    val search: skunk.Query[(String, String, Int), Row] =
+    // Only surface symbols defined in at least one ready snapshot the viewer can read, so
+    // other private repositories' symbol names and package coordinates never leak (spec §5).
+    val search: skunk.Query[(String, RepoAccess, String, Int), Row] =
       sql"""SELECT sym.symbol_hash, sym.symbol_text
               FROM symbol sym
              WHERE sym.display_name ILIKE '%' || $text || '%' ESCAPE '\'
@@ -66,7 +70,7 @@ object SymbolSearch {
                      JOIN repo r ON r.id = s.repo_id
                     WHERE d.symbol_id = sym.id
                       AND s.status = 'ready'
-                      AND r.visibility <> 'private'
+                      AND ${RepoAccess.visible("r")}
                )
              ORDER BY similarity(sym.display_name, $text) DESC
              LIMIT $int4"""

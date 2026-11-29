@@ -250,8 +250,11 @@ check `/readyz` against a real `cli/run api` when touching startup.
   no pending-login state is stored. Ad-hoc queries are allowed
   only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
   must be a persisted query, and CI may only call the ingest root fields.
-- **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"). Private repos
-  are currently never visible — the per-user GHE permission check is not implemented yet.
+- **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"), through
+  `RepoAccess.visible(alias)` with the request's `RepoAccess` as a parameter (ADR 0013).
+  `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's
+  `/user/repos` cached per user in `auth.RepoGrants`, failing closed. Every new statement
+  over repo data must use the fragment, and every `DataSource` request carries `access`.
 - Unhandled route errors are logged by `ErrorAction` in `Main.serve`; ember itself logs
   nothing through our SLF4J config.
 

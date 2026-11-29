@@ -51,7 +51,8 @@ object NavigationApiSuite extends SimpleIOSuite {
   private val human = ViewerContext(
     RequestIdentity.Human(
       AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX)
-    )
+    ),
+    RepoAccess.publicOnly
   )
 
   private def runZio[A](task: zio.Task[A]): IO[A] =
@@ -121,7 +122,8 @@ object NavigationApiSuite extends SimpleIOSuite {
         ),
         gheOAuth = GheOAuth.instance(noClient, oauthConfig),
         gheDeviceAuth = horizon.auth.GheDeviceAuth.instance(noClient, oauthConfig),
-        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
+        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
+        repoGrants = ApiHarness.NoGrants
       )
       use(Env.live(resources))
     }

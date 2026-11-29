@@ -48,7 +48,7 @@ object CrossRepoIngest {
       // the OIDC-less test environment needs, and which `createIndexUpload` checks against
       // the repository each mutation names.
       issued <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
-      ci      = ViewerContext(RequestIdentity.Bearer(issued._2))
+      ci      = ViewerContext(RequestIdentity.Bearer(issued._2), RepoAccess.publicOnly)
       queued <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
       worker  = IngestWorker.instance(
                  env.resources.pool,

@@ -27,21 +27,23 @@ object ReferencesResolver {
     scopeFilterFor(args.scope, global.origin) match {
       case None        => ZQuery.succeed(empty)
       case Some(scope) =>
-        env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)).flatMap {
-          case None       => ZQuery.succeed(empty)
-          case Some(meta) =>
-            env.symbolReferencesDataSource
-              .query(
-                SymbolReferencesRequest(
-                  meta.symbolKey,
-                  args.first,
-                  args.after,
-                  scope,
-                  args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name))
+        (env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)) <*> ViewerContext.access)
+          .flatMap {
+            case (None, _)            => ZQuery.succeed(empty)
+            case (Some(meta), access) =>
+              env.symbolReferencesDataSource
+                .query(
+                  SymbolReferencesRequest(
+                    meta.symbolKey,
+                    args.first,
+                    args.after,
+                    scope,
+                    access,
+                    args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name))
+                  )
                 )
-              )
-              .map(result => toConnection(env, meta.symbolKey, args, result))
-        }
+                .map(result => toConnection(env, meta.symbolKey, args, result))
+          }
     }
 
   private def scopeFilterFor(
@@ -162,26 +164,27 @@ object ImplementationsResolver {
       args: ImplementationsArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, LocationConnection] =
-    env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)).flatMap {
-      case None       => ZQuery.succeed(LocationConnection(Nil, emptyPageInfo))
-      case Some(meta) =>
-        env.symbolImplementationsDataSource
-          .query(SymbolImplementationsRequest(meta.symbolKey, args))
-          .flatMap { result =>
-            ZQuery
-              .foreach(result.page)(id =>
-                env.definitionDataSource
-                  .query(DefinitionRequest(id, fromSnapshot = None))
-                  .flatMap(LocationBuilder.ofResolved(_, env))
-              )
-              .map { locations =>
-                LocationConnection(
-                  locations.flatten,
-                  Pagination.pageInfo(result.page, result.hasMore, args.after)(_.value)
+    (env.symbolMetaDataSource.query(SymbolMetaRequest(global.hash)) <*> ViewerContext.access)
+      .flatMap {
+        case (None, _)            => ZQuery.succeed(LocationConnection(Nil, emptyPageInfo))
+        case (Some(meta), access) =>
+          env.symbolImplementationsDataSource
+            .query(SymbolImplementationsRequest(meta.symbolKey, args, access))
+            .flatMap { result =>
+              ZQuery
+                .foreach(result.page)(id =>
+                  env.definitionDataSource
+                    .query(DefinitionRequest(id, fromSnapshot = None, access))
+                    .flatMap(LocationBuilder.ofResolved(_, env))
                 )
-              }
-          }
-    }
+                .map { locations =>
+                  LocationConnection(
+                    locations.flatten,
+                    Pagination.pageInfo(result.page, result.hasMore, args.after)(_.value)
+                  )
+                }
+            }
+      }
 
   private val emptyPageInfo = PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
 }

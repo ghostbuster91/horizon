@@ -22,10 +22,7 @@ import horizon.api.CrossRepoIngest.runZio
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{CrossRepoIngest, Env}
 import horizon.auth.{AppUsers, UserSessions}
-import horizon.client.{
-  GraphQLClient,
-  RepoSlug
-}
+import horizon.client.{GraphQLClient, RepoSlug}
 import horizon.mcp.tools.*
 import horizon.mcp.{AgentTools, Checkout, McpServer, ServerInfo}
 

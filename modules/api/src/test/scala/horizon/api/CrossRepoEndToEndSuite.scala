@@ -43,7 +43,8 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
     CrossRepoIngest.resource("api_cross_repo_e2e")
 
   private val human = ViewerContext(
-    RequestIdentity.Human(AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX))
+    RequestIdentity.Human(AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX)),
+    RepoAccess.publicOnly
   )
 
   // ---- response shapes ----

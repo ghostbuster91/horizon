@@ -9,7 +9,7 @@ import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
-import horizon.api.{Bridge, Pagination}
+import horizon.api.{Bridge, Pagination, RepoAccess}
 import horizon.db.{Codecs, DocumentId}
 import horizon.scip.{Digest128, RepoId}
 
@@ -57,6 +57,7 @@ final case class SymbolReferencesRequest(
     first: Option[Int],
     after: Option[String],
     scope: ReferenceScopeFilter,
+    access: RepoAccess,
     excluded: ExcludedRepository = None
 ) extends Request[Throwable, SymbolReferencesPage]
 
@@ -83,6 +84,7 @@ object SymbolReferencesDataSource {
       first: Option[Int],
       after: Option[String],
       scope: ReferenceScopeFilter,
+      access: RepoAccess,
       excluded: ExcludedRepository
   )
 
@@ -92,7 +94,7 @@ object SymbolReferencesDataSource {
   ): IO[Map[SymbolReferencesRequest, SymbolReferencesPage]] =
     pool.use { session =>
       requests
-        .groupBy(req => GroupKey(req.first, req.after, req.scope, req.excluded))
+        .groupBy(req => GroupKey(req.first, req.after, req.scope, req.access, req.excluded))
         .toList
         .traverse { case (groupKey, group) =>
           resolveGroup(session, groupKey, group.map(_.symbolKey).distinct)
@@ -108,9 +110,17 @@ object SymbolReferencesDataSource {
     val pageSize = Pagination.pageSize(groupKey.first)
     val after    = groupKey.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
     for {
-      totals <- fetchTotals(session, keys, groupKey.scope, groupKey.excluded)
-      rows   <- fetchPage(session, keys, after, pageSize + 1, groupKey.scope, groupKey.excluded)
-      byKey   = rows.groupMap(_._1)(_._2)
+      totals <- fetchTotals(session, keys, groupKey.scope, groupKey.access, groupKey.excluded)
+      rows   <- fetchPage(
+                session,
+                keys,
+                after,
+                pageSize + 1,
+                groupKey.scope,
+                groupKey.access,
+                groupKey.excluded
+              )
+      byKey = rows.groupMap(_._1)(_._2)
     } yield keys.map { key =>
       val (page, hasMore) = Pagination.splitOverfetch(byKey.getOrElse(key, Nil), pageSize)
       SymbolReferencesRequest(
@@ -118,6 +128,7 @@ object SymbolReferencesDataSource {
         groupKey.first,
         groupKey.after,
         groupKey.scope,
+        groupKey.access,
         groupKey.excluded
       ) ->
         SymbolReferencesPage(
@@ -132,19 +143,22 @@ object SymbolReferencesDataSource {
       session: Session[IO],
       keys: List[Digest128],
       scope: ReferenceScopeFilter,
+      access: RepoAccess,
       excluded: ExcludedRepository
   ): IO[Map[Digest128, Int]] =
     if keys.isEmpty then IO.pure(Map.empty)
     else {
       val query = scope match {
         case ReferenceScopeFilter.Global =>
-          session.execute(Statements.totalsGlobal(keys.size))((keys, excluded))
+          session.execute(Statements.totalsGlobal(keys.size))((keys, access, excluded))
         case ReferenceScopeFilter.Organization(org) =>
-          session.execute(Statements.totalsOrg(keys.size))((keys, excluded, org))
+          session.execute(Statements.totalsOrg(keys.size))((keys, access, excluded, org))
         case ReferenceScopeFilter.Repository(repoId) =>
-          session.execute(Statements.totalsRepo(keys.size))((keys, excluded, repoId))
+          session.execute(Statements.totalsRepo(keys.size))((keys, access, excluded, repoId))
         case ReferenceScopeFilter.Document(documentId) =>
-          session.execute(Statements.totalsDocument(keys.size))((keys, excluded, documentId))
+          session.execute(Statements.totalsDocument(keys.size))(
+            (keys, access, excluded, documentId)
+          )
       }
       query.map(_.toMap)
     }
@@ -155,20 +169,25 @@ object SymbolReferencesDataSource {
       after: Long,
       limit: Int,
       scope: ReferenceScopeFilter,
+      access: RepoAccess,
       excluded: ExcludedRepository
   ): IO[List[(Digest128, ReferencePostingRow)]] =
     if keys.isEmpty then IO.pure(Nil)
     else
       scope match {
         case ReferenceScopeFilter.Global =>
-          session.execute(Statements.pageGlobal(keys.size))((keys, excluded, after, limit))
+          session.execute(Statements.pageGlobal(keys.size))((keys, access, excluded, after, limit))
         case ReferenceScopeFilter.Organization(org) =>
-          session.execute(Statements.pageOrg(keys.size))((keys, excluded, org, after, limit))
+          session.execute(Statements.pageOrg(keys.size))(
+            (keys, access, excluded, org, after, limit)
+          )
         case ReferenceScopeFilter.Repository(repoId) =>
-          session.execute(Statements.pageRepo(keys.size))((keys, excluded, repoId, after, limit))
+          session.execute(Statements.pageRepo(keys.size))(
+            (keys, access, excluded, repoId, after, limit)
+          )
         case ReferenceScopeFilter.Document(documentId) =>
           session.execute(Statements.pageDocument(keys.size))(
-            (keys, excluded, documentId, after, limit)
+            (keys, access, excluded, documentId, after, limit)
           )
       }
 
@@ -178,28 +197,28 @@ object SymbolReferencesDataSource {
     // reference counts or surface in postings.
     def totalsGlobal(
         size: Int
-    ): skunk.Query[(List[Digest128], ExcludedRepository), (Digest128, Int)] =
+    ): skunk.Query[(List[Digest128], RepoAccess, ExcludedRepository), (Digest128, Int)] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
               JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
-               AND r.visibility <> 'private'
+               AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
              GROUP BY sd.symbol_key"""
         .query(Codecs.digest128 *: int4)
 
     def totalsOrg(
         size: Int
-    ): skunk.Query[(List[Digest128], ExcludedRepository, String), (Digest128, Int)] =
+    ): skunk.Query[(List[Digest128], RepoAccess, ExcludedRepository, String), (Digest128, Int)] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
               JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
-               AND r.visibility <> 'private'
+               AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                AND lower(r.ghe_org) = lower($text)
              GROUP BY sd.symbol_key"""
@@ -207,14 +226,14 @@ object SymbolReferencesDataSource {
 
     def totalsRepo(
         size: Int
-    ): skunk.Query[(List[Digest128], ExcludedRepository, RepoId), (Digest128, Int)] =
+    ): skunk.Query[(List[Digest128], RepoAccess, ExcludedRepository, RepoId), (Digest128, Int)] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
               JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
-               AND r.visibility <> 'private'
+               AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                AND sd.repo_id = ${Codecs.repoId}
              GROUP BY sd.symbol_key"""
@@ -222,14 +241,17 @@ object SymbolReferencesDataSource {
 
     def totalsDocument(
         size: Int
-    ): skunk.Query[(List[Digest128], ExcludedRepository, DocumentId), (Digest128, Int)] =
+    ): skunk.Query[
+      (List[Digest128], RepoAccess, ExcludedRepository, DocumentId),
+      (Digest128, Int)
+    ] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
               JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
-               AND r.visibility <> 'private'
+               AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                AND sd.document_id = ${Codecs.documentId}
              GROUP BY sd.symbol_key"""
@@ -255,7 +277,7 @@ object SymbolReferencesDataSource {
     def pageGlobal(
         size: Int
     ): skunk.Query[
-      (List[Digest128], ExcludedRepository, Long, Int),
+      (List[Digest128], RepoAccess, ExcludedRepository, Long, Int),
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -272,7 +294,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
-                   AND r.visibility <> 'private'
+                   AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND sd.ref_count > 0
                    AND doc.id > $int8
@@ -284,7 +306,7 @@ object SymbolReferencesDataSource {
     def pageOrg(
         size: Int
     ): skunk.Query[
-      (List[Digest128], ExcludedRepository, String, Long, Int),
+      (List[Digest128], RepoAccess, ExcludedRepository, String, Long, Int),
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -301,7 +323,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
-                   AND r.visibility <> 'private'
+                   AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND lower(r.ghe_org) = lower($text)
                    AND sd.ref_count > 0
@@ -314,7 +336,7 @@ object SymbolReferencesDataSource {
     def pageRepo(
         size: Int
     ): skunk.Query[
-      (List[Digest128], ExcludedRepository, RepoId, Long, Int),
+      (List[Digest128], RepoAccess, ExcludedRepository, RepoId, Long, Int),
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -331,7 +353,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
-                   AND r.visibility <> 'private'
+                   AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND sd.repo_id = ${Codecs.repoId}
                    AND sd.ref_count > 0
@@ -344,7 +366,7 @@ object SymbolReferencesDataSource {
     def pageDocument(
         size: Int
     ): skunk.Query[
-      (List[Digest128], ExcludedRepository, DocumentId, Long, Int),
+      (List[Digest128], RepoAccess, ExcludedRepository, DocumentId, Long, Int),
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -361,7 +383,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
-                   AND r.visibility <> 'private'
+                   AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND sd.document_id = ${Codecs.documentId}
                    AND sd.ref_count > 0

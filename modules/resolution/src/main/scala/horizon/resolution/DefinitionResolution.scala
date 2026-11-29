@@ -22,11 +22,10 @@ import horizon.scip.{Digest128, RepoId}
   *      candidate does not fall through to the next-best one, it resolves to nothing.
   *
   * Pure logic over the existing schema: no migration, no new table. `visible` is an
-  * injection point for the per-viewer ACL check spec §5 describes (GHE permissions, a
-  * Caffeine cache) — that machinery does not exist yet, so this module does not invent a
-  * stand-in default. A caller with no real check yet must say so explicitly at the call
-  * site, not get an "allow everything" default that would be silently wrong once real
-  * authorization exists.
+  * injection point for the per-viewer ACL check spec §5 describes, with no default: a
+  * caller must say what it allows. The API does not call this class; its batched sibling
+  * `horizon.api.datasources.DefinitionDataSource` filters with `RepoAccess` in SQL
+  * instead (ADR 0013).
   */
 final class DefinitionResolution private (session: Session[IO]) {
 

@@ -44,36 +44,45 @@ object RepositoryResolver {
       args: RepositoryArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Repository]] =
-    ZQuery
-      .fromZIO(Bridge.task(fetchOne(env, args.owner, args.name))(using env.resources.ioRuntime))
-      .map(_.filter(_.visibility != Visibility.Private).map(build(_, env)))
+    ViewerContext.access.flatMap { access =>
+      ZQuery
+        .fromZIO(Bridge.task(fetchOne(env, args.owner, args.name))(using env.resources.ioRuntime))
+        .map(_.filter(row => access.allows(row.id, row.visibility)).map(build(_, env)))
+    }
 
-  /** Spec §6's "mandatory Relay cursor pagination", filtered in SQL (spec §5) — a `private`
-    * repo never appears here, which for the humans/CI identities this module currently
-    * supports is the same set a real per-user GHE check would additionally narrow, not
-    * widen (see `ViewerAccess`'s own note on why that narrowing isn't built yet).
+  /** Spec §6's "mandatory Relay cursor pagination", filtered by the viewer's
+    * [[RepoAccess]] in SQL (spec §5).
     */
   def repositories(
       args: RepositoriesArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, RepositoryConnection] =
-    ZQuery.fromZIO(Bridge.task(fetchPage(env, args))(using env.resources.ioRuntime)).map {
-      case (page, hasMore) =>
-        RepositoryConnection(
-          page.map(build(_, env)),
-          Pagination.pageInfo(page, hasMore, args.after)(_.id.value)
-        )
+    ViewerContext.access.flatMap { access =>
+      ZQuery
+        .fromZIO(Bridge.task(fetchPage(env, access, args))(using env.resources.ioRuntime))
+        .map { case (page, hasMore) =>
+          RepositoryConnection(
+            page.map(build(_, env)),
+            Pagination.pageInfo(page, hasMore, args.after)(_.id.value)
+          )
+        }
     }
 
   private def fetchOne(env: Env, owner: String, name: String): IO[Option[RepoRow]] =
     env.resources.pool.use(session => session.option(Statements.byOwnerAndName)((owner, name)))
 
-  private def fetchPage(env: Env, args: RepositoriesArgs): IO[(List[RepoRow], Boolean)] = {
+  private def fetchPage(
+      env: Env,
+      access: RepoAccess,
+      args: RepositoriesArgs
+  ): IO[(List[RepoRow], Boolean)] = {
     val pageSize = Pagination.pageSize(args.first)
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
     val escaped  = args.query.map(escapeLike)
     env.resources.pool
-      .use(session => session.execute(Statements.page)((after, escaped, escaped, pageSize + 1)))
+      .use(session =>
+        session.execute(Statements.page)((access, after, escaped, escaped, pageSize + 1))
+      )
       .map(rows => Pagination.splitOverfetch(rows, pageSize))
   }
 
@@ -220,9 +229,9 @@ object RepositoryResolver {
     // `args.query` is bound twice — once for the `IS NULL` short-circuit, once for the
     // `ILIKE` — because each `$hole` in the interpolator is its own parameter slot; skunk
     // has no way to know two of them are "the same value" without being told twice.
-    val page: skunk.Query[(Long, Option[String], Option[String], Int), RepoRow] =
+    val page: skunk.Query[(RepoAccess, Long, Option[String], Option[String], Int), RepoRow] =
       sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
-             WHERE visibility <> 'private'
+             WHERE ${RepoAccess.visible("repo")}
                AND id > $int8
                AND (${text.opt} IS NULL
                     OR (ghe_org || '/' || ghe_name) ILIKE '%' || ${text.opt} || '%' ESCAPE '\')

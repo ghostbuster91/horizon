@@ -2,13 +2,14 @@ package horizon.api.datasources
 
 import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import skunk.Session
 import skunk.codec.all.*
 import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
-import horizon.api.Bridge
+import horizon.api.{Bridge, RepoAccess}
 import horizon.db.{Codecs, DocumentId}
 import horizon.scip.Digest128
 
@@ -19,7 +20,7 @@ import horizon.scip.Digest128
   */
 final case class DefinitionLocationRow(documentId: DocumentId, sl: Int, sc: Int, el: Int, ec: Int)
 
-final case class SymbolDefinitionsRequest(symbolKey: Digest128)
+final case class SymbolDefinitionsRequest(symbolKey: Digest128, access: RepoAccess)
     extends Request[Throwable, List[DefinitionLocationRow]]
 
 object SymbolDefinitionsDataSource {
@@ -29,20 +30,30 @@ object SymbolDefinitionsDataSource {
   )(using IORuntime): DataSource[Any, SymbolDefinitionsRequest] =
     DataSource.fromFunctionBatchedZIO("SymbolDefinitions") {
       (requests: Chunk[SymbolDefinitionsRequest]) =>
-        val keys = requests.map(_.symbolKey).toList.distinct
         Bridge
-          .task(fetch(pool, keys))
-          .map(byKey => requests.map(request => byKey.getOrElse(request.symbolKey, Nil)))
+          .task(
+            requests.toList
+              .groupBy(_.access)
+              .toList
+              .traverse { case (access, group) =>
+                fetch(pool, access, group.map(_.symbolKey).distinct).map(byKey =>
+                  group.map(request => request -> byKey.getOrElse(request.symbolKey, Nil))
+                )
+              }
+              .map(_.flatten.toMap)
+          )
+          .map(byRequest => requests.map(request => byRequest.getOrElse(request, Nil)))
     }
 
   private def fetch(
       pool: Resource[IO, Session[IO]],
+      access: RepoAccess,
       keys: List[Digest128]
   ): IO[Map[Digest128, List[DefinitionLocationRow]]] =
     if keys.isEmpty then IO.pure(Map.empty)
     else
       pool
-        .use(session => session.execute(Statements.allDefinitions(keys.size))(keys))
+        .use(session => session.execute(Statements.allDefinitions(keys.size))((keys, access)))
         .map(_.groupMap(_._1)(_._2))
 
   private object Statements {
@@ -54,7 +65,7 @@ object SymbolDefinitionsDataSource {
 
     def allDefinitions(
         size: Int
-    ): skunk.Query[List[Digest128], (Digest128, DefinitionLocationRow)] =
+    ): skunk.Query[(List[Digest128], RepoAccess), (Digest128, DefinitionLocationRow)] =
       sql"""SELECT symbol_key, document_id, sl, sc, el, ec
               FROM (
                 SELECT sym.symbol_key, d.document_id, d.sl, d.sc, d.el, d.ec,
@@ -68,7 +79,7 @@ object SymbolDefinitionsDataSource {
                   JOIN snapshot s ON s.id = d.snapshot_id
                   JOIN repo r ON r.id = s.repo_id
                  WHERE sym.symbol_key IN (${Codecs.digest128.list(size)})
-                   AND s.status = 'ready' AND r.visibility <> 'private'
+                   AND s.status = 'ready' AND ${RepoAccess.visible("r")}
               ) ranked
              WHERE rn <= 200
              ORDER BY symbol_key, rn"""

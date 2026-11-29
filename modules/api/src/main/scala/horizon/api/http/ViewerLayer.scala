@@ -1,11 +1,16 @@
 package horizon.api.http
 
+import cats.effect.IO
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, Request}
+import skunk.codec.all.*
+import skunk.implicits.*
 import zio.{Task, TaskLayer, ZIO, ZLayer}
 
-import horizon.api.{AppResources, Bridge, RequestIdentity, ViewerContext}
-import horizon.auth.{SessionToken, UserSessions}
+import horizon.api.{AppResources, Bridge, RepoAccess, RequestIdentity, ViewerContext}
+import horizon.auth.{AuthenticatedSession, SessionToken, UserSessions}
+import horizon.db.Codecs
+import horizon.scip.RepoId
 
 /** Builds [[ViewerContext]] from one incoming request — the one thing
   * `caliban.Http4sAdapter.provideSomeLayerFromRequest` needs, since that is the only hook
@@ -17,6 +22,11 @@ import horizon.auth.{SessionToken, UserSessions}
   *
   * A bearer carrying a session (`hzs_…`, ADR 0010's editor login) is a human too, checked
   * exactly like the cookie; every other bearer is left for the CI path to validate.
+  *
+  * Only a human gets private repositories in its [[RepoAccess]]: those of Horizon's
+  * private repositories the viewer's GHE grants name. With no private repository indexed,
+  * GHE is not asked at all. A CI bearer reads its own uploads through `IngestResolver`,
+  * which checks the bearer against the repository instead.
   */
 object ViewerLayer {
 
@@ -37,20 +47,39 @@ object ViewerLayer {
       case Some(value) => authenticateHuman(resources, value)
       case None        =>
         ZIO.succeed(
-          ViewerContext(bearer.fold(RequestIdentity.Anonymous)(RequestIdentity.Bearer(_)))
+          ViewerContext(
+            bearer.fold(RequestIdentity.Anonymous)(RequestIdentity.Bearer(_)),
+            RepoAccess.publicOnly
+          )
         )
     }
   }
 
   private def authenticateHuman(resources: AppResources, cookieValue: String): Task[ViewerContext] =
-    Bridge
-      .task(
-        resources.pool.use(session =>
+    Bridge.task(
+      resources.pool
+        .use(session =>
           UserSessions.sql(session, resources.sessionCipher).authenticate(cookieValue)
         )
-      )(using resources.ioRuntime)
-      .map {
-        case Some(session) => ViewerContext(RequestIdentity.Human(session))
-        case None          => ViewerContext(RequestIdentity.Anonymous)
-      }
+        .flatMap {
+          case Some(session) =>
+            accessOf(resources, session).map(ViewerContext(RequestIdentity.Human(session), _))
+          case None => IO.pure(ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly))
+        }
+    )(using resources.ioRuntime)
+
+  private def accessOf(resources: AppResources, session: AuthenticatedSession): IO[RepoAccess] =
+    resources.pool.use(_.execute(Statements.privateRepos)).flatMap { repos =>
+      if repos.isEmpty then IO.pure(RepoAccess.publicOnly)
+      else
+        resources.repoGrants.readablePrivate(session.userId, session.accessToken).map { granted =>
+          RepoAccess(repos.collect { case (id, fullName) if granted(fullName) => id }.toSet)
+        }
+    }
+
+  private object Statements {
+    val privateRepos: skunk.Query[skunk.Void, (RepoId, String)] =
+      sql"""SELECT id, lower(ghe_org || '/' || ghe_name) FROM repo
+             WHERE visibility = 'private'""".query(Codecs.repoId *: text)
+  }
 }

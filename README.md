@@ -1,89 +1,139 @@
 # Horizon
 
-Cross-repository code intelligence for a self-hosted GitHub Enterprise instance.
+Cross-repository code intelligence for GitHub Enterprise (and github.com).
 
-GHE renders code as text. It has no idea that `ImmutableList#of()` in one repo is the
-same entity as the definition in another. Horizon ingests [SCIP][scip] indexes produced
-in CI by [scip-java][scip-java], keeps bare git mirrors for file contents, and serves
-precise navigation — go-to-definition, find-references, find-implementations, hover —
-**across repository boundaries**.
+GitHub shows code as text. It can't tell you where a symbol is defined when the
+definition is in another repository, or who calls your library across the organization.
+Horizon can. CI builds a [SCIP][scip] index of each repository with
+[scip-java][scip-java] and uploads it. Horizon keeps a git mirror of each repository for
+the file contents and answers **go-to-definition, find-references, find-implementations
+and hover across repository boundaries**: in your editor, for coding agents, and over a
+GraphQL API.
 
-The trick is that after aggregation every SCIP symbol string is fully qualified with
-its package coordinates:
+## What Horizon does
+
+- **Go to definition across repositories, at the right version.** Jump from a call in
+  your service into the library repository that defines it, at the release you compiled
+  against. If that release was never indexed, Horizon falls back to the closest indexed
+  version.
+- **Find references across the organization.** "Who calls this API?" covers every indexed
+  repository, and all versions of the library are counted together. A reference to
+  `mylib 1.2` and one to `mylib 1.3` both show up.
+- **Find implementations at any depth.** Subclasses and overrides in other repositories
+  are included.
+- **Hover**: signature and documentation, including for symbols defined in another
+  repository.
+- **Browse other repositories at an indexed commit.** Read files, list trees and search
+  symbols in every repository you can see.
+- **An onboarding queue.** Horizon lists the packages that indexed repositories depend
+  on but that no indexed repository provides, ranked by how many repositories consume
+  them. That is the list of repositories to onboard next.
+- **Three ways to use it:**
+  - `horizon lsp`, a language server that runs next to Metals or jdtls in your editor.
+  - `horizon mcp`, an MCP server for Claude Code and other coding agents.
+  - A GraphQL API with GraphiQL.
+- **Login with GitHub.** Users sign in through GHE OAuth. CI on GitHub Actions uploads
+  with its OIDC token, so it needs no stored secret. Other CI systems use scoped upload
+  tokens.
+
+Not in scope: full-text or regex search, blame, diffs, PR integration, a web UI, and
+completion, diagnostics or rename in the editor. Only JVM languages are indexed today,
+through scip-java.
+
+### How the cross-repository linking works
+
+After aggregation, scip-java writes every symbol with the package coordinates of the
+artifact that defines it:
 
 ```
 scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().
 └ scheme  └ mgr └ package name            └ ver └ descriptors
 ```
 
-A reference emitted in repo A and the definition emitted in repo B are *the same
-string*. Cross-repo linking is therefore exact, not heuristic — and the indexers
-themselves never do it, because `Index.external_symbols` is always empty. Horizon is
-the join.
+A reference written while indexing repository A and the definition written while
+indexing repository B are **the same string**. So Horizon links them by exact string
+match, without guessing from names. The indexer doesn't do this join itself, and Horizon
+exists to do it. A repository that doesn't publish Maven coordinates still gets full
+navigation inside the repository and into its dependencies. The only thing missing is
+other repositories linking into it.
 
-## Modules
+## Using Horizon
 
-| Module | What it is |
-|---|---|
-| `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and `symbol_hash` / `symbol_key` ([spec §2](docs/spec.md#2-domain-model)) |
-| `modules/scip-index` | Streaming reader for an aggregated `index.scip` — one document at a time, never the whole file *(notes §1, §6)* |
-| `modules/db` | Flyway schema migrations (`V1`–`V5`), surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
-| `modules/occurrence-blob` | Tier-2 persisted format for a document's occurrences — per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |
-| `modules/git` | Bare git mirrors read with JGit with optional HTTP token auth (`GitCredentials`) *(spec §3, notes §4)* |
-| `modules/object-store` | Occurrence blobs and raw uploads over S3 (tested against real Garage), including presigned PUTs and bucket lifecycle provisioning *(spec §3, §6)* |
-| `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
-| `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
-| `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, Argon2id scoped upload tokens, and per-user ACL checks *(spec §5)* |
-| `modules/api-queries` | The GraphQL documents `horizon lsp` and `horizon mcp` send by hash, shared by the api (which registers and schema-checks them) and the clients *(ADR 0010, 0011)* |
-| `modules/api-client` | The clients' side of the API: persisted-query requests and the stored `hzs_` session *(ADR 0010, 0011)* |
-| `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
-| `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server; LSP model from lsp-smithy *(ADR 0010, 0012)* |
-| `modules/mcp` | The MCP server: the same navigation as tools for coding agents, served from Smithy-defined tools *(ADR 0011)* |
-| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
+### 1. Run the server
 
-## Building & Testing
+Horizon is one binary with two server roles. Both need PostgreSQL 16 and an
+S3-compatible bucket (AWS S3, Garage, …), and both read the git mirror directory.
 
 ```sh
-nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage
-sbt test             # runs all unit, schema (Postgres 16), S3 (Garage v2), and e2e suites
-sbt formatAll        # scalafmt + scalafix (run before committing)
+horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
+horizon api      # GraphQL on :8080 (/api/graphql, /graphiql), /login, /healthz, /readyz
 ```
 
-The devShell is not optional: the schema suites boot a throwaway PostgreSQL 16 cluster
-with `initdb`/`pg_ctl` and the object-store suite boots a throwaway Garage v2 server.
+You need a GHE OAuth app with **Enable Device Flow** ticked, since editors log in through
+the device flow. You also need a git token that can clone the repositories. The settings
+are the [environment variables](#configuration) below. See [Container image](#container-image)
+for deploying with podman or docker.
 
-## CLI Usage
+### 2. Index repositories in CI
+
+Upload an index on **two** triggers:
+
+- **Default-branch pushes** become `branch_head` snapshots, used for browsing and
+  references.
+- **Release tags** become `release` snapshots, which hold definitions only and are kept
+  for as long as any indexed repository depends on that version. Exact go-to-definition
+  into a library needs these. They're the trigger people most often forget to set up.
+
+On GitHub Actions the upload authenticates with the runner's OIDC token, with no secret
+to configure:
+
+```yaml
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write          # lets `horizon upload` fetch an OIDC token
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # … set up the JDK and build tool …
+      - run: scip-java index                    # writes an aggregated index.scip
+      - run: >
+          horizon upload --url https://horizon.example.com
+          --index index.scip
+          --clone-url https://ghe.example.com/${{ github.repository }}.git
+          --wait
+```
+
+`--repo`, `--commit` and `--ref` default to `GITHUB_REPOSITORY`, `GITHUB_SHA` and
+`GITHUB_REF`. A `refs/tags/*` ref is uploaded as a `release` snapshot. `--wait` blocks
+until the index is ingested and fails the step if ingest fails.
+
+On other CI systems, an operator registers the repository and issues a scoped upload
+token, which CI passes as `HORIZON_UPLOAD_TOKEN`:
 
 ```sh
-# Server roles (both run Flyway migrations at startup; worker also provisions the S3 bucket/lifecycle)
-sbt "cli/run api"
-sbt "cli/run worker"
-
-# Bootstrap a non-Actions repository and issue a scoped upload token
-sbt "cli/run repo register --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --visibility private"
-sbt "cli/run token issue --name jenkins --repo acme/widgets --expires-in 90d"
-sbt "cli/run token list"
-sbt "cli/run token revoke --id 1"
-
-# Upload an aggregated SCIP index from CI (uses Actions OIDC automatically or HORIZON_UPLOAD_TOKEN)
-sbt "cli/run upload --url https://horizon.example.com --index index.scip --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --commit $SHA --ref refs/heads/main --wait"
+horizon repo register --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --visibility internal
+horizon token issue --name jenkins --repo acme/widgets --expires-in 90d
+horizon token list
+horizon token revoke --id 1
 ```
 
-For local Postgres + Garage infrastructure, see [compose.yaml](compose.yaml).
+The CLI uploads the index directly to object storage through a presigned URL, so the
+bytes never go through the API. Uploading the same commit again replaces its snapshot
+cleanly, so a CI retry does no harm.
 
-## In the editor
+### 3. In your editor
 
-`horizon lsp` is a language server that runs *next to* the language's own (Metals, jdtls)
-and adds what that one cannot see: other repositories ([ADR 0010](docs/adr/0010-lsp-server.md)).
-
-- In your own checkout it answers only across repositories: go-to-definition into a
-  dependency's repo at the exact version you use, and references/implementations
-  *elsewhere* (your own repo is left to the language server). It finds the newest
-  indexed commit `HEAD` descends from and translates positions past your local edits;
-  an edited line gets no answer rather than a wrong one.
-- Locations in other repos are `horizon://owner/name@sha/path` documents, read-only,
-  where every request (definition, references, implementations, hover) is answered.
-- No completion, diagnostics or rename: the index cannot answer them.
+`horizon lsp` is a language server that runs *next to* your language's own server
+(Metals, jdtls) and adds what that server can't see: other repositories
+([ADR 0010](docs/adr/0010-lsp-server.md)).
 
 ```sh
 horizon login --url https://horizon.example.com   # GHE device flow; once per machine
@@ -91,41 +141,78 @@ horizon lsp                                       # what the editor runs
 horizon logout --url https://horizon.example.com  # revokes the session
 ```
 
-`login` stores an `hzs_…` session in `$XDG_CONFIG_HOME/horizon/credentials` (mode 0600);
-the GHE token itself stays on the server. The GHE OAuth app needs **Enable Device Flow**
-ticked. Neovim: see [editors/nvim](editors/nvim/README.md). Other editors need their own
-small handler for the `horizon:` scheme (the custom `horizon/readFile` request).
+- In your own checkout, Horizon answers only what lies in other repositories:
+  go-to-definition into a dependency's repository at the version you use, and references
+  and implementations *elsewhere*. Your own repository stays with your language server.
+- Horizon finds the newest indexed commit that your `HEAD` descends from and maps
+  positions past your local edits. A line you have edited gets no answer rather than a
+  wrong one.
+- Locations in other repositories open as read-only `horizon://owner/name@sha/path`
+  documents, and every request (definition, references, implementations, hover) works
+  inside them.
 
-## For coding agents
+`login` stores an `hzs_…` session in `$XDG_CONFIG_HOME/horizon/credentials` (mode 0600).
+Your GHE token stays on the server. **Neovim:** see [editors/nvim](editors/nvim/README.md).
+Other editors need a small handler for the `horizon:` scheme, which uses the custom
+`horizon/readFile` request.
 
-`horizon mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
-gives an agent (Claude Code, or any MCP client) the same cross-repository index as tools
-([ADR 0011](docs/adr/0011-mcp-server.md)). It uses the session `horizon login` stores, the
-same way `horizon lsp` does.
+### 4. For coding agents
 
-| Tool | What it answers |
-| --- | --- |
-| `search_symbols` | Symbols whose name contains a query, in every repository you can see |
-| `describe_symbol` | A symbol's signature, documentation, package and definitions |
-| `find_references` | Who references a symbol, per file and by location (optionally not in one repository) |
-| `find_implementations` | Implementations and overrides, at any depth |
-| `symbols_at` | The symbols on a line of an indexed file: how to go from code to a symbol |
-| `read_file`, `list_files` | Files of other repositories at an indexed commit |
-| `list_repositories` | What is indexed |
+`horizon mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout. It
+gives Claude Code, or any other MCP client, the same cross-repository index as tools
+([ADR 0011](docs/adr/0011-mcp-server.md)). It uses the session that `horizon login`
+stores.
 
 ```sh
 horizon login --url https://horizon.example.com
 claude mcp add horizon -- horizon mcp             # Claude Code; other clients: run `horizon mcp`
 ```
 
-Symbols are SCIP symbol strings, lines and columns are 1-based. The tools are defined in
-[`horizon-tools.smithy`](modules/mcp/src/main/smithy/horizon-tools.smithy); their
-documentation there is the description the model reads.
+| Tool | What it answers |
+| --- | --- |
+| `search_symbols` | Symbols whose name contains a query, in every repository you can see |
+| `describe_symbol` | A symbol's signature, documentation, package and definitions |
+| `find_references` | Who references a symbol, per file and by location, optionally leaving out one repository |
+| `find_implementations` | Implementations and overrides, at any depth |
+| `symbols_at` | The symbols on a line of an indexed file, which is how to get from code to a symbol |
+| `read_file`, `list_files` | Files of other repositories at an indexed commit |
+| `list_repositories` | What is indexed |
 
-## Container image
+When started inside a git checkout, calls about that repository without a `revision` are
+answered from its newest indexed ancestor, with line numbers mapped to your checkout.
+Symbols are SCIP symbol strings, and lines and columns are 1-based. The tools are defined
+in [`horizon-tools.smithy`](modules/mcp/src/main/smithy/horizon-tools.smithy). Their doc
+comments there are the descriptions the model reads.
 
-One image serves both roles; the command picks one. Configuration is the `HORIZON_*`
-environment variables below.
+### 5. The GraphQL API
+
+`/api/graphql` serves navigation (repositories, snapshots, file trees and text,
+occurrences, definition/references/implementations/hover by position, symbol search,
+unprovided packages) and the ingest control plane. `/graphiql` is the explorer. The
+schema is described in [spec §6](docs/spec.md#6-graphql-api).
+
+Only signed-in users may send ad-hoc queries, and those are rate-limited. Everything else
+must be a persisted query, and CI tokens may only call the upload fields. Query depth,
+field count and cost are limited.
+
+### Access control
+
+Every query checks access in SQL, including the counts, so a reference count never
+reveals that a hidden repository exists. Everyone sees `public` and `internal`
+repositories. A signed-in user also sees the `private` repositories GHE lets them read.
+Horizon asks GHE (`/user/repos`) as that user and caches the answer for 5 minutes, so a
+revoked grant can stay visible that long. If GHE can't be reached, private repositories
+are hidden. CI tokens see only the jobs of the repository they upload for.
+
+To index a private repository, upload it with `--visibility private`, and make sure
+`HORIZON_GIT_TOKEN` can clone it.
+
+## Deployment
+
+### Container image
+
+One image serves both roles, and the command picks one. Configuration is the
+`HORIZON_*` environment variables below.
 
 ```sh
 podman build -t horizon .                     # or docker build (uses BuildKit cache mounts)
@@ -138,24 +225,24 @@ podman run -d --env-file horizon.env \
 podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/name
 ```
 
-- **Persist `/var/lib/horizon/mirrors`** (the bare git mirrors, `HORIZON_GIT_MIRROR_ROOT`);
-  both roles read it, so in a multi-host deployment it must be shared or each host
-  re-clones. Losing it costs a re-clone, not data.
-- Distroless base with a jlinked JVM (~200 MB, about half of it the app's jars): no
-  shell, so `podman exec … sh` won't work, and JVM flags go in `JDK_JAVA_OPTIONS`
-  (default `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`; the JVM echoes it as
-  a `NOTE: Picked up …` line on startup).
-- Runs as distroless's `nonroot`, uid/gid `65532`; a bind-mounted mirror directory must be
-  writable by it (named volumes inherit the ownership from the image).
-- A GHE behind a private CA needs its certificate in a truststore mounted into the
-  container, plus `-Djavax.net.ssl.trustStore=…` in `JDK_JAVA_OPTIONS`.
+- **Persist `/var/lib/horizon/mirrors`** (the bare git mirrors, `HORIZON_GIT_MIRROR_ROOT`).
+  Both roles read it, so a multi-host deployment must share it, or each host clones the
+  repositories again. Losing it costs a re-clone, not data.
+- The base is distroless with a jlinked JVM (~200 MB, about half of it the app's jars).
+  There is no shell, so `podman exec … sh` won't work. JVM flags go in
+  `JDK_JAVA_OPTIONS` (default `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`).
+  The JVM echoes them as a `NOTE: Picked up …` line on startup.
+- The image runs as distroless's `nonroot` user, uid/gid `65532`. A bind-mounted mirror
+  directory must be writable by it. Named volumes inherit the ownership from the image.
+- If your GHE uses a private CA, mount a truststore with its certificate into the
+  container and add `-Djavax.net.ssl.trustStore=…` to `JDK_JAVA_OPTIONS`.
 - Probes: `GET /healthz` (liveness) and `GET /readyz` (Postgres reachable) on the api.
-  The image has no `HEALTHCHECK`; leave that to the orchestrator.
+  The image has no `HEALTHCHECK`, so leave that to the orchestrator.
 - Both roles exit promptly on SIGTERM.
-- Outside a container, `sbt cli/stage` produces a launcher with the same classpath at
+- Outside a container, `sbt cli/stage` builds a launcher with the same classpath at
   `target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon`.
 
-## Key Environment Variables
+### Configuration
 
 | Variable | Role | Default |
 |---|---|---|
@@ -169,6 +256,57 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
+
+## Development
+
+```sh
+nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage
+sbt test             # unit, schema (Postgres 16), S3 (Garage v2) and end-to-end suites
+sbt formatAll        # scalafmt + scalafix (run before committing)
+```
+
+The devShell is required. The schema suites boot a throwaway PostgreSQL 16 cluster with
+`initdb`/`pg_ctl`, and the object-store suite boots a throwaway Garage v2 server. They
+fail rather than skip when the binaries are missing.
+
+To run Horizon locally, start Postgres and Garage with [compose.yaml](compose.yaml)
+(`docker compose up -d`), then inside `nix develop`:
+
+```sh
+sbt "cli/run worker"
+sbt "cli/run api"
+sbt "cli/run repo register --repo org/name --clone-url ... --visibility public"
+sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
+sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --clone-url ... --commit $SHA --ref refs/heads/main --wait"
+```
+
+### How it is built
+
+Every navigation query is a one-hop index lookup, so storage is PostgreSQL plus object
+storage, with no graph database. For each symbol, Postgres holds the definitions and one
+row per (symbol, file). Each file's full list of occurrences sits in S3 as a
+zstd-compressed blob that is fetched only when the file is opened. The worker streams an
+uploaded index one document at a time, so memory grows with the largest file, not with
+the index. It makes the finished snapshot visible in a single transaction, so readers
+never see a half-written one. File contents come from bare git mirrors read with JGit.
+
+| Module | What it is |
+|---|---|
+| `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and `symbol_hash` / `symbol_key` ([spec §2](docs/spec.md#2-domain-model)) |
+| `modules/scip-index` | Streaming reader for an aggregated `index.scip`, one document at a time, never the whole file *(notes §1, §6)* |
+| `modules/db` | Flyway schema migrations, surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
+| `modules/occurrence-blob` | The stored format for a file's occurrences: per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |
+| `modules/git` | Bare git mirrors read with JGit, with optional HTTP token auth (`GitCredentials`) *(spec §3, notes §4)* |
+| `modules/object-store` | Occurrence blobs and raw uploads over S3 (tested against a real Garage), including presigned PUTs and bucket lifecycle provisioning *(spec §3, §6)* |
+| `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
+| `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
+| `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, and Argon2id scoped upload tokens *(spec §5)* |
+| `modules/api-queries` | The GraphQL documents `horizon lsp` and `horizon mcp` send by hash. The api registers them and checks them against the schema *(ADR 0010, 0011)* |
+| `modules/api-client` | The client side of the API: persisted-query requests, the stored `hzs_` session, and the user's checkout read with JGit *(ADR 0010, 0011)* |
+| `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
+| `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server, with the LSP model from lsp-smithy *(ADR 0010, 0012)* |
+| `modules/mcp` | The MCP server: the same navigation as tools for coding agents, defined in Smithy *(ADR 0011)* |
+| `modules/cli` | The single `horizon` binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
 
 ## Documents
 

@@ -9,14 +9,17 @@ import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
-import horizon.api.{Bridge, ImplementationsArgs, Pagination}
+import horizon.api.{Bridge, ImplementationsArgs, Pagination, RepoAccess}
 import horizon.db.{Codecs, SymbolId}
 import horizon.scip.Digest128
 
 final case class ImplementorsPage(page: List[SymbolId], hasMore: Boolean)
 
-final case class SymbolImplementationsRequest(symbolKey: Digest128, args: ImplementationsArgs)
-    extends Request[Throwable, ImplementorsPage]
+final case class SymbolImplementationsRequest(
+    symbolKey: Digest128,
+    args: ImplementationsArgs,
+    access: RepoAccess
+) extends Request[Throwable, ImplementorsPage]
 
 /** `Symbol.implementations` (spec §3, §6): transitive type-hierarchy walk over
   * `symbol_relationship` (`is_implementation` bit) via a Postgres recursive CTE joined on
@@ -43,10 +46,10 @@ object SymbolImplementationsDataSource {
   ): IO[Map[SymbolImplementationsRequest, ImplementorsPage]] =
     pool.use { session =>
       requests
-        .groupBy(_.args)
+        .groupBy(request => (request.args, request.access))
         .toList
-        .traverse { case (args, group) =>
-          resolveGroup(session, args, group.map(_.symbolKey).distinct)
+        .traverse { case ((args, access), group) =>
+          resolveGroup(session, args, access, group.map(_.symbolKey).distinct)
         }
         .map(_.flatten.toMap)
     }
@@ -54,6 +57,7 @@ object SymbolImplementationsDataSource {
   private def resolveGroup(
       session: Session[IO],
       args: ImplementationsArgs,
+      access: RepoAccess,
       keys: List[Digest128]
   ): IO[List[(SymbolImplementationsRequest, ImplementorsPage)]] = {
     val pageSize = Pagination.pageSize(args.first)
@@ -64,6 +68,8 @@ object SymbolImplementationsDataSource {
         .execute(Statements.implementors(keys.size))(
           (
             keys,
+            access,
+            access,
             after,
             args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name)),
             pageSize + 1
@@ -73,7 +79,7 @@ object SymbolImplementationsDataSource {
           val byRootKey = rows.groupMap(_._1)(_._2)
           keys.map { key =>
             val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
-            SymbolImplementationsRequest(key, args) -> ImplementorsPage(page, hasMore)
+            SymbolImplementationsRequest(key, args, access) -> ImplementorsPage(page, hasMore)
           }
         }
   }
@@ -84,11 +90,12 @@ object SymbolImplementationsDataSource {
     // Postgres recursive CTE handles adequately at the depths real Java hierarchies reach").
     // Bounded at depth 32 and cycle-checked via `visited` so malformed/cyclic edges can
     // never loop infinitely. An implementor is kept if any repository other than the
-    // excluded one declares the edge — the walk itself goes through every repository, so
-    // excluding one never cuts a hierarchy that passes through it.
-    def implementors(
-        size: Int
-    ): skunk.Query[(List[Digest128], Long, ExcludedRepository, Int), (Digest128, SymbolId)] =
+    // excluded one declares the edge — the walk itself goes through every repository the
+    // viewer can read, so excluding one never cuts a hierarchy that passes through it.
+    def implementors(size: Int): skunk.Query[
+      (List[Digest128], RepoAccess, RepoAccess, Long, ExcludedRepository, Int),
+      (Digest128, SymbolId)
+    ] =
       sql"""WITH RECURSIVE seed AS (
               SELECT DISTINCT symbol_key AS root_key
                 FROM symbol
@@ -105,7 +112,7 @@ object SymbolImplementationsDataSource {
                 JOIN symbol to_sym ON to_sym.symbol_key = seed.root_key
                 JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
                 JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
-                JOIN repo r ON r.id = s.repo_id AND r.visibility <> 'private'
+                JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
                 JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
                WHERE from_sym.symbol_key <> seed.root_key
               UNION ALL
@@ -119,7 +126,7 @@ object SymbolImplementationsDataSource {
                 JOIN symbol to_sym ON to_sym.symbol_key = walk.current_key
                 JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
                 JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
-                JOIN repo r ON r.id = s.repo_id AND r.visibility <> 'private'
+                JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
                 JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
                WHERE walk.depth < 32
                  AND NOT (from_sym.symbol_key = ANY(walk.visited))

@@ -107,7 +107,11 @@ object SymbolResolver {
     metaQuery(global, env).flatMap {
       case None      => ZQuery.succeed(None)
       case Some(row) =>
-        env.definitionDataSource.query(DefinitionRequest(row.id, global.origin.map(_.snapshotId)))
+        ViewerContext.access.flatMap(access =>
+          env.definitionDataSource.query(
+            DefinitionRequest(row.id, global.origin.map(_.snapshotId), access)
+          )
+        )
     }
 
   private def fromGlobal(global: SymbolHandle.Global, env: Env): Symbol = {

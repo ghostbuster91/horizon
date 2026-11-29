@@ -27,12 +27,14 @@ object OperationalRoutesSuite extends SimpleIOSuite {
   private val user1 = ViewerContext(
     RequestIdentity.Human(
       AuthenticatedSession(UserId(101L), "alice", "tok-1", Nil, Instant.MAX)
-    )
+    ),
+    RepoAccess.publicOnly
   )
   private val user2 = ViewerContext(
     RequestIdentity.Human(
       AuthenticatedSession(UserId(202L), "bob", "tok-2", Nil, Instant.MAX)
-    )
+    ),
+    RepoAccess.publicOnly
   )
 
   private def runZio[A](task: Task[A]): IO[A] =

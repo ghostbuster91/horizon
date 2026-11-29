@@ -307,7 +307,7 @@ retention for its releases.
   optional, because indexes carry no source text *(notes §4)*. This is the only
   stateful non-Postgres component — size the volume and schedule fetches deliberately.
 - **No Redis in v1.** Sessions live in Postgres (so they're revocable), the ACL cache
-  is in-process (Caffeine). Add Redis when we run more than a couple of API replicas.
+  is in-process (a `Ref` per API process, ADR 0013). Add Redis when we run more than a couple of API replicas.
 
 ---
 
@@ -389,9 +389,8 @@ hashes, bound to an explicit repo set, with an expiry.
 - **`repo.visibility` short-circuits the common case.** `public` and `internal` repos
   need no per-user check at all, and in an enterprise that is most of the traffic.
 - **For private repos**, resolve the viewer's accessible-repo set once per request via
-  the GHE GraphQL API (`viewer.repositories`), cached ~5 minutes per user, then filter
-  locally. Single-repo checks fall back to
-  `GET /repos/{owner}/{repo}/collaborators/{user}/permission`.
+  the GHE REST API (`GET /user/repos?visibility=private`), cached ~5 minutes per user,
+  then filter in SQL against the resulting repo ids (ADR 0013).
 - **Filtering happens in SQL, not after.** This includes counts: reporting
   "847 references" to a viewer who may only see three of them is itself a disclosure.
 - **Unknown or expired ACL state denies.** A GHE outage makes Horizon show less, never

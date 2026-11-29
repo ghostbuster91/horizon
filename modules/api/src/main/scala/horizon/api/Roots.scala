@@ -86,21 +86,26 @@ object Roots {
       case None       => ZQuery.succeed(None)
       case Some(hash) =>
         // Spec §5: never confirm the existence of a symbol that lives exclusively in
-        // private or non-ready snapshots.
-        ZQuery
-          .fromZIO(Bridge.task(isVisibleSymbol(env, hash))(using env.resources.ioRuntime))
-          .map {
-            case true  => Some(SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env))
-            case false => None
-          }
+        // snapshots the viewer cannot read, or that are not ready.
+        ViewerContext.access.flatMap { access =>
+          ZQuery
+            .fromZIO(Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.ioRuntime))
+            .map {
+              case true =>
+                Some(SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env))
+              case false => None
+            }
+        }
     }
   }
 
-  private def isVisibleSymbol(env: Env, hash: Digest128): IO[Boolean] =
-    env.resources.pool.use(session => session.unique(SymbolVisibilityStatements.isVisible)(hash))
+  private def isVisibleSymbol(env: Env, access: RepoAccess, hash: Digest128): IO[Boolean] =
+    env.resources.pool.use(session =>
+      session.unique(SymbolVisibilityStatements.isVisible)((hash, access, access))
+    )
 
   private object SymbolVisibilityStatements {
-    val isVisible: skunk.Query[Digest128, Boolean] =
+    val isVisible: skunk.Query[(Digest128, RepoAccess, RepoAccess), Boolean] =
       sql"""SELECT EXISTS (
               SELECT 1
                 FROM symbol sym
@@ -113,7 +118,7 @@ object Roots {
                        JOIN repo r ON r.id = s.repo_id
                       WHERE d.symbol_id = sym.id
                         AND s.status = 'ready'
-                        AND r.visibility <> 'private'
+                        AND ${RepoAccess.visible("r")}
                    )
                    OR EXISTS (
                      SELECT 1
@@ -122,7 +127,7 @@ object Roots {
                        JOIN repo r ON r.id = s.repo_id
                       WHERE sd.symbol_id = sym.id
                         AND s.status = 'ready'
-                        AND r.visibility <> 'private'
+                        AND ${RepoAccess.visible("r")}
                    )
                  )
             )"""

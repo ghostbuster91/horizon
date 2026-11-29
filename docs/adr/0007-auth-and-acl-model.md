@@ -1,6 +1,6 @@
 # 0007: GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits
 
-- **Status**: Accepted
+- **Status**: Accepted (item 3's private-repository check superseded by [0013](0013-private-repository-access.md))
 - **Date**: 2026-11-25
 
 ## Context

@@ -1,5 +1,7 @@
 package horizon.api
 
+import zio.query.ZQuery
+
 import horizon.auth.AuthenticatedSession
 
 /** Who is asking, as extracted from one incoming HTTP request — a cookie for a human, a
@@ -22,8 +24,11 @@ enum RequestIdentity {
   * they do not vary per request, only the identity does. Keeping `R` to exactly what
   * varies is what lets `caliban.Http4sAdapter.provideSomeLayerFromRequest` build it fresh
   * per request without smuggling connection-pool lifetime through a `ZLayer`.
+  *
+  * `access` is resolved with the identity, before any resolver runs, so every resolver
+  * filters against one fixed answer for the whole request.
   */
-final case class ViewerContext(identity: RequestIdentity) {
+final case class ViewerContext(identity: RequestIdentity, access: RepoAccess) {
 
   /** Spec §6's operational rule: "persisted queries for the frontend; ad-hoc queries only
     * for authenticated humans, at a lower rate limit." Enforced in [[GraphQLApi]].
@@ -32,4 +37,11 @@ final case class ViewerContext(identity: RequestIdentity) {
     case RequestIdentity.Human(_) => true
     case _                        => false
   }
+}
+
+object ViewerContext {
+
+  /** The request's [[RepoAccess]], for a resolver to pass into its SQL. */
+  val access: ZQuery[ViewerContext, Nothing, RepoAccess] =
+    ZQuery.serviceWith[ViewerContext](_.access)
 }

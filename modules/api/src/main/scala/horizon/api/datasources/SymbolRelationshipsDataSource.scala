@@ -9,7 +9,7 @@ import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
-import horizon.api.Bridge
+import horizon.api.{Bridge, RepoAccess}
 import horizon.db.{Codecs, SnapshotId, SymbolId}
 import horizon.scip.Digest128
 
@@ -22,7 +22,8 @@ final case class RelationshipRow(hash: Digest128, text: String, flags: Int)
 
 final case class SymbolRelationshipsRequest(
     symbolId: SymbolId,
-    snapshotId: Option[SnapshotId]
+    snapshotId: Option[SnapshotId],
+    access: RepoAccess
 ) extends Request[Throwable, List[RelationshipRow]]
 
 object SymbolRelationshipsDataSource {
@@ -43,12 +44,14 @@ object SymbolRelationshipsDataSource {
   ): IO[Map[SymbolRelationshipsRequest, List[RelationshipRow]]] =
     pool.use { session =>
       requests
-        .groupBy(_.snapshotId)
+        .groupBy(request => (request.snapshotId, request.access))
         .toList
-        .traverse { case (snapshotId, group) =>
+        .traverse { case ((snapshotId, access), group) =>
           val ids = group.map(_.symbolId).distinct
-          fetchGroup(session, snapshotId, ids).map { byId =>
-            ids.map(id => SymbolRelationshipsRequest(id, snapshotId) -> byId.getOrElse(id, Nil))
+          fetchGroup(session, snapshotId, access, ids).map { byId =>
+            ids.map(id =>
+              SymbolRelationshipsRequest(id, snapshotId, access) -> byId.getOrElse(id, Nil)
+            )
           }
         }
         .map(_.flatten.toMap)
@@ -57,6 +60,7 @@ object SymbolRelationshipsDataSource {
   private def fetchGroup(
       session: Session[IO],
       snapshotId: Option[SnapshotId],
+      access: RepoAccess,
       ids: List[SymbolId]
   ): IO[Map[SymbolId, List[RelationshipRow]]] =
     if ids.isEmpty then IO.pure(Map.empty)
@@ -64,11 +68,11 @@ object SymbolRelationshipsDataSource {
       snapshotId match {
         case Some(snapshot) =>
           session
-            .execute(Statements.relationshipsInSnapshot(ids.size))((snapshot, ids))
+            .execute(Statements.relationshipsInSnapshot(ids.size))((snapshot, ids, access))
             .map(_.groupMap(_._1)(_._2))
         case None =>
           session
-            .execute(Statements.relationshipsGlobal(ids.size))(ids)
+            .execute(Statements.relationshipsGlobal(ids.size))((ids, access))
             .map(_.groupMap(_._1)(_._2))
       }
 
@@ -81,7 +85,7 @@ object SymbolRelationshipsDataSource {
 
     def relationshipsInSnapshot(
         size: Int
-    ): skunk.Query[(SnapshotId, List[SymbolId]), (SymbolId, RelationshipRow)] =
+    ): skunk.Query[(SnapshotId, List[SymbolId], RepoAccess), (SymbolId, RelationshipRow)] =
       sql"""SELECT from_symbol_id, symbol_hash, symbol_text, flags
               FROM (
                 SELECT sr.from_symbol_id, sym.symbol_hash, sym.symbol_text, sr.flags::int AS flags,
@@ -94,13 +98,15 @@ object SymbolRelationshipsDataSource {
                   JOIN repo r ON r.id = s.repo_id
                  WHERE sr.snapshot_id = ${Codecs.snapshotId}
                    AND sr.from_symbol_id IN (${Codecs.symbolId.list(size)})
-                   AND s.status = 'ready' AND r.visibility <> 'private'
+                   AND s.status = 'ready' AND ${RepoAccess.visible("r")}
               ) ranked
              WHERE rn <= 200
              ORDER BY from_symbol_id, symbol_hash"""
         .query(rowDecoder)
 
-    def relationshipsGlobal(size: Int): skunk.Query[List[SymbolId], (SymbolId, RelationshipRow)] =
+    def relationshipsGlobal(
+        size: Int
+    ): skunk.Query[(List[SymbolId], RepoAccess), (SymbolId, RelationshipRow)] =
       sql"""SELECT from_symbol_id, symbol_hash, symbol_text, flags
               FROM (
                 SELECT from_symbol_id, symbol_hash, symbol_text, flags,
@@ -115,7 +121,7 @@ object SymbolRelationshipsDataSource {
                       JOIN snapshot s ON s.id = sr.snapshot_id
                       JOIN repo r ON r.id = s.repo_id
                      WHERE sr.from_symbol_id IN (${Codecs.symbolId.list(size)})
-                       AND s.status = 'ready' AND r.visibility <> 'private'
+                       AND s.status = 'ready' AND ${RepoAccess.visible("r")}
                      GROUP BY sr.from_symbol_id, sym.id, sym.symbol_hash, sym.symbol_text
                   ) grouped
               ) ranked

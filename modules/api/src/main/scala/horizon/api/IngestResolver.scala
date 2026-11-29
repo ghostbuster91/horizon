@@ -153,7 +153,7 @@ object IngestResolver {
                } yield loaded
              }
       result <- job match {
-                  case Some(row) => IO.pure(toJob(row, allowPrivateSnapshot = true, env))
+                  case Some(row) => IO.pure(toJob(row, env))
                   case None      =>
                     IO.raiseError(GraphQLError("ingest job vanished immediately after creation"))
                 }
@@ -269,12 +269,15 @@ object IngestResolver {
             case Some(row) =>
               identity match {
                 case RequestIdentity.Human(_) =>
-                  if row.repoVisibility == Visibility.Private then IO.pure(None)
-                  else IO.pure(Some(toJob(row, allowPrivateSnapshot = false, env)))
+                  IO.pure(
+                    Option.when(viewer.access.allows(row.repoId, row.repoVisibility))(
+                      toJob(row, env)
+                    )
+                  )
                 case bearer: RequestIdentity.Bearer =>
                   val expected = s"${row.repoOrg}/${row.repoName}"
                   authorizeCi(env, session, bearer, Some(row.repoId), expected).attempt.map {
-                    case Right(_) => Some(toJob(row, allowPrivateSnapshot = true, env))
+                    case Right(_) => Some(toJob(row, env))
                     case Left(_)  => None
                   }
                 case RequestIdentity.Anonymous => IO.pure(None)
@@ -286,12 +289,15 @@ object IngestResolver {
   private def loadJobRow(session: skunk.Session[IO], id: IngestJobId): IO[Option[JobRow]] =
     session.option(Statements.byId)(id)
 
-  private def toJob(row: JobRow, allowPrivateSnapshot: Boolean, env: Env): IngestJob =
+  /** The job's snapshot is in the job's repository, so whoever may read the job may read
+    * the snapshot: neither caller of this needs a second check.
+    */
+  private def toJob(row: JobRow, env: Env): IngestJob =
     IngestJob(
       id = row.id.value.toString,
       status = Mappings.jobStatus(row.status),
       snapshot = row.snapshotId.fold(ZQuery.succeed(Option.empty[Snapshot]))(
-        snapshotOf(_, row.repoId, allowPrivateSnapshot, env)
+        snapshotOf(_, row.repoId, env)
       ),
       documentsIngested = row.documentsIngested,
       attempts = row.attempts,
@@ -303,13 +309,10 @@ object IngestResolver {
   private def snapshotOf(
       id: SnapshotId,
       repoId: RepoId,
-      allowPrivateSnapshot: Boolean,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
     ZQuery.fromZIO(
-      Bridge.task(fetchSnapshotById(env, id, repoId, allowPrivateSnapshot))(using
-        env.resources.ioRuntime
-      )
+      Bridge.task(fetchSnapshotById(env, id, repoId))(using env.resources.ioRuntime)
     )
 
   private final case class FullSnapshotRow(
@@ -330,14 +333,10 @@ object IngestResolver {
   private def fetchSnapshotById(
       env: Env,
       id: SnapshotId,
-      repoId: RepoId,
-      allowPrivateSnapshot: Boolean
-  ): IO[Option[Snapshot]] = {
-    val query =
-      if allowPrivateSnapshot then Statements.readySnapshotByIdForRepo
-      else Statements.visibleReadySnapshotByIdForRepo
+      repoId: RepoId
+  ): IO[Option[Snapshot]] =
     env.resources.pool
-      .use(session => session.option(query)((id, repoId)))
+      .use(session => session.option(Statements.readySnapshotByIdForRepo)((id, repoId)))
       .map(_.map { row =>
         SnapshotResolver.build(
           SnapshotRow(
@@ -357,7 +356,6 @@ object IngestResolver {
           env
         )
       })
-  }
 
   private object Statements {
     val findRepoId: skunk.Query[(String, String), RepoId] =
@@ -448,16 +446,6 @@ object IngestResolver {
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}
                AND s.status = 'ready'"""
-        .query(fullSnapshotDecoder)
-
-    val visibleReadySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
-      sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
-                   s.commit_sha, s.ref, s.kind, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
-              FROM snapshot s JOIN repo r ON r.id = s.repo_id
-             WHERE s.id = ${Codecs.snapshotId}
-               AND s.repo_id = ${Codecs.repoId}
-               AND s.status = 'ready'
-               AND r.visibility <> 'private'"""
         .query(fullSnapshotDecoder)
   }
 }
