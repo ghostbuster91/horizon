@@ -5,20 +5,24 @@ import cats.syntax.all.*
 import io.circe.syntax.*
 import io.circe.{ACursor, Decoder, Json, JsonObject}
 
-import horizon.client.GraphQLClient
-import horizon.client.GraphQLClient.{at, decode, decodeAt}
+import horizon.client.GraphQLClient.{at, decode}
+import horizon.client.{GraphQLClient, LineMap, RepoSlug}
 import horizon.mcp.tools.*
-import horizon.queries.McpQueries
+import horizon.queries.{McpQueries, PersistedQuery}
 
 /** A tool call the model got wrong: a malformed argument, or something that does not
   * exist. Its message is what the model reads, so it says what to do instead.
   */
 final case class ToolInputError(message: String) extends RuntimeException(message)
 
-/** The tools of `horizon-tools.smithy` over Horizon's GraphQL API, one persisted query in
-  * [[McpQueries]] each (two for nothing). Horizon numbers lines and characters from 0 with
-  * end-exclusive ranges; the tools number both from 1 with inclusive ends, as the files the
-  * model reads elsewhere are numbered, and every conversion happens here.
+/** The tools of `horizon-tools.smithy` over Horizon's GraphQL API, through the persisted
+  * queries of [[McpQueries]]. Horizon numbers lines and characters from 0 with end-exclusive
+  * ranges; the tools number both from 1 with inclusive ends, as the files the model reads
+  * elsewhere are numbered, and every conversion happens here.
+  *
+  * With a [[Checkout]], a call about its repository with no `revision` is answered from the
+  * newest indexed ancestor of its `HEAD`, and the lines of `at` and `symbols_at` are the
+  * checkout's, translated to the indexed file's and back (ADR 0011).
   */
 object AgentTools {
 
@@ -31,7 +35,7 @@ object AgentTools {
   /** read_file's default window, as much as an agent's own file reader returns at once. */
   val DefaultReadLines: Int = 2000
 
-  def instance(graphql: GraphQLClient[IO]): HorizonTools[IO] =
+  def instance(graphql: GraphQLClient[IO], checkout: Option[Checkout[IO]]): HorizonTools[IO] =
     new HorizonTools[IO] {
 
       def searchSymbols(query: String, limit: Int): IO[SearchSymbolsOutput] =
@@ -45,27 +49,29 @@ object AgentTools {
           )
           .map(SearchSymbolsOutput(_))
 
-      def describeSymbol(symbol: String): IO[DescribeSymbolOutput] =
-        graphql
-          .run(McpQueries.Symbol, JsonObject("text" -> symbol.asJson))
-          .flatMap(data => decodeAt[DescribeSymbolOutput](at(data, "symbol")))
-          .flatMap(_.liftTo[IO](unknownSymbol(symbol)))
+      def describeSymbol(
+          symbol: Option[String],
+          at: Option[FilePosition]
+      ): IO[DescribeSymbolOutput] =
+        target(symbol, at)
+          .flatMap(symbolOf(_, McpQueries.Symbol, McpQueries.SymbolAt, JsonObject.empty))
+          .flatMap(decode[DescribeSymbolOutput])
 
       def findReferences(
-          symbol: String,
           limit: Int,
+          symbol: Option[String],
+          at: Option[FilePosition],
           excludeRepository: Option[String]
       ): IO[FindReferencesOutput] =
-        exclusion(excludeRepository).flatMap { exclude =>
+        (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
           val cap = limit.max(1).min(MaxLocations)
           def loop(
               after: Option[String],
               files: Vector[FileReferenceCount],
               locations: Vector[Location]
           ): IO[FindReferencesOutput] =
-            graphql
-              .run(McpQueries.References, symbolPage(symbol, after, exclude))
-              .flatMap(data => connection(data, symbol, "references"))
+            symbolOf(named, McpQueries.References, McpQueries.ReferencesAt, page(after, exclude))
+              .map(_.downField("references"))
               .flatMap { refs =>
                 for {
                   totalCount <- decode[Int](refs.downField("totalCount"))
@@ -107,16 +113,21 @@ object AgentTools {
       }
 
       def findImplementations(
-          symbol: String,
           limit: Int,
+          symbol: Option[String],
+          at: Option[FilePosition],
           excludeRepository: Option[String]
       ): IO[FindImplementationsOutput] =
-        exclusion(excludeRepository).flatMap { exclude =>
+        (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
           val cap                                                                               = limit.max(1).min(MaxLocations)
           def loop(after: Option[String], acc: Vector[Location]): IO[FindImplementationsOutput] =
-            graphql
-              .run(McpQueries.Implementations, symbolPage(symbol, after, exclude))
-              .flatMap(data => connection(data, symbol, "implementations"))
+            symbolOf(
+              named,
+              McpQueries.Implementations,
+              McpQueries.ImplementationsAt,
+              page(after, exclude)
+            )
+              .map(_.downField("implementations"))
               .flatMap { impls =>
                 (decode[List[Location]](impls.downField("nodes")), nextPage(impls)).flatMapN {
                   (nodes, next) =>
@@ -153,18 +164,99 @@ object AgentTools {
           _ <- ToolInputError(s"at most $MaxSymbolLines lines in one call")
                  .raiseError[IO, Unit]
                  .whenA(last - line >= MaxSymbolLines)
+          answer <- answering(repo, revision)
+          out    <- answer.checkout match {
+                   case None =>
+                     occurrences(repo, answer.revision, path, line - 1, last - 1).map {
+                       (commit, release, found) =>
+                         SymbolsAtOutput(commit, checkout = false, release, found)
+                     }
+                   case Some(local) =>
+                     lineMap(local, repo, answer.revision, path).flatMap { (commit, map) =>
+                       val indexed = (line - 1 to last - 1).flatMap(map.toSnapshot)
+                       if indexed.isEmpty then IO.raiseError(changedLines(path, line, last, commit))
+                       else
+                         occurrences(repo, Some(commit), path, indexed.min, indexed.max).map {
+                           (commit, release, found) =>
+                             val onDisk = found
+                               .flatMap(onCheckout(map, _))
+                               .filter(o => o.line >= line && o.line <= last)
+                             SymbolsAtOutput(commit, checkout = true, release, onDisk)
+                         }
+                     }
+                 }
+        } yield out
+      }
+
+      /** The occurrences on the 0-based `[first, last]`, with the commit and whether it is a
+        * release.
+        */
+      private def occurrences(
+          repo: RepoSlug,
+          revision: Option[String],
+          path: String,
+          first: Int,
+          last: Int
+      ): IO[(String, Boolean, List[Occurrence])] =
+        for {
           data <- graphql.run(
                     McpQueries.Occurrences,
                     fileVars(repo, revision, path)
-                      .add("startLine", (line - 1).asJson)
-                      .add("endLine", (last - 1).asJson)
+                      .add("startLine", first.asJson)
+                      .add("endLine", last.asJson)
                   )
-          snapshot <- snapshotOf(data, repository, revision)
+          snapshot <- snapshotOf(data, repo.render, revision)
           commit   <- decode[String](snapshot.downField("commitSha"))
-          document <- at(snapshot, "document").liftTo[IO](noFile(repository, path, commit))
+          kind     <- decode[String](snapshot.downField("kind"))
+          document <- at(snapshot, "document").liftTo[IO](noFile(repo.render, path, commit))
           found    <- decode[List[Occurrence]](document.downField("occurrences"))
-        } yield SymbolsAtOutput(commit, found.filterNot(_.symbol.startsWith("local ")))
-      }
+        } yield (commit, kind == "RELEASE", found.filterNot(_.symbol.startsWith("local ")))
+
+      /** Which commit a call about `repo` at `revision` is answered from: the checkout's
+        * newest indexed ancestor when `repo` is the checkout's and no revision is named, the
+        * default branch when none of its ancestry is indexed.
+        */
+      private def answering(repo: RepoSlug, revision: Option[String]): IO[Answering] =
+        checkout.filter(local => revision.isEmpty && local.repository.sameAs(repo)) match {
+          case None        => IO.pure(Answering(revision, None))
+          case Some(local) => nearest(local).map(Answering(_, Some(local)))
+        }
+
+      private def nearest(local: Checkout[IO]): IO[Option[String]] =
+        local.ancestry.flatMap {
+          case Nil     => IO.none
+          case commits =>
+            graphql
+              .run(
+                McpQueries.NearestSnapshot,
+                JsonObject(
+                  "owner"   -> local.repository.owner.asJson,
+                  "name"    -> local.repository.name.asJson,
+                  "commits" -> commits.asJson
+                )
+              )
+              .flatMap(data =>
+                at(data, "repository", "nearestSnapshot", "commitSha").traverse(decode[String])
+              )
+        }
+
+      /** The commit the indexed `path` was read at, and the map from the checkout's file to
+        * it; the identity when the file is not on disk.
+        */
+      private def lineMap(
+          local: Checkout[IO],
+          repo: RepoSlug,
+          revision: Option[String],
+          path: String
+      ): IO[(String, LineMap)] =
+        for {
+          data     <- graphql.run(McpQueries.FileText, fileVars(repo, revision, path))
+          snapshot <- snapshotOf(data, repo.render, revision)
+          commit   <- decode[String](snapshot.downField("commitSha"))
+          document <- at(snapshot, "document").liftTo[IO](noFile(repo.render, path, commit))
+          text     <- decode[String](document.downField("text"))
+          onDisk   <- local.read(path)
+        } yield (commit, onDisk.fold(LineMap.identity)(LineMap.between(text, _)))
 
       def readFile(
           repository: String,
@@ -175,8 +267,9 @@ object AgentTools {
       ): IO[ReadFileOutput] =
         for {
           repo     <- slug(repository)
-          data     <- graphql.run(McpQueries.FileText, fileVars(repo, revision, path))
-          snapshot <- snapshotOf(data, repository, revision)
+          answer   <- answering(repo, revision)
+          data     <- graphql.run(McpQueries.FileText, fileVars(repo, answer.revision, path))
+          snapshot <- snapshotOf(data, repository, answer.revision)
           commit   <- decode[String](snapshot.downField("commitSha"))
           document <- at(snapshot, "document").liftTo[IO](noFile(repository, path, commit))
           text     <- decode[String](document.downField("text"))
@@ -201,20 +294,69 @@ object AgentTools {
           revision: Option[String]
       ): IO[ListFilesOutput] =
         for {
-          repo <- slug(repository)
-          data <- graphql.run(
+          repo   <- slug(repository)
+          answer <- answering(repo, revision)
+          data   <- graphql.run(
                     McpQueries.Tree,
                     JsonObject(
                       "owner"    -> repo.owner.asJson,
                       "name"     -> repo.name.asJson,
-                      "revision" -> revision.asJson,
+                      "revision" -> answer.revision.asJson,
                       "path"     -> path.map(_.stripPrefix("/")).filter(_.nonEmpty).asJson
                     )
                   )
-          snapshot <- snapshotOf(data, repository, revision)
+          snapshot <- snapshotOf(data, repository, answer.revision)
           commit   <- decode[String](snapshot.downField("commitSha"))
           entries  <- decode[List[TreeEntry]](snapshot.downField("tree"))
         } yield ListFilesOutput(commit, entries)
+
+      def findFiles(
+          repository: String,
+          query: String,
+          limit: Int,
+          revision: Option[String]
+      ): IO[FindFilesOutput] =
+        for {
+          repo <- slug(repository)
+          _    <- ToolInputError("query must be at least 2 characters")
+                 .raiseError[IO, Unit]
+                 .whenA(query.trim.length < 2)
+          answer <- answering(repo, revision)
+          data   <- graphql.run(
+                    McpQueries.Files,
+                    JsonObject(
+                      "owner"    -> repo.owner.asJson,
+                      "name"     -> repo.name.asJson,
+                      "revision" -> answer.revision.asJson,
+                      "query"    -> query.trim.asJson,
+                      "first"    -> limit.max(1).min(PageSize).asJson
+                    )
+                  )
+          snapshot <- snapshotOf(data, repository, answer.revision)
+          commit   <- decode[String](snapshot.downField("commitSha"))
+          paths    <- decode[List[String]](snapshot.downField("files"))
+        } yield FindFilesOutput(commit, paths)
+
+      def listSnapshots(repository: String, limit: Int): IO[ListSnapshotsOutput] =
+        for {
+          repo <- slug(repository)
+          data <- graphql.run(
+                    McpQueries.Snapshots,
+                    JsonObject(
+                      "owner" -> repo.owner.asJson,
+                      "name"  -> repo.name.asJson,
+                      "first" -> limit.max(1).min(100).asJson
+                    )
+                  )
+          found     <- at(data, "repository").liftTo[IO](unknownRepository(repository))
+          owner     <- decode[String](found.downField("owner"))
+          name      <- decode[String](found.downField("name"))
+          branch    <- decode[String](found.downField("defaultBranch"))
+          snapshots <- decode[List[SnapshotInfo]](found.downField("snapshots").downField("nodes"))
+          local     <- checkout
+                     .filter(_.repository.sameAs(repo))
+                     .flatTraverse(nearest)
+        } yield ListSnapshotsOutput(s"$owner/$name", branch, snapshots, local)
 
       def listRepositories(limit: Int, query: Option[String]): IO[ListRepositoriesOutput] =
         graphql
@@ -227,13 +369,8 @@ object AgentTools {
           )
           .map(ListRepositoriesOutput(_))
 
-      private def symbolPage(
-          symbol: String,
-          after: Option[String],
-          exclude: Option[Slug]
-      ): JsonObject =
+      private def page(after: Option[String], exclude: Option[RepoSlug]): JsonObject =
         JsonObject(
-          "text"    -> symbol.asJson,
           "first"   -> PageSize.asJson,
           "after"   -> after.asJson,
           "exclude" -> exclude.fold(Json.Null)(r =>
@@ -241,8 +378,65 @@ object AgentTools {
           )
         )
 
-      private def connection(data: ACursor, symbol: String, field: String): IO[ACursor] =
-        at(data, "symbol", field).liftTo[IO](unknownSymbol(symbol))
+      /** Runs the query for how `named` names its symbol, with `variables` besides, and
+        * returns the cursor at the `Symbol` it found.
+        */
+      private def symbolOf(
+          named: Target,
+          byText: PersistedQuery,
+          byPosition: PersistedQuery,
+          variables: JsonObject
+      ): IO[ACursor] =
+        named match {
+          case Target.Text(symbol) =>
+            graphql
+              .run(byText, variables.add("text", symbol.asJson))
+              .flatMap(data => at(data, "symbol").liftTo[IO](unknownSymbol(symbol)))
+          case Target.At(repo, position) =>
+            answering(repo, position.revision).flatMap { answer =>
+              answer.checkout match {
+                case None =>
+                  symbolAt(
+                    byPosition,
+                    variables,
+                    repo,
+                    answer.revision,
+                    position,
+                    position.line - 1
+                  )
+                case Some(local) =>
+                  lineMap(local, repo, answer.revision, position.path).flatMap { (commit, map) =>
+                    map
+                      .toSnapshot(position.line - 1)
+                      .liftTo[IO](changedLines(position.path, position.line, position.line, commit))
+                      .flatMap(symbolAt(byPosition, variables, repo, Some(commit), position, _))
+                  }
+              }
+            }
+        }
+
+      /** The `Symbol` at `position`'s column of the 0-based `line`, at `revision`. */
+      private def symbolAt(
+          byPosition: PersistedQuery,
+          variables: JsonObject,
+          repo: RepoSlug,
+          revision: Option[String],
+          position: FilePosition,
+          line: Int
+      ): IO[ACursor] = {
+        val vars = fileVars(repo, revision, position.path)
+          .add("line", line.asJson)
+          .add("character", (position.column - 1).asJson)
+        for {
+          data     <- graphql.run(byPosition, JsonObject.fromIterable(vars.toList ++ variables.toList))
+          snapshot <- snapshotOf(data, position.repository, revision)
+          commit   <- decode[String](snapshot.downField("commitSha"))
+          document <- at(snapshot, "document").liftTo[IO](
+                        noFile(position.repository, position.path, commit)
+                      )
+          found <- at(document, "symbol").liftTo[IO](nothingAt(position, commit))
+        } yield found
+      }
 
       private def nextPage(connection: ACursor): IO[Option[String]] =
         (
@@ -255,34 +449,57 @@ object AgentTools {
           repository: String,
           revision: Option[String]
       ): IO[ACursor] =
-        at(data, "repository").liftTo[IO](
-          ToolInputError(
-            s"no repository $repository is indexed, or you cannot see it; list_repositories shows those you can"
-          )
-        ) >>= { repo =>
+        at(data, "repository").liftTo[IO](unknownRepository(repository)) >>= { repo =>
           at(repo, "snapshot").liftTo[IO](
             ToolInputError(
               revision.fold(s"$repository has no indexed snapshot of its default branch")(rev =>
-                s"$repository has no indexed snapshot at $rev; omit revision for the default branch"
+                s"$repository has no indexed snapshot at $rev; list_snapshots shows the indexed commits"
               )
             )
           )
         }
     }
 
-  private final case class Slug(owner: String, name: String) {
-    def render: String = s"$owner/$name"
-  }
+  /** The commit to ask for, and the checkout whose lines the call's are, if any. */
+  private final case class Answering(revision: Option[String], checkout: Option[Checkout[IO]])
 
-  private def slug(repository: String): IO[Slug] =
+  private def slug(repository: String): IO[RepoSlug] =
     repository.trim.split('/').toList match {
-      case owner :: name :: Nil if owner.nonEmpty && name.nonEmpty => IO.pure(Slug(owner, name))
-      case _                                                       => IO.raiseError(ToolInputError(s"repository must be owner/name, not '$repository'"))
+      case owner :: name :: Nil if owner.nonEmpty && name.nonEmpty =>
+        IO.pure(RepoSlug(owner, name))
+      case _ => IO.raiseError(ToolInputError(s"repository must be owner/name, not '$repository'"))
     }
 
-  private def exclusion(repository: Option[String]): IO[Option[Slug]] = repository.traverse(slug)
+  private def exclusion(repository: Option[String]): IO[Option[RepoSlug]] =
+    repository.traverse(slug)
 
-  private def fileVars(repo: Slug, revision: Option[String], path: String): JsonObject =
+  /** How a tool call names its symbol: exactly one of `symbol` and `at`. */
+  private enum Target {
+    case Text(symbol: String)
+    case At(repo: RepoSlug, position: FilePosition)
+  }
+
+  private def target(symbol: Option[String], at: Option[FilePosition]): IO[Target] =
+    (symbol.map(_.trim).filter(_.nonEmpty), at) match {
+      case (Some(text), None)     => IO.pure(Target.Text(text))
+      case (None, Some(position)) =>
+        for {
+          repo <- slug(position.repository)
+          _    <- ToolInputError("at.line and at.column must be 1 or more")
+                 .raiseError[IO, Unit]
+                 .whenA(position.line < 1 || position.column < 1)
+        } yield Target.At(repo, position)
+      case (Some(_), Some(_)) =>
+        IO.raiseError(ToolInputError("give either symbol or at, not both"))
+      case (None, None) =>
+        IO.raiseError(
+          ToolInputError(
+            "give symbol (a SCIP symbol string) or at (repository, path, line and column of a place the symbol occurs)"
+          )
+        )
+    }
+
+  private def fileVars(repo: RepoSlug, revision: Option[String], path: String): JsonObject =
     JsonObject(
       "owner"    -> repo.owner.asJson,
       "name"     -> repo.name.asJson,
@@ -292,7 +509,47 @@ object AgentTools {
 
   private def unknownSymbol(symbol: String): ToolInputError =
     ToolInputError(
-      s"no symbol $symbol is indexed where you can see it; search_symbols finds symbols by name, symbols_at reads them off a line"
+      if isUnpublished(symbol) then
+        s"$symbol belongs to a repository that publishes no package, so it cannot be looked up by its string alone; pass at instead: the repository, path, line and column of a place it occurs, as symbols_at or search_symbols's definition give them"
+      else
+        s"no symbol $symbol is indexed where you can see it; search_symbols finds symbols by name, symbols_at reads them off a line"
+    )
+
+  /** A symbol of a repository without package coordinates: `scheme manager . . descriptors`
+    * (spec §7). Its string means something only next to the snapshot it occurs in.
+    */
+  private def isUnpublished(symbol: String): Boolean =
+    symbol.split(' ').toList match {
+      case _ :: _ :: "." :: "." :: _ => true
+      case _                         => false
+    }
+
+  private def unknownRepository(repository: String): ToolInputError =
+    ToolInputError(
+      s"no repository $repository is indexed, or you cannot see it; list_repositories shows those you can"
+    )
+
+  private def changedLines(path: String, line: Int, last: Int, commit: String): ToolInputError =
+    ToolInputError(
+      (if line == last then s"line $line of $path has" else s"lines $line-$last of $path have") +
+        s" changed in your checkout since $commit, the indexed commit Horizon answers it from; ask about an unchanged line, or pass revision $commit with that commit's line numbers (read_file shows them)"
+    )
+
+  /** An occurrence of the indexed file, numbered as the checkout's file is; `None` when
+    * its line has changed since.
+    */
+  private def onCheckout(map: LineMap, occurrence: Occurrence): Option[Occurrence] =
+    map.toBuffer(occurrence.line - 1).map { line =>
+      val span = occurrence.endLine - occurrence.line
+      occurrence.copy(
+        line = line + 1,
+        endLine = map.toBuffer(occurrence.endLine - 1).fold(line + 1 + span)(_ + 1)
+      )
+    }
+
+  private def nothingAt(position: FilePosition, commit: String): ToolInputError =
+    ToolInputError(
+      s"no symbol occurs at line ${position.line}, column ${position.column} of ${position.path} at $commit; symbols_at lists the symbols on a line with their columns"
     )
 
   private def noFile(repository: String, path: String, commit: String): ToolInputError =
@@ -432,10 +689,38 @@ object AgentTools {
       c.get[String]("text"),
       c.get[Option[String]]("displayName"),
       c.get[Option[Int]]("kind"),
-      c.get[Option[Location]]("definition")
-    ).mapN((text, name, kind, definition) =>
-      SymbolHit(text, name, kind.flatMap(kindName), definition)
+      c.get[Option[Location]]("definition"),
+      precision(c)
+    ).mapN((text, name, kind, definition, precision) =>
+      SymbolHit(text, name, kind.flatMap(kindName), definition, precision)
     )
+  }
+
+  /** `Symbol.resolution`, present only alongside a `definition`. */
+  private def precision(symbol: ACursor): Decoder.Result[Option[DefinitionPrecision]] =
+    symbol
+      .get[Option[String]]("resolution")
+      .map(_.flatMap {
+        case "EXACT"       => Some(DefinitionPrecision.EXACT)
+        case "APPROXIMATE" => Some(DefinitionPrecision.APPROXIMATE)
+        case _             => None
+      })
+
+  /** A `Relationship` edge: `isImplementation` marks what the symbol implements or
+    * overrides; the other kinds (type definition, reference) are not a hierarchy.
+    */
+  private final case class Related(isImplementation: Boolean, symbol: RelatedSymbol)
+
+  private given Decoder[Related] = Decoder.instance { c =>
+    val symbol = c.downField("symbol")
+    (
+      c.get[Boolean]("isImplementation"),
+      (
+        symbol.get[String]("text"),
+        symbol.get[Option[String]]("displayName"),
+        symbol.get[Option[Location]]("definition")
+      ).mapN(RelatedSymbol(_, _, _))
+    ).mapN(Related(_, _))
   }
 
   private given Decoder[PackageInfo] =
@@ -449,15 +734,21 @@ object AgentTools {
       signature     <- c.get[Option[String]]("signature")
       documentation <- c.get[List[String]]("documentation")
       pkg           <- c.get[Option[PackageInfo]]("package")
+      definition    <- c.get[Option[Location]]("definition")
+      resolution    <- precision(c)
       definitions   <- c.get[List[Location]]("definitions")
+      related       <- c.get[List[Related]]("relationships")
     } yield DescribeSymbolOutput(
       symbol = text,
       documentation = documentation.filter(_.trim.nonEmpty),
       definitions = definitions,
+      supertypes = related.collect { case Related(true, symbol) => symbol },
       displayName = displayName,
       kind = kind.flatMap(kindName),
       signature = signature,
-      _package = pkg
+      _package = pkg,
+      definition = definition,
+      definitionPrecision = resolution
     )
   }
 
@@ -479,6 +770,7 @@ object AgentTools {
       text         <- symbol.get[String]("text")
       displayName  <- symbol.get[Option[String]]("displayName")
       definition   <- symbol.get[Option[Location]]("definition")
+      resolution   <- precision(symbol)
     } yield Occurrence(
       symbol = text,
       isDefinition = isDefinition,
@@ -487,8 +779,21 @@ object AgentTools {
       endLine = span.endLine,
       endColumn = span.endColumn,
       displayName = displayName,
-      definition = definition
+      definition = definition,
+      definitionPrecision = resolution
     )
+  }
+
+  private given Decoder[SnapshotInfo] = Decoder.instance { c =>
+    (
+      c.get[String]("commitSha"),
+      c.get[String]("ref"),
+      c.get[String]("kind").map {
+        case "RELEASE" => SnapshotKind.RELEASE
+        case _         => SnapshotKind.BRANCH_HEAD
+      },
+      c.get[Option[String]]("indexedAt")
+    ).mapN(SnapshotInfo(_, _, _, _))
   }
 
   private given Decoder[TreeEntry] = Decoder.forProduct2("path", "isDirectory")(TreeEntry.apply)

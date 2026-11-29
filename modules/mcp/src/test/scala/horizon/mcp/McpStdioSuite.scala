@@ -19,7 +19,10 @@ object McpStdioSuite extends SimpleIOSuite {
   }
 
   private val server =
-    McpServer.instance(AgentTools.instance(api), ServerInfo("horizon", "test", Some("hello")))(using
+    McpServer.instance(
+      AgentTools.instance(api, None),
+      ServerInfo("horizon", "test", Some("hello"))
+    )(using
       HorizonTools
     )
 
@@ -69,10 +72,12 @@ object McpStdioSuite extends SimpleIOSuite {
           Some(
             List(
               "describe_symbol",
+              "find_files",
               "find_implementations",
               "find_references",
               "list_files",
               "list_repositories",
+              "list_snapshots",
               "read_file",
               "search_symbols",
               "symbols_at"

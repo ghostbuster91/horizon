@@ -5,12 +5,26 @@ import cats.syntax.all.*
 import io.circe.JsonObject
 import weaver.SimpleIOSuite
 
-import horizon.mcp.tools.{Location, PackageInfo}
+import horizon.client.RepoSlug
+import horizon.mcp.tools.{
+  DefinitionPrecision,
+  FilePosition,
+  Location,
+  PackageInfo,
+  RelatedSymbol,
+  SnapshotInfo,
+  SnapshotKind
+}
 
 object AgentToolsSuite extends SimpleIOSuite {
 
   private val Zinc =
     "semanticdb maven maven/org.scala-sbt/zinc_2.13 2.1.0 sbt/internal/inc/Incremental#"
+
+  private val Base: String  = "semanticdb maven maven/org.scala-sbt/zinc_2.13 2.1.0 sbt/Base#"
+  private val Other: String = "semanticdb maven maven/org.scala-sbt/zinc_2.13 2.1.0 sbt/Other#"
+
+  private val Sentinel: String = "scip-java maven . . com/acme/Util#format()."
 
   private def location(path: String, line: Int): String =
     s"""{"repoOwner":"sbt","repoName":"zinc","path":"$path","commitSha":"abc",
@@ -25,22 +39,28 @@ object AgentToolsSuite extends SimpleIOSuite {
       case ("McpSymbol", vars) if str(vars, "text").contains(Zinc) =>
         s"""{"symbol":{"text":"$Zinc","displayName":"Incremental","kind":7,"signature":"object Incremental",
          |  "documentation":["Drives it.", " "],"package":{"name":"org.scala-sbt:zinc_2.13","version":"2.1.0"},
-         |  "definitions":[${location("Incremental.scala", 9)}]}}""".stripMargin
+         |  "definition":${location("Incremental.scala", 9)},"resolution":"EXACT",
+         |  "definitions":[${location("Incremental.scala", 9)}],
+         |  "relationships":[
+         |    {"isImplementation":true,"symbol":{"text":"$Base","displayName":"Base","definition":null}},
+         |    {"isImplementation":false,"symbol":{"text":"$Other","displayName":"Other","definition":null}}]}}""".stripMargin
     }
-    AgentTools.instance(api).describeSymbol(Zinc).map { out =>
+    AgentTools.instance(api, None).describeSymbol(Some(Zinc)).map { out =>
       expect.same(Some("class"), out.kind) and
         expect.same(List("Drives it."), out.documentation) and
         expect.same(Some(PackageInfo("org.scala-sbt:zinc_2.13", "2.1.0")), out._package) and
         expect.same(
           List(Location("sbt/zinc", "Incremental.scala", "abc", 10, 5, 10, 15)),
           out.definitions
-        )
+        ) and
+        expect.same(Some(DefinitionPrecision.EXACT), out.definitionPrecision) and
+        expect.same(List(RelatedSymbol(Base, Some("Base"), None)), out.supertypes)
     }
   }
 
   test("describe_symbol of a symbol nobody can see says how to find one") {
     val api = StubGraphQL { case ("McpSymbol", _) => """{"symbol":null}""" }
-    AgentTools.instance(api).describeSymbol("nope").attempt.map {
+    AgentTools.instance(api, None).describeSymbol(Some("nope")).attempt.map {
       case Left(ToolInputError(message)) => expect(message.contains("search_symbols"))
       case other                         => failure(s"expected a ToolInputError, got $other")
     }
@@ -63,8 +83,8 @@ object AgentToolsSuite extends SimpleIOSuite {
     }
     val api = StubGraphQL { case ("McpReferences", vars) => page(str(vars, "after")) }
     for {
-      all <- AgentTools.instance(api).findReferences(Zinc, 100, Some("sbt/io"))
-      two <- AgentTools.instance(api).findReferences(Zinc, 2, None)
+      all <- AgentTools.instance(api, None).findReferences(100, Some(Zinc), None, Some("sbt/io"))
+      two <- AgentTools.instance(api, None).findReferences(2, Some(Zinc), None, None)
     } yield expect.same(3, all.locations.size) and
       expect(!all.truncated) and
       expect.same(List("A.scala", "B.scala"), all.files.map(_.path)) and
@@ -74,30 +94,93 @@ object AgentToolsSuite extends SimpleIOSuite {
       expect.same(3, two.totalCount)
   }
 
-  test("find_references refuses a malformed repository to exclude") {
-    AgentTools.instance(StubGraphQL.none).findReferences(Zinc, 10, Some("zinc")).attempt.map {
-      case Left(ToolInputError(message)) => expect(message.contains("owner/name"))
-      case other                         => failure(s"expected a ToolInputError, got $other")
+  test("find_references at a position asks for the 0-based position in that file") {
+    val api = StubGraphQL {
+      case ("McpReferencesAt", vars)
+          if int(vars, "line").contains(4) && int(vars, "character").contains(9) &&
+            str(vars, "owner").contains("acme") && str(vars, "path").contains("Main.java") =>
+        s"""{"repository":{"snapshot":{"commitSha":"abc","document":{"symbol":{"references":{
+           |  "totalCount":1,"groups":[{"repoOwner":"sbt","repoName":"zinc","path":"A.scala","count":1}],
+           |  "nodes":[${location(
+            "A.scala",
+            1
+          )}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}}""".stripMargin
     }
+    val position = FilePosition("acme/billing", "Main.java", 5, 10)
+    AgentTools.instance(api, None).findReferences(100, None, Some(position), None).map { out =>
+      expect.same(List(Location("sbt/zinc", "A.scala", "abc", 2, 5, 2, 15)), out.locations)
+    }
+  }
+
+  test("a position with nothing on it says where to look") {
+    val api = StubGraphQL { case ("McpSymbolAt", _) =>
+      """{"repository":{"snapshot":{"commitSha":"abc","document":{"symbol":null}}}}"""
+    }
+    AgentTools
+      .instance(api, None)
+      .describeSymbol(None, Some(FilePosition("acme/billing", "Main.java", 1, 1)))
+      .attempt
+      .map {
+        case Left(ToolInputError(message)) => expect(message.contains("symbols_at"))
+        case other                         => failure(s"expected a ToolInputError, got $other")
+      }
+  }
+
+  test("a symbol must be named exactly one way") {
+    val tools    = AgentTools.instance(StubGraphQL.none, None)
+    val position = FilePosition("acme/billing", "Main.java", 1, 1)
+    (
+      tools.describeSymbol(None, None).attempt,
+      tools.findImplementations(10, Some(Zinc), Some(position), None).attempt
+    ).mapN {
+      case (Left(ToolInputError(neither)), Left(ToolInputError(both))) =>
+        expect(neither.contains("at")) and expect(both.contains("not both"))
+      case other => failure(s"expected two ToolInputErrors, got $other")
+    }
+  }
+
+  test("an unpublished repository's symbol string points at the position form") {
+    val api = StubGraphQL { case ("McpSymbol", _) => """{"symbol":null}""" }
+    AgentTools.instance(api, None).describeSymbol(Some(Sentinel)).attempt.map {
+      case Left(ToolInputError(message)) =>
+        expect(message.contains("publishes no package")) and expect(message.contains("at"))
+      case other => failure(s"expected a ToolInputError, got $other")
+    }
+  }
+
+  test("find_references refuses a malformed repository to exclude") {
+    AgentTools
+      .instance(StubGraphQL.none, None)
+      .findReferences(10, Some(Zinc), None, Some("zinc"))
+      .attempt
+      .map {
+        case Left(ToolInputError(message)) => expect(message.contains("owner/name"))
+        case other                         => failure(s"expected a ToolInputError, got $other")
+      }
   }
 
   test("symbols_at asks for 0-based lines and leaves out local symbols") {
     val api = StubGraphQL {
       case ("McpOccurrences", vars)
           if int(vars, "startLine").contains(4) && int(vars, "endLine").contains(6) =>
-        s"""{"repository":{"snapshot":{"commitSha":"abc","document":{"occurrences":[
+        s"""{"repository":{"snapshot":{"commitSha":"abc","kind":"BRANCH_HEAD","document":{"occurrences":[
            |  {"range":{"startLine":4,"startCharacter":0,"endLine":4,"endCharacter":3},"isDefinition":true,
            |   "symbol":{"text":"local 0","displayName":null,"definition":null}},
            |  {"range":{"startLine":5,"startCharacter":2,"endLine":5,"endCharacter":13},"isDefinition":false,
-           |   "symbol":{"text":"$Zinc","displayName":"Incremental","definition":${location(
+           |   "symbol":{"text":"$Zinc","displayName":"Incremental","resolution":"APPROXIMATE","definition":${location(
             "Incremental.scala",
             9
           )}}}
            |]}}}}""".stripMargin
     }
-    AgentTools.instance(api).symbolsAt("sbt/sbt", "Main.scala", 5, None, Some(7)).map { out =>
+    AgentTools.instance(api, None).symbolsAt("sbt/sbt", "Main.scala", 5, None, Some(7)).map { out =>
       expect.same("abc", out.commit) and
         expect.same(List(Zinc), out.occurrences.map(_.symbol)) and
+        expect(!out.definitionsOnly) and
+        expect.same(
+          List(Some(DefinitionPrecision.APPROXIMATE)),
+          out.occurrences.map(_.definitionPrecision)
+        ) and
         expect.same(
           List((6, 3, 6, 13)),
           out.occurrences.map(o => (o.line, o.column, o.endLine, o.endColumn))
@@ -109,7 +192,7 @@ object AgentToolsSuite extends SimpleIOSuite {
     val api = StubGraphQL { case ("McpFileText", _) =>
       """{"repository":{"snapshot":{"commitSha":"abc","document":{"language":"scala","text":"a\nb\nc\nd\n"}}}}"""
     }
-    AgentTools.instance(api).readFile("sbt/zinc", "X.scala", 2, None, Some(3)).map { out =>
+    AgentTools.instance(api, None).readFile("sbt/zinc", "X.scala", 2, None, Some(3)).map { out =>
       expect.same("     2\tb\n     3\tc", out.content) and
         expect.same((2, 3, 4), (out.startLine, out.endLine, out.totalLines)) and
         expect.same(Some("scala"), out.language)
@@ -120,7 +203,7 @@ object AgentToolsSuite extends SimpleIOSuite {
     val api = StubGraphQL { case ("McpFileText", _) =>
       """{"repository":{"snapshot":{"commitSha":"abc","document":{"language":null,"text":"a"}}}}"""
     }
-    AgentTools.instance(api).readFile("sbt/zinc", "X.scala", 5, None, None).map { out =>
+    AgentTools.instance(api, None).readFile("sbt/zinc", "X.scala", 5, None, None).map { out =>
       expect.same("", out.content) and expect.same((5, 4), (out.startLine, out.endLine))
     }
   }
@@ -130,7 +213,7 @@ object AgentToolsSuite extends SimpleIOSuite {
       case ("McpTree", vars) if str(vars, "name").contains("gone") => """{"repository":null}"""
       case ("McpTree", _)                                          => """{"repository":{"snapshot":null}}"""
     }
-    val tools = AgentTools.instance(api)
+    val tools = AgentTools.instance(api, None)
     (
       tools.listFiles("sbt/gone", None, None).attempt,
       tools.listFiles("sbt/zinc", None, Some("v9")).attempt
@@ -138,8 +221,121 @@ object AgentToolsSuite extends SimpleIOSuite {
       .flatMapN { (gone, v9) =>
         IO.pure(
           expect(gone.left.exists(_.getMessage.contains("list_repositories"))) and
-            expect(v9.left.exists(_.getMessage.contains("omit revision")))
+            expect(v9.left.exists(_.getMessage.contains("list_snapshots")))
         )
+      }
+  }
+
+  /** A checkout of `acme/billing` at `h2`, whose `Main.java` gained two lines at the top
+    * since `h1`, the newest indexed ancestor.
+    */
+  private val indexedMain: String =
+    List("class Main {", "  void run() {", "    format();", "  }", "}")
+      .mkString("\n") + "\n"
+
+  private val checkout: Checkout[IO] = new Checkout[IO] {
+    val repository: RepoSlug                   = RepoSlug("acme", "billing")
+    def ancestry: IO[List[String]]             = IO.pure(List("h2", "h1"))
+    def read(path: String): IO[Option[String]] =
+      IO.pure(Option.when(path == "Main.java")("// new\n// new\n" + indexedMain))
+  }
+
+  private val Format: String = "scip-java maven . . com/acme/Util#format()."
+
+  private val billing = StubGraphQL {
+    case ("McpNearestSnapshot", vars) if vars("commits").exists(_.asArray.exists(_.size == 2)) =>
+      """{"repository":{"nearestSnapshot":{"commitSha":"h1"}}}"""
+    case ("McpFileText", vars) if str(vars, "revision").contains("h1") =>
+      s"""{"repository":{"snapshot":{"commitSha":"h1","document":{"language":"java",
+         |  "text":${io.circe.Json.fromString(indexedMain).noSpaces}}}}}""".stripMargin
+    case ("McpOccurrences", vars)
+        if str(vars, "revision").contains("h1") && int(vars, "startLine").contains(1) &&
+          int(vars, "endLine").contains(2) =>
+      s"""{"repository":{"snapshot":{"commitSha":"h1","kind":"BRANCH_HEAD","document":{"occurrences":[
+         |  {"range":{"startLine":2,"startCharacter":4,"endLine":2,"endCharacter":10},"isDefinition":false,
+         |   "symbol":{"text":"$Format","displayName":"format","resolution":"EXACT","definition":null}}
+         |]}}}}""".stripMargin
+    case ("McpReferencesAt", vars)
+        if str(vars, "revision").contains("h1") && int(vars, "line").contains(2) =>
+      """{"repository":{"snapshot":{"commitSha":"h1","document":{"symbol":{"references":{
+        |  "totalCount":0,"groups":[],"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}}""".stripMargin
+  }
+
+  test(
+    "in the checkout's repository, symbols_at answers from the nearest indexed ancestor, in the checkout's lines"
+  ) {
+    AgentTools
+      .instance(billing, Some(checkout))
+      .symbolsAt("acme/billing", "Main.java", 4, None, Some(5))
+      .map { out =>
+        expect.same("h1", out.commit) and
+          expect(out.checkout) and
+          expect.same(List((Format, 5, 5)), out.occurrences.map(o => (o.symbol, o.line, o.column)))
+      }
+  }
+
+  test("in the checkout's repository, at is the checkout's line") {
+    AgentTools
+      .instance(billing, Some(checkout))
+      .findReferences(10, None, Some(FilePosition("acme/billing", "Main.java", 5, 5)), None)
+      .map(out => expect.same(0, out.totalCount))
+  }
+
+  test("a line changed in the checkout since the indexed commit has no answer, and says why") {
+    AgentTools
+      .instance(billing, Some(checkout))
+      .symbolsAt("acme/billing", "Main.java", 1, None, Some(2))
+      .attempt
+      .map {
+        case Left(ToolInputError(message)) =>
+          expect(message.contains("changed in your checkout since h1")) and
+            expect(message.contains("revision h1"))
+        case other => failure(s"expected a ToolInputError, got $other")
+      }
+  }
+
+  test("other repositories, or a named revision, are answered as asked, untranslated") {
+    val api = StubGraphQL {
+      case ("McpOccurrences", vars) if str(vars, "revision").contains("v1") =>
+        """{"repository":{"snapshot":{"commitSha":"c1","kind":"RELEASE","document":{"occurrences":[]}}}}"""
+    }
+    val tools = AgentTools.instance(api, Some(checkout))
+    (
+      tools.symbolsAt("acme/billing", "Main.java", 1, Some("v1"), None),
+      tools.symbolsAt("acme/other", "Main.java", 1, Some("v1"), None)
+    ).mapN((named, other) =>
+      expect(!named.checkout && named.definitionsOnly) and expect(!other.checkout)
+    )
+  }
+
+  test("find_files and list_snapshots read the API's answers, and name the checkout's commit") {
+    val api = StubGraphQL {
+      case ("McpFiles", vars)
+          if str(vars, "query").contains("Util") && str(vars, "revision").contains("h1") =>
+        """{"repository":{"snapshot":{"commitSha":"h1","files":["Util.java","src/Util.java"]}}}"""
+      case ("McpNearestSnapshot", _) => """{"repository":{"nearestSnapshot":{"commitSha":"h1"}}}"""
+      case ("McpSnapshots", _)       =>
+        """{"repository":{"owner":"acme","name":"billing","defaultBranch":"main","snapshots":{"nodes":[
+          |  {"commitSha":"h1","ref":"refs/heads/main","kind":"BRANCH_HEAD","indexedAt":"2026-11-28T10:00:00Z"},
+          |  {"commitSha":"t1","ref":"refs/tags/v1","kind":"RELEASE","indexedAt":null}]}}}""".stripMargin
+    }
+    val tools = AgentTools.instance(api, Some(checkout))
+    (tools.findFiles("acme/billing", " Util ", 50, None), tools.listSnapshots("acme/billing", 20))
+      .mapN { (files, snapshots) =>
+        expect.same(("h1", List("Util.java", "src/Util.java")), (files.commit, files.paths)) and
+          expect.same(Some("h1"), snapshots.checkoutCommit) and
+          expect.same(
+            List(
+              SnapshotInfo(
+                "h1",
+                "refs/heads/main",
+                SnapshotKind.BRANCH_HEAD,
+                Some("2026-11-28T10:00:00Z")
+              ),
+              SnapshotInfo("t1", "refs/tags/v1", SnapshotKind.RELEASE, None)
+            ),
+            snapshots.snapshots
+          )
       }
   }
 }

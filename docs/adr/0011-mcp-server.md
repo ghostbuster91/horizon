@@ -26,6 +26,26 @@ read it off a line (`symbols_at`), then ask about the SCIP symbol string itself.
 string is globally meaningful after aggregation (spec §2), which is the property the
 whole index rests on.
 
+Except where it is not: a symbol of a repository that publishes no package (`. .`, spec
+§7) means something only next to the snapshot it occurs in, and those repositories are
+most of the estate. So the three symbol tools also take the symbol by **position**
+(`at`: repository, path, revision, line, column), exactly one of the two forms. The
+position goes to `Document.symbol(line, character)`, which resolves it as `hover` and
+`references` already do (snapshot-local first, the definition fallback in a release), so
+references and implementations inside a leaf repository work for an agent as they do
+for an editor. A bare `. .` symbol string is refused with a message naming `at`.
+
+The tools do not hide how an answer was found:
+
+- Every resolved definition carries `definitionPrecision`: `approximate` when spec §2's
+  version fallback found it in a version other than the one the code was built against.
+- `describe_symbol` lists `supertypes`, the symbols it implements or overrides one level
+  up (`Symbol.relationships`, `isImplementation` edges), the reverse of
+  `find_implementations`.
+- `symbols_at` says `definitionsOnly` in a `release` snapshot (`Snapshot.kind`), whose
+  `Document.occurrences` are its definitions alone, so an empty or short list there is
+  not read as "this line uses nothing".
+
 Lines and columns are **1-based with inclusive ends**, unlike Horizon's (and SCIP's)
 0-based end-exclusive ranges. An agent's file reader numbers lines from 1, and a model
 that has to convert will sometimes not. `read_file` returns `cat -n`-style numbered
@@ -80,22 +100,52 @@ The two servers share the CLI's classpath, so they must move together.
 ### Authentication and scope
 
 `horizon mcp` uses the session `horizon login` stores (ADR 0010), chosen exactly as
-`horizon lsp` chooses it. The agent sees what its user sees. Unlike `lsp`, it does not
-read the workspace's git state: an agent passes `revision` (or takes the default branch)
-and, when it wants, `excludeRepository` for the repository it is working in.
+`horizon lsp` chooses it. The agent sees what its user sees.
+
+### The agent's own checkout
+
+An agent starts its MCP servers in the project it works on, so `horizon mcp` reads the
+git checkout containing its working directory (`Checkout`), as `horizon lsp` reads its
+workspace folders (ADR 0010): `origin` names the repository, `HEAD`'s first-parent
+ancestry finds the newest indexed commit (`nearestSnapshot`). It only reads, through JGit.
+`WorkspaceRepo`, `RemoteUrl` and `LineMap` move from `lsp` into `api-client` so that both
+servers share them.
+
+A call about that repository with **no `revision`** is answered from that commit. If none
+of the last 256 is indexed, it is answered from the default branch. Lines the agent
+passes (`at`, `symbols_at`) are its own files' lines, translated to the indexed file's by
+`LineMap`, and `symbols_at` maps its answer back (`checkout: true`). A line changed since
+the indexed commit has no answer, and the error names that commit, the same refusal the
+editor gets rather than an answer about a different token. Locations stay numbered as
+their own `commit` is, since they say which commit that is. A call that names a
+`revision`, or another repository, is answered as asked. `list_snapshots` shows which
+commit the checkout is answered from.
+
+`excludeRepository` is still the agent's to pass: leaving out its own repository's
+references is a choice, not a default.
+
+### Finding files and commits
+
+Two tools exist so an agent does not have to guess: `find_files` (`Snapshot.files`, a path
+search over one snapshot's indexed documents) and `list_snapshots` (`Repository.snapshots`,
+with `Snapshot.ref` and `kind`). Both read only indexed data. A file the indexer never
+read (a build file, a resource) is unknown to `find_files`, `list_files` and `read_file`
+alike.
 
 ## Consequences
 
 - Agents get cross-repository answers through the same ACL'd, persisted, rate-free path
   as editors. `McpQueries` is a compatibility surface for installed clients, like
   `LspQueries`.
-- **Known gap**: `describe_symbol`, `find_references` and `find_implementations` take a
-  symbol string, which `symbol(text)` resolves for globally joinable symbols only. A
-  sentinel-package symbol (a repository that publishes no package coordinates) is not
-  meaningful without its snapshot (spec §2, §7). For those, `symbols_at` still gives
-  each occurrence's definition, but references cannot be listed. Closing the gap means
-  position-keyed variants of the three tools.
-- `symbols_at` reads occurrence blobs, which `release` snapshots do not keep (spec §3).
-  In a release document it finds nothing; the answer is to read the code and search.
+- Sentinel-package symbols are reachable only by position, never by string: an agent that
+  found one with `search_symbols` passes its definition's location as `at`.
+- In a `release` document `symbols_at` lists definitions only, because the snapshot
+  keeps no occurrence blob (spec §3). What a release's code references is found by
+  reading it.
+- Only the checkout in the working directory is translated. An agent working in several
+  repositories at once gets line translation for one of them; for the others it passes
+  the indexed commit's lines with a `revision`, as `list_snapshots` names them.
+- `horizon mcp` started outside a checkout, or in one whose `origin` names no
+  `owner/name`, behaves as before: every call is answered as asked.
 - Smithy is now part of the build, in one module. Generated code is exempt from the
   compiler's warnings-as-errors.

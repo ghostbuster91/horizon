@@ -182,6 +182,7 @@ object RepositoryResolver {
       snapshotId: SnapshotId,
       commitSha: String,
       ref: String,
+      kind: SnapshotKind,
       toolName: String,
       toolVersion: String,
       indexedAt: Option[java.time.Instant],
@@ -197,6 +198,7 @@ object RepositoryResolver {
       cloneUrl = repo.cloneUrl,
       commitSha = data.commitSha,
       ref = data.ref,
+      kind = data.kind,
       toolName = data.toolName,
       toolVersion = data.toolVersion,
       indexedAt = data.indexedAt,
@@ -229,13 +231,14 @@ object RepositoryResolver {
         .query(repoRowDecoder)
 
     private val snapshotRowDecoder: skunk.Decoder[SnapshotRowData] =
-      (Codecs.snapshotId *: text *: text *: text *: text *: Codecs.instant.opt *: float8.opt).map {
-        case (id, commitSha, ref, toolName, toolVersion, indexedAt, sentinelRatio) =>
-          SnapshotRowData(id, commitSha, ref, toolName, toolVersion, indexedAt, sentinelRatio)
+      (Codecs.snapshotId *: text *: text *: Codecs.snapshotKind *: text *: text *: Codecs.instant.opt *:
+        float8.opt).map {
+        case (id, commitSha, ref, kind, toolName, toolVersion, indexedAt, sentinelRatio) =>
+          SnapshotRowData(id, commitSha, ref, kind, toolName, toolVersion, indexedAt, sentinelRatio)
       }
 
     val snapshotByRevision: skunk.Query[(RepoId, String, String, String, String), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+      sql"""SELECT id, commit_sha, ref, kind, tool_name, tool_version, indexed_at, sentinel_ratio
               FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready'
                AND (commit_sha = $text OR ref IN ($text, $text, $text))
@@ -244,7 +247,7 @@ object RepositoryResolver {
         .query(snapshotRowDecoder)
 
     val snapshotByRef: skunk.Query[(RepoId, String), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+      sql"""SELECT id, commit_sha, ref, kind, tool_name, tool_version, indexed_at, sentinel_ratio
               FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND ref = $text
              ORDER BY indexed_at DESC NULLS LAST
@@ -252,7 +255,7 @@ object RepositoryResolver {
         .query(snapshotRowDecoder)
 
     def snapshotsAtCommits(size: Int): skunk.Query[(RepoId, List[String]), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+      sql"""SELECT id, commit_sha, ref, kind, tool_name, tool_version, indexed_at, sentinel_ratio
               FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready'
                AND lower(commit_sha) IN (${text.list(size)})
@@ -260,7 +263,7 @@ object RepositoryResolver {
         .query(snapshotRowDecoder)
 
     val snapshotsPage: skunk.Query[(RepoId, Long, Int), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+      sql"""SELECT id, commit_sha, ref, kind, tool_name, tool_version, indexed_at, sentinel_ratio
               FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND id < $int8
              ORDER BY id DESC

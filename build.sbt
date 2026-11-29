@@ -118,6 +118,8 @@ lazy val scipIndex = (project in file("modules/scip-index"))
     )
   )
 
+lazy val jgitVersion = "7.8.1.202611041320-r"
+
 // Bare git mirrors, read with JGit (spec §3). The only stateful non-Postgres component,
 // and the one piece without which nothing can serve file contents: SCIP indexes carry no
 // source text (notes §4).
@@ -129,7 +131,7 @@ lazy val git = (project in file("modules/git"))
   .settings(
     name := "horizon-git",
     libraryDependencies ++= Seq(
-      "org.eclipse.jgit" % "org.eclipse.jgit" % "7.8.1.202611041320-r",
+      "org.eclipse.jgit" % "org.eclipse.jgit" % jgitVersion,
       "org.typelevel"   %% "cats-effect"      % catsEffectVersion,
       // fs2 for the filesystem work: the mirror directory and, in the tests, temporary
       // roots that are deleted with the resource that made them.
@@ -398,18 +400,21 @@ lazy val apiQueries = (project in file("modules/api-queries"))
   .settings(name := "horizon-api-queries")
 
 // The client side of the GraphQL API that `lsp` and `mcp` share: persisted-query requests
-// over ember, and the `hzs_` session bearer `horizon login` stores (ADR 0010). No server
-// module, so neither client can reach storage around the API's ACL.
+// over ember, the `hzs_` session bearer `horizon login` stores (ADR 0010), and the user's
+// own checkout as both read it: its `origin`, its `HEAD` ancestry and the line map from
+// a file on disk to the indexed commit, through JGit. No server module, so neither
+// client can reach storage around the API's ACL.
 lazy val apiClient = (project in file("modules/api-client"))
   .dependsOn(apiQueries)
   .settings(
     name := "horizon-api-client",
     libraryDependencies ++= Seq(
-      "org.http4s"    %% "http4s-ember-client" % http4sVersion,
-      "org.http4s"    %% "http4s-circe"        % http4sVersion,
-      "io.circe"      %% "circe-parser"        % circeVersion,
-      "co.fs2"        %% "fs2-io"              % fs2Version,
-      "org.typelevel" %% "cats-effect"         % catsEffectVersion,
+      "org.eclipse.jgit" % "org.eclipse.jgit"    % jgitVersion,
+      "org.http4s"      %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"      %% "http4s-circe"        % http4sVersion,
+      "io.circe"        %% "circe-parser"        % circeVersion,
+      "co.fs2"          %% "fs2-io"              % fs2Version,
+      "org.typelevel"   %% "cats-effect"         % catsEffectVersion,
       weaver
     )
   )
@@ -440,7 +445,6 @@ lazy val lsp = (project in file("modules/lsp"))
       "org.http4s"                    %% "http4s-ember-client"    % http4sVersion,
       "org.http4s"                    %% "http4s-circe"           % http4sVersion,
       "io.circe"                      %% "circe-parser"           % circeVersion,
-      "org.eclipse.jgit"               % "org.eclipse.jgit"       % "7.8.1.202611041320-r",
       "co.fs2"                        %% "fs2-io"                 % fs2Version,
       "org.typelevel"                 %% "cats-effect"            % catsEffectVersion,
       weaver

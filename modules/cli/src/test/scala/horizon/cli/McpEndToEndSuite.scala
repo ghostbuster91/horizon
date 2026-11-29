@@ -22,9 +22,12 @@ import horizon.api.CrossRepoIngest.runZio
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{CrossRepoIngest, Env}
 import horizon.auth.{AppUsers, UserSessions}
-import horizon.client.GraphQLClient
+import horizon.client.{
+  GraphQLClient,
+  RepoSlug
+}
 import horizon.mcp.tools.*
-import horizon.mcp.{AgentTools, McpServer, ServerInfo}
+import horizon.mcp.{AgentTools, Checkout, McpServer, ServerInfo}
 
 /** `horizon mcp`'s tools against a real Horizon: the cross-repository fixture ingested by
   * the real worker, the api's GraphQL routes served by ember over real HTTP with exactly
@@ -38,7 +41,14 @@ object McpEndToEndSuite extends IOSuite {
   private given IORuntime = IORuntime.global
 
   /** The tools as a human sees them, and as an anonymous caller does. */
-  final case class Agents(human: McpServerApi[IO], anonymous: McpServerApi[IO])
+  final case class Agents(
+      human: McpServerApi[IO],
+      anonymous: McpServerApi[IO],
+      /** A human working in a checkout of `billing`, one commit past the indexed one, whose
+        * `Main.java` gained a line at the top since.
+        */
+      inBilling: McpServerApi[IO]
+  )
 
   override type Res = Agents
 
@@ -70,8 +80,16 @@ object McpEndToEndSuite extends IOSuite {
       base    = Uri.unsafeFromString(s"http://127.0.0.1:${server.address.getPort}")
     } yield Agents(
       agent(GraphQLClient.instance(client, base, Some(token.bearerValue))),
-      agent(GraphQLClient.instance(client, base, None))
+      agent(GraphQLClient.instance(client, base, None)),
+      agent(GraphQLClient.instance(client, base, Some(token.bearerValue)), Some(billingCheckout))
     )
+
+  private val billingCheckout: Checkout[IO] = new Checkout[IO] {
+    val repository: RepoSlug                   = RepoSlug(Org, "billing")
+    def ancestry: IO[List[String]]             = IO.pure(List("f" * 40, billing.commitSha))
+    def read(path: String): IO[Option[String]] =
+      IO.pure(Option.when(path == MainPath)("// a line added since\n" + billingMain.text))
+  }
 
   /** The api's routes on ember, as `horizon.api.Main` serves them, on a free port. */
   private def serve(routes: HttpRoutes[Task]): Resource[IO, Server] = {
@@ -91,9 +109,11 @@ object McpEndToEndSuite extends IOSuite {
       .map(_._1)
   }
 
-  private def agent(graphql: GraphQLClient[IO]): McpServerApi[IO] =
+  private def agent(graphql: GraphQLClient[IO]): McpServerApi[IO] = agent(graphql, None)
+
+  private def agent(graphql: GraphQLClient[IO], checkout: Option[Checkout[IO]]): McpServerApi[IO] =
     McpServer
-      .instance(AgentTools.instance(graphql), ServerInfo("horizon", "test", None))(using
+      .instance(AgentTools.instance(graphql, checkout), ServerInfo("horizon", "test", None))(using
         HorizonTools
       )
       .fold(reason => throw IllegalStateException(reason), identity)
@@ -247,6 +267,172 @@ object McpEndToEndSuite extends IOSuite {
       s"""{"symbol":${json(SentinelFormat)}}"""
     )
       .map(out => expect(out.left.exists(_.contains("symbols_at")), out.toString))
+  }
+
+  /** `at` for a fixture mention: the position of its first character, 1-based. */
+  private def at(repo: RepoFixture, file: SourceFile, mention: Mention): String = {
+    val span = file.span(mention)
+    s"""{"repository":"$Org/${repo.name}","path":${json(
+        file.path
+      )},"line":${span.startLine + 1},"column":${span.startCharacter + 1}}"""
+  }
+
+  test("find_references at a sentinel symbol's call finds its references in that repository only") {
+    agents =>
+      ok[FindReferencesOutput](
+        agents.human,
+        "find_references",
+        s"""{"at":${at(billing, billingMain, billingFormatCall)}}"""
+      ).map { out =>
+        expect.same(List(location(billing, billingMain, billingFormatCall)), out.locations) and
+          expect.same(1, out.totalCount)
+      }
+  }
+
+  test("describe_symbol at a sentinel symbol's call gives its definition in that repository") {
+    agents =>
+      ok[DescribeSymbolOutput](
+        agents.human,
+        "describe_symbol",
+        s"""{"at":${at(billing, billingMain, billingFormatCall)}}"""
+      ).map { out =>
+        expect.same(SentinelFormat, out.symbol) and
+          expect.same(Some(location(billing, billingUtil, billingUtilFormat)), out.definition) and
+          expect.same(Some(DefinitionPrecision.EXACT), out.definitionPrecision)
+      }
+  }
+
+  test("a position with no symbol on it is an error pointing at symbols_at") { agents =>
+    call[FindReferencesOutput](
+      agents.human,
+      "find_references",
+      s"""{"at":{"repository":"$Org/billing","path":${json(MainPath)},"line":1,"column":1}}"""
+    ).map(out => expect(out.left.exists(_.contains("symbols_at")), out.toString))
+  }
+
+  test("symbols_at marks a definition found in another version of the package as approximate") {
+    agents =>
+      for {
+        old <- ok[SymbolsAtOutput](
+                 agents.human,
+                 "symbols_at",
+                 s"""{"repository":"$Org/billing","path":${json(
+                     MainPath
+                   )},"line":${billingOldGreet.line + 1}}"""
+               )
+        exact <- ok[SymbolsAtOutput](
+                   agents.human,
+                   "symbols_at",
+                   s"""{"repository":"$Org/consumer","path":${json(
+                       appJava.path
+                     )},"line":${consumerGreet1.line + 1}}"""
+                 )
+      } yield expect.same(
+        Some(DefinitionPrecision.APPROXIMATE),
+        old.occurrences.find(_.symbol == OldGreet).flatMap(_.definitionPrecision)
+      ) and
+        expect.same(
+          Some(DefinitionPrecision.EXACT),
+          exact.occurrences.find(_.symbol == LibGreet).flatMap(_.definitionPrecision)
+        ) and
+        expect(!old.definitionsOnly)
+  }
+
+  test("symbols_at in a release lists its definitions and says that is all there is") { agents =>
+    ok[SymbolsAtOutput](
+      agents.human,
+      "symbols_at",
+      s"""{"repository":"$Org/mylib","path":${json(
+          greeterJava.path
+        )},"revision":"v1.2.3","line":1,"endLine":${greeterJava.lineCount}}"""
+    ).map { out =>
+      expect(out.definitionsOnly) and
+        expect.same(List(LibGreeter, LibGreet), out.occurrences.map(_.symbol)) and
+        expect(out.occurrences.forall(_.isDefinition)) and
+        expect.same(
+          Some(location(mylib, greeterJava, greetMethod)),
+          out.occurrences
+            .find(_.symbol == LibGreet)
+            .map(o =>
+              Location(
+                s"$Org/mylib",
+                greeterJava.path,
+                out.commit,
+                o.line,
+                o.column,
+                o.endLine,
+                o.endColumn
+              )
+            )
+        )
+    }
+  }
+
+  test(
+    "in a checkout, symbols_at takes and gives the checkout's lines, from the nearest indexed ancestor"
+  ) { agents =>
+    val onDisk = billingFormatCall.line + 2
+    ok[SymbolsAtOutput](
+      agents.inBilling,
+      "symbols_at",
+      s"""{"repository":"$Org/billing","path":${json(MainPath)},"line":$onDisk}"""
+    ).map { out =>
+      val format = out.occurrences.find(_.symbol == SentinelFormat)
+      expect.same(billing.commitSha, out.commit) and
+        expect(out.checkout) and
+        expect.same(Some(onDisk), format.map(_.line)) and
+        expect.same(
+          Some(location(billing, billingUtil, billingUtilFormat)),
+          format.flatMap(_.definition)
+        )
+    }
+  }
+
+  test("in a checkout, find_references at a line of the checkout finds the indexed call") {
+    agents =>
+      val span = billingMain.span(billingFormatCall)
+      ok[FindReferencesOutput](
+        agents.inBilling,
+        "find_references",
+        s"""{"at":{"repository":"$Org/billing","path":${json(
+            MainPath
+          )},"line":${span.startLine + 2},"column":${span.startCharacter + 1}}}"""
+      ).map(out =>
+        expect.same(List(location(billing, billingMain, billingFormatCall)), out.locations)
+      )
+  }
+
+  test("find_files finds an indexed file by part of its name") { agents =>
+    ok[FindFilesOutput](
+      agents.human,
+      "find_files",
+      s"""{"repository":"$Org/billing","query":"util"}"""
+    )
+      .map(out =>
+        expect.same(List(UtilPath), out.paths) and expect.same(billing.commitSha, out.commit)
+      )
+  }
+
+  test("list_snapshots lists a release with its tag, and the commit a checkout is answered from") {
+    agents =>
+      for {
+        lib <- ok[ListSnapshotsOutput](
+                 agents.human,
+                 "list_snapshots",
+                 s"""{"repository":"$Org/mylib"}"""
+               )
+        own <- ok[ListSnapshotsOutput](
+                 agents.inBilling,
+                 "list_snapshots",
+                 s"""{"repository":"$Org/billing"}"""
+               )
+      } yield expect.same(
+        List((mylib.commitSha, mylib.ref, SnapshotKind.RELEASE)),
+        lib.snapshots.map(s => (s.commit, s.ref, s.kind))
+      ) and
+        expect(lib.snapshots.forall(_.indexedAt.isDefined)) and
+        expect.same(None, lib.checkoutCommit) and
+        expect.same(Some(billing.commitSha), own.checkoutCommit)
   }
 
   test("read_file reads the library at its release tag, numbered") { agents =>

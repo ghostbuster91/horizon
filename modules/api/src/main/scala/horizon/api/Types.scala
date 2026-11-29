@@ -88,6 +88,13 @@ final case class RepositoriesArgs(first: Option[Int], after: Option[String], que
 final case class SnapshotArgs(revision: Option[String])
 final case class SnapshotsArgs(first: Option[Int], after: Option[String])
 final case class TreeArgs(path: Option[String])
+final case class FilesArgs(query: String, first: Option[Int])
+
+object FilesArgs {
+
+  /** Shorter than this matches too much of any repository to be worth answering. */
+  val MinQueryLength: Int = 2
+}
 final case class DocumentArgs(path: String)
 final case class OccurrencesArgs(startLine: Option[Int], endLine: Option[Int])
 final case class PositionArgs(line: Int, character: Int)

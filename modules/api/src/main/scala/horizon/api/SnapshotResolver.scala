@@ -12,9 +12,17 @@ import horizon.scip.RepoId
 
 final case class Snapshot(
     commitSha: String,
+    /** `RELEASE` keeps definitions only (spec §3): no references, and a document's
+      * occurrences are just its definitions.
+      */
+    kind: GqlSnapshotKind,
+    /** The git ref CI indexed it from: `refs/heads/...` or `refs/tags/...`. */
+    ref: String,
     indexedAt: Option[Instant],
     tool: ToolInfo,
     tree: TreeArgs => ZQuery[ViewerContext, Throwable, List[TreeEntry]],
+    /** Indexed file paths containing `query`, case-insensitively, shortest first. */
+    files: FilesArgs => ZQuery[ViewerContext, Throwable, List[String]],
     document: DocumentArgs => ZQuery[ViewerContext, Throwable, Option[Document]],
     provides: ZQuery[ViewerContext, Throwable, List[Package]],
     consumes: ZQuery[ViewerContext, Throwable, List[Package]],
@@ -34,6 +42,7 @@ final case class SnapshotRow(
     cloneUrl: String,
     commitSha: String,
     ref: String,
+    kind: SnapshotKind,
     toolName: String,
     toolVersion: String,
     indexedAt: Option[Instant],
@@ -45,9 +54,12 @@ object SnapshotResolver {
   def build(row: SnapshotRow, env: Env): Snapshot =
     Snapshot(
       commitSha = row.commitSha,
+      kind = Mappings.snapshotKind(row.kind),
+      ref = row.ref,
       indexedAt = row.indexedAt,
       tool = ToolInfo(row.toolName, row.toolVersion),
       tree = args => treeQuery(row, args, env),
+      files = args => filesQuery(row, args, env),
       document = args => documentQuery(row, args, env),
       provides = packagesQuery(row.id, Statements.provides, env),
       consumes = packagesQuery(row.id, Statements.consumes, env),
@@ -99,6 +111,30 @@ object SnapshotResolver {
     env.resources.pool
       .use(session => session.execute(Statements.pathsUnder)((snapshot, s"${escapeLike(prefix)}%")))
       .map(paths => entriesOf(prefix, paths))
+  }
+
+  /** `Snapshot.files`: a path search over one snapshot's `document` rows, which the
+    * `(snapshot_id, relative_path)` unique index narrows to the snapshot first. Shortest
+    * paths first, so `Foo.java` ranks above `FooBarImpl.java`; a query too short to say
+    * anything returns nothing, as `searchSymbols` does.
+    */
+  private def filesQuery(
+      row: SnapshotRow,
+      args: FilesArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[String]] = {
+    val query = args.query.trim
+    if query.length < FilesArgs.MinQueryLength then ZQuery.succeed(Nil)
+    else
+      ZQuery.fromZIO(
+        Bridge.task(
+          env.resources.pool.use(session =>
+            session.execute(Statements.pathsMatching)(
+              (row.id, escapeLike(query), Pagination.pageSize(args.first))
+            )
+          )
+        )(using env.resources.ioRuntime)
+      )
   }
 
   // A literal `%` or `_` inside a directory/file name (e.g. "100%_done/") must match
@@ -165,6 +201,14 @@ object SnapshotResolver {
              WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path LIKE $text ESCAPE '\'
              ORDER BY relative_path
              LIMIT 2000"""
+        .query(text)
+
+    val pathsMatching: skunk.Query[(SnapshotId, String, Int), String] =
+      sql"""SELECT relative_path FROM document
+             WHERE snapshot_id = ${Codecs.snapshotId}
+               AND relative_path ILIKE '%' || $text || '%' ESCAPE '\'
+             ORDER BY length(relative_path), relative_path
+             LIMIT $int4"""
         .query(text)
 
     val provides: skunk.Query[SnapshotId, Package] =

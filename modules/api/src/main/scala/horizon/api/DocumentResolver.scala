@@ -33,6 +33,11 @@ final case class Document(
     language: Option[String],
     text: ZQuery[ViewerContext, Throwable, String],
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
+    /** The symbol at a position, resolved as `hover`/`definition`/`references` resolve it,
+      * so a client can ask everything about it in one query and tell "nothing here" (null)
+      * from "nothing references it" (ADR 0011).
+      */
+    symbol: PositionArgs => ZQuery[ViewerContext, Throwable, Option[Symbol]],
     hover: PositionArgs => ZQuery[ViewerContext, Throwable, Option[Hover]],
     definition: PositionArgs => ZQuery[ViewerContext, Throwable, List[Location]],
     references: DocumentReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection],
@@ -58,6 +63,7 @@ object DocumentResolver {
       language = handle.language,
       text = ZQuery.fromZIO(Bridge.task(loadText(handle, env))(using env.resources.ioRuntime)),
       occurrences = args => occurrencesQuery(handle, args, env),
+      symbol = args => withSymbolAt(handle, env, args.line, args.character)(ZQuery.succeed(_)),
       hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),
       definition = args =>
         withSymbolAt(handle, env, args.line, args.character)(symbol =>
@@ -111,21 +117,57 @@ object DocumentResolver {
   ): ZQuery[ViewerContext, Throwable, Option[OccurrenceBlobContents]] =
     ZQuery.fromZIO(Bridge.task(loadBlob(handle, env))(using env.resources.ioRuntime))
 
+  /** The occurrences on `[startLine, endLine]`. A document with no blob (a `release`
+    * snapshot keeps definitions only, spec §3) answers with its definitions, which Postgres
+    * holds precisely for every snapshot kind, the same fallback [[withSymbolAt]] makes.
+    */
   private def occurrencesQuery(
       handle: DocumentHandle,
       args: OccurrencesArgs,
       env: Env
-  ): ZQuery[ViewerContext, Throwable, List[Occurrence]] =
-    blobQuery(handle, env).map {
-      case None           => Nil
+  ): ZQuery[ViewerContext, Throwable, List[Occurrence]] = {
+    val startLine = args.startLine.getOrElse(0)
+    val endLine   = args.endLine.getOrElse(Int.MaxValue)
+    blobQuery(handle, env).flatMap {
       case Some(contents) =>
-        val startLine = args.startLine.getOrElse(0)
-        val endLine   = args.endLine.getOrElse(Int.MaxValue)
-        contents
-          .inLines(startLine, endLine)
-          .toList
-          .map(occ => toOccurrence(handle, env, contents, occ))
+        ZQuery.succeed(
+          contents
+            .inLines(startLine, endLine)
+            .toList
+            .map(occ => toOccurrence(handle, env, contents, occ))
+        )
+      case None =>
+        ZQuery
+          .fromZIO(
+            Bridge.task(definitionsOn(handle, env, startLine, endLine))(using
+              env.resources.ioRuntime
+            )
+          )
+          .map(_.map { (text, range) =>
+            Occurrence(
+              range = toRange(range),
+              symbol = SymbolResolver
+                .build(SymbolHandle.parseGlobal(text, handle.repoId, originOf(handle)), env),
+              isDefinition = true,
+              enclosingRange = None
+            )
+          })
     }
+  }
+
+  private def originOf(handle: DocumentHandle): Option[SymbolOrigin] =
+    Some(SymbolOrigin(handle.snapshotId, handle.repoId, handle.repoOrg, Some(handle.documentId)))
+
+  /** Definitions overlapping `[startLine, endLine]`, in document order. */
+  private def definitionsOn(
+      handle: DocumentHandle,
+      env: Env,
+      startLine: Int,
+      endLine: Int
+  ): IO[List[(String, horizon.scip.index.ScipRange)]] =
+    env.resources.pool
+      .use(_.execute(DefinitionsAt.onLine)((handle.documentId, endLine, startLine)))
+      .map(_.sortBy((_, r) => (r.startLine, r.startCharacter)))
 
   private def toOccurrence(
       handle: DocumentHandle,
@@ -146,9 +188,7 @@ object DocumentResolver {
       contents: OccurrenceBlobContents,
       rawText: String
   ): Symbol = {
-    val origin = Some(
-      SymbolOrigin(handle.snapshotId, handle.repoId, handle.repoOrg, Some(handle.documentId))
-    )
+    val origin    = originOf(handle)
     val handleFor = ScipSymbol.parse(rawText) match {
       case Right(_: ScipSymbol.Local) =>
         val info = contents.localSymbols
@@ -200,16 +240,10 @@ object DocumentResolver {
           .flatMap {
             case None       => ZQuery.succeed(None)
             case Some(text) =>
-              val origin =
-                Some(
-                  SymbolOrigin(
-                    handle.snapshotId,
-                    handle.repoId,
-                    handle.repoOrg,
-                    Some(handle.documentId)
-                  )
-                )
-              use(SymbolResolver.build(SymbolHandle.parseGlobal(text, handle.repoId, origin), env))
+              use(
+                SymbolResolver
+                  .build(SymbolHandle.parseGlobal(text, handle.repoId, originOf(handle)), env)
+              )
                 .map(Some(_))
           }
     }
@@ -220,8 +254,7 @@ object DocumentResolver {
       line: Int,
       character: Int
   ): IO[Option[String]] =
-    env.resources.pool
-      .use(_.execute(DefinitionsAt.onLine)((handle.documentId, line, line)))
+    definitionsOn(handle, env, line, line)
       .map(
         _.filter((_, range) => contains(range, line, character))
           .minByOption((_, range) => span(range))
@@ -232,6 +265,7 @@ object DocumentResolver {
     import skunk.codec.all.*
     import skunk.implicits.*
 
+    /** `(document, last line, first line)`: definitions overlapping the line range. */
     val onLine: skunk.Query[(DocumentId, Int, Int), (String, horizon.scip.index.ScipRange)] =
       sql"""SELECT s.symbol_text, d.sl, d.sc, d.el, d.ec
               FROM definition d JOIN symbol s ON s.id = d.symbol_id

@@ -1,4 +1,4 @@
-package horizon.lsp
+package horizon.client
 
 import java.nio.file.Path as JPath
 

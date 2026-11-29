@@ -6,6 +6,8 @@ import java.nio.file.{Path as JPath, Paths}
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
+import horizon.client.{LineMap, WorkspaceRepo}
+
 /** Where a request lands once resolved: a document in some snapshot, the position in it,
   * and — for a workspace file — the workspace repository, whose own answers are left to the
   * language's server (ADR 0010's scope rule).

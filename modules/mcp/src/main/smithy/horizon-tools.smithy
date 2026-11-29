@@ -23,7 +23,9 @@ service HorizonTools {
         SymbolsAt
         ReadFile
         ListFiles
+        FindFiles
         ListRepositories
+        ListSnapshots
     ]
 }
 
@@ -51,17 +53,21 @@ operation SearchSymbols {
     }
 }
 
-/// Describe a symbol by its SCIP symbol string: its signature, documentation, the package
-/// it belongs to and where it is defined (more than one place when several indexed
-/// versions define it). Symbols local to a function (`local N`) and symbols of repositories
-/// that publish no package cannot be looked up this way; symbols_at answers for those.
+/// Describe a symbol: its signature, documentation, the package it belongs to, where it is
+/// defined (more than one place when several indexed versions define it), and what it
+/// implements or overrides. Name the symbol either by its SCIP symbol string (`symbol`) or
+/// by a place it occurs (`at`); give exactly one.
 @mcpTool(name: "describe_symbol")
 @readonly
 operation DescribeSymbol {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it.
-        @required
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
+        /// repository that publishes no package (`scip-java maven . . ...`) and symbols
+        /// local to a function cannot be named this way: use `at` for those.
         symbol: String
+
+        /// A place the symbol occurs, as read_file and symbols_at number it.
+        at: FilePosition
     }
 
     output := {
@@ -79,21 +85,38 @@ operation DescribeSymbol {
 
         package: PackageInfo
 
+        /// The definition this symbol resolves to.
+        definition: Location
+
+        definitionPrecision: DefinitionPrecision
+
+        /// Every indexed definition, one per repository and version that defines it.
         @required
         definitions: Locations
+
+        /// What this symbol implements or overrides, one level up: a class's superclass
+        /// and interfaces, the methods a method overrides. Describe one in turn to walk
+        /// further up; find_implementations walks down.
+        @required
+        supertypes: RelatedSymbols
     }
 }
 
 /// Find every place, across all repositories you can see, that references a symbol: the
 /// files with a count per file, and the exact locations. Use it to find the callers of an
-/// API in other repositories before changing it.
+/// API in other repositories before changing it. Name the symbol either by its SCIP symbol
+/// string (`symbol`) or by a place it occurs (`at`); give exactly one.
 @mcpTool(name: "find_references")
 @readonly
 operation FindReferences {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it.
-        @required
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
+        /// repository that publishes no package (`scip-java maven . . ...`) and symbols
+        /// local to a function cannot be named this way: use `at` for those.
         symbol: String
+
+        /// A place the symbol occurs, as read_file and symbols_at number it.
+        at: FilePosition
 
         /// Leave out references inside this repository (`owner/name`), e.g. the one you
         /// are working in, whose references you can search locally.
@@ -123,14 +146,19 @@ operation FindReferences {
 
 /// Find the implementations of an interface, trait, abstract class or method across all
 /// repositories you can see: subclasses, implementing classes and overriding methods, at
-/// any depth.
+/// any depth. describe_symbol's `supertypes` goes the other way. Name the symbol either by
+/// its SCIP symbol string (`symbol`) or by a place it occurs (`at`); give exactly one.
 @mcpTool(name: "find_implementations")
 @readonly
 operation FindImplementations {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it.
-        @required
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
+        /// repository that publishes no package (`scip-java maven . . ...`) cannot be named
+        /// this way: use `at` for those.
         symbol: String
+
+        /// A place the symbol occurs, as read_file and symbols_at number it.
+        at: FilePosition
 
         /// Leave out implementations defined in this repository (`owner/name`).
         excludeRepository: String
@@ -151,8 +179,12 @@ operation FindImplementations {
 
 /// List the symbols referenced or defined on a line (or a range of lines) of an indexed
 /// file, each with its SCIP symbol string and where it is defined. This is how to go from
-/// code you are reading (with read_file) to the symbols in it: pass a symbol string on to
-/// describe_symbol, find_references or find_implementations.
+/// code you are reading (with read_file) to the symbols in it: pass a symbol string, or the
+/// occurrence's position as `at`, on to describe_symbol, find_references or
+/// find_implementations. In the repository you are working in, with no `revision`, lines are
+/// your checkout's: Horizon answers from the newest indexed ancestor of your HEAD and
+/// translates the lines both ways. A line you have changed since has no answer. Elsewhere,
+/// or with a `revision`, lines are that indexed commit's.
 @mcpTool(name: "symbols_at")
 @readonly
 operation SymbolsAt {
@@ -165,7 +197,8 @@ operation SymbolsAt {
         @required
         path: String
 
-        /// A commit SHA, branch or tag. Defaults to the repository's default branch.
+        /// A commit SHA, branch or tag. Defaults to the repository's default branch, or in
+        /// the repository you are working in, to the newest indexed ancestor of your HEAD.
         revision: String
 
         /// The first line, 1-based.
@@ -180,6 +213,17 @@ operation SymbolsAt {
         /// The commit the answer is for.
         @required
         commit: String
+
+        /// True when the lines are your checkout's, translated from `commit`'s. Locations in
+        /// `definition` are always numbered as their own `commit` is.
+        @required
+        checkout: Boolean
+
+        /// True when this commit is a release, which Horizon keeps definitions of only:
+        /// `occurrences` then lists the symbols defined on these lines, and nothing they
+        /// reference. Read the code to see what it uses.
+        @required
+        definitionsOnly: Boolean
 
         @required
         occurrences: Occurrences
@@ -201,7 +245,8 @@ operation ReadFile {
         @required
         path: String
 
-        /// A commit SHA, branch or tag. Defaults to the repository's default branch.
+        /// A commit SHA, branch or tag. Defaults to the repository's default branch, or in
+        /// the repository you are working in, to the newest indexed ancestor of your HEAD.
         revision: String
 
         /// The first line to return, 1-based.
@@ -253,7 +298,8 @@ operation ListFiles {
         /// The directory, from the repository root. Defaults to the root.
         path: String
 
-        /// A commit SHA, branch or tag. Defaults to the repository's default branch.
+        /// A commit SHA, branch or tag. Defaults to the repository's default branch, or in
+        /// the repository you are working in, to the newest indexed ancestor of your HEAD.
         revision: String
     }
 
@@ -264,6 +310,73 @@ operation ListFiles {
 
         @required
         entries: TreeEntries
+    }
+}
+
+/// Find files of an indexed repository by path: every indexed file whose path contains the
+/// query, case-insensitively, shortest paths first. E.g. `FooService.java`, `Codecs`,
+/// `src/main/resources/`. Only the files the indexer read are known (sources, mostly), the
+/// same ones read_file and list_files show.
+@mcpTool(name: "find_files")
+@readonly
+operation FindFiles {
+    input := {
+        /// The repository, `owner/name`.
+        @required
+        repository: String
+
+        /// Part of the path, at least 2 characters.
+        @required
+        query: String
+
+        /// A commit SHA, branch or tag. Defaults to the repository's default branch, or in
+        /// the repository you are working in, to the newest indexed ancestor of your HEAD.
+        revision: String
+
+        /// How many paths to return, at most 200.
+        limit: Integer = 50
+    }
+
+    output := {
+        /// The commit searched.
+        @required
+        commit: String
+
+        /// Paths from the repository root.
+        @required
+        paths: Strings
+    }
+}
+
+/// List the commits of a repository Horizon has indexed, newest first: what `revision` can
+/// name, how old the index is, and which commit Horizon answers your checkout from.
+@mcpTool(name: "list_snapshots")
+@readonly
+operation ListSnapshots {
+    input := {
+        /// The repository, `owner/name`.
+        @required
+        repository: String
+
+        /// How many to return, at most 100.
+        limit: Integer = 20
+    }
+
+    output := {
+        @required
+        repository: String
+
+        /// What an omitted `revision` means, outside the repository you are working in.
+        @required
+        defaultBranch: String
+
+        /// When this is the repository you are working in: the indexed commit Horizon
+        /// answers your checkout from, the newest indexed ancestor of your HEAD. Absent when
+        /// none of your last 256 first-parent commits is indexed.
+        checkoutCommit: String
+
+        @required
+        snapshots: Snapshots
     }
 }
 
@@ -284,6 +397,81 @@ operation ListRepositories {
         @required
         repositories: Repositories
     }
+}
+
+/// An indexed commit.
+structure SnapshotInfo {
+    @required
+    commit: String
+
+    /// The ref CI indexed it from, e.g. `refs/heads/main` or `refs/tags/v1.2.3`; its short
+    /// name works as a `revision` too.
+    @required
+    ref: String
+
+    @required
+    kind: SnapshotKind
+
+    /// When it was indexed, ISO-8601.
+    indexedAt: String
+}
+
+list Snapshots {
+    member: SnapshotInfo
+}
+
+/// `branch_head`: a branch's commit, with every reference in it. `release`: a published
+/// version, kept for its definitions only.
+enum SnapshotKind {
+    BRANCH_HEAD = "branch_head"
+    RELEASE = "release"
+}
+
+/// A place in an indexed file where a symbol occurs: any column of the symbol's name.
+structure FilePosition {
+    /// The repository, `owner/name`.
+    @required
+    repository: String
+
+    /// The file's path from the repository root.
+    @required
+    path: String
+
+    /// A commit SHA, branch or tag. Pass the `commit` of the location the position came
+    /// from. Omitted, the repository's default branch, or in the repository you are
+    /// working in, your checkout: `line` is then your file's line, as symbols_at says.
+    revision: String
+
+    /// 1-based.
+    @required
+    line: Integer
+
+    /// 1-based.
+    @required
+    column: Integer
+}
+
+/// How a definition was found. `exact`: the very version the code was built against.
+/// `approximate`: that version is not indexed, so this is the same symbol in another
+/// version of its package, whose signature may differ.
+enum DefinitionPrecision {
+    EXACT = "exact"
+    APPROXIMATE = "approximate"
+}
+
+/// A symbol another one implements or overrides.
+structure RelatedSymbol {
+    /// The SCIP symbol string.
+    @required
+    symbol: String
+
+    displayName: String
+
+    definition: Location
+}
+
+list RelatedSymbols {
+    member: RelatedSymbol
 }
 
 /// A place in an indexed file. Lines and columns are 1-based; the end is inclusive.
@@ -330,6 +518,8 @@ structure SymbolHit {
     kind: String
 
     definition: Location
+
+    definitionPrecision: DefinitionPrecision
 }
 
 list SymbolHits {
@@ -385,6 +575,8 @@ structure Occurrence {
 
     /// Where the symbol is defined, when Horizon knows.
     definition: Location
+
+    definitionPrecision: DefinitionPrecision
 }
 
 list Occurrences {

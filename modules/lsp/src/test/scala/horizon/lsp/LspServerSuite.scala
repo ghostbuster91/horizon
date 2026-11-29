@@ -9,6 +9,8 @@ import cats.effect.{ExitCode, IO}
 import io.circe.Json
 import weaver.SimpleIOSuite
 
+import horizon.client.RepoSlug
+
 /** The server as an editor drives it: Content-Length frames over stdin/stdout. What is
   * under test is the wire — capabilities, the `null` results LSP allows, Horizon's own
   * `horizon/readFile`, the `shutdown`/`exit` handshake — with a fixed [[HorizonApi]]

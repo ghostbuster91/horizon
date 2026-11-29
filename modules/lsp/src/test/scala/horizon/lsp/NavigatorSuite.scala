@@ -7,6 +7,8 @@ import cats.effect.{IO, Ref, Resource}
 import org.eclipse.jgit.api.Git
 import weaver.SimpleIOSuite
 
+import horizon.client.{RepoSlug, WorkspaceRepo}
+
 /** [[Navigator]] against a real git checkout (built with JGit in a temporary directory, as
   * `modules/git`'s tests build theirs) and a recording [[HorizonApi]] double: what is under
   * test is the scope rule, the snapshot choice and the position translation, not the API,

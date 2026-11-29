@@ -13,6 +13,7 @@ import jsonrpclib.smithy4sinterop.{ClientStub, ServerEndpoints}
 import jsonrpclib.{CallId, Message, ProtocolError}
 import smithy4s.Nullable
 
+import horizon.client.WorkspaceRepo
 import horizon.lsp.protocol.*
 
 /** The LSP face of [[Navigator]]: capabilities, document sync, and the conversion between

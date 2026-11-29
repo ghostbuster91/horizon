@@ -320,6 +320,7 @@ object IngestResolver {
       defaultBranch: String,
       commitSha: String,
       ref: String,
+      kind: SnapshotKind,
       toolName: String,
       toolVersion: String,
       indexedAt: Option[Instant],
@@ -347,6 +348,7 @@ object IngestResolver {
             cloneUrl = row.cloneUrl,
             commitSha = row.commitSha,
             ref = row.ref,
+            kind = row.kind,
             toolName = row.toolName,
             toolVersion = row.toolVersion,
             indexedAt = row.indexedAt,
@@ -407,8 +409,8 @@ object IngestResolver {
         .query(jobDecoder)
 
     private val fullSnapshotDecoder: skunk.Decoder[FullSnapshotRow] =
-      (Codecs.repoId *: text *: text *: text *: text *: text *: text *: text *: text *:
-        Codecs.instant.opt *: float8.opt).map {
+      (Codecs.repoId *: text *: text *: text *: text *: text *: text *: Codecs.snapshotKind *: text *:
+        text *: Codecs.instant.opt *: float8.opt).map {
         case (
               repoId,
               org,
@@ -417,6 +419,7 @@ object IngestResolver {
               defaultBranch,
               commitSha,
               ref,
+              kind,
               toolName,
               toolVersion,
               indexedAt,
@@ -430,6 +433,7 @@ object IngestResolver {
             defaultBranch,
             commitSha,
             ref,
+            kind,
             toolName,
             toolVersion,
             indexedAt,
@@ -439,7 +443,7 @@ object IngestResolver {
 
     val readySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
-                   s.commit_sha, s.ref, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+                   s.commit_sha, s.ref, s.kind, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}
@@ -448,7 +452,7 @@ object IngestResolver {
 
     val visibleReadySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
-                   s.commit_sha, s.ref, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+                   s.commit_sha, s.ref, s.kind, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}

@@ -19,11 +19,63 @@ object McpQueries {
       |  range { startLine startCharacter endLine endCharacter }
       |}""".stripMargin
 
+  private val SymbolFields: String =
+    """fragment SymbolFields on Symbol {
+      |  text
+      |  displayName
+      |  kind
+      |  signature
+      |  documentation
+      |  package { name version }
+      |  definition { ...LocationFields }
+      |  resolution
+      |  definitions { ...LocationFields }
+      |  relationships {
+      |    isImplementation
+      |    symbol { text displayName definition { ...LocationFields } }
+      |  }
+      |}""".stripMargin
+
+  /** The symbol at a position, for the tools' `at` form: one of these per symbol query. */
+  private def at(operation: String, variables: String, selection: String): String =
+    s"""query $operation($$owner: String!, $$name: String!, $$revision: String, $$path: String!,
+       |  $$line: Int!, $$character: Int!$variables) {
+       |  repository(owner: $$owner, name: $$name) {
+       |    snapshot(revision: $$revision) {
+       |      commitSha
+       |      document(path: $$path) {
+       |        symbol(line: $$line, character: $$character) $selection
+       |      }
+       |    }
+       |  }
+       |}""".stripMargin
+
+  private val PageVariables: String =
+    ", $first: Int, $after: String, $exclude: RepositoryRefInput"
+
+  private val ReferencesSelection: String =
+    """{
+      |  references(first: $first, after: $after, excludeRepository: $exclude) {
+      |    totalCount
+      |    groups { repoOwner repoName path count }
+      |    nodes { ...LocationFields }
+      |    pageInfo { hasNextPage endCursor }
+      |  }
+      |}""".stripMargin
+
+  private val ImplementationsSelection: String =
+    """{
+      |  implementations(first: $first, after: $after, excludeRepository: $exclude) {
+      |    nodes { ...LocationFields }
+      |    pageInfo { hasNextPage endCursor }
+      |  }
+      |}""".stripMargin
+
   val SearchSymbols: PersistedQuery = PersistedQuery(
     "McpSearchSymbols",
     s"""query McpSearchSymbols($$query: String!, $$first: Int) {
        |  searchSymbols(query: $$query, first: $$first) {
-       |    nodes { text displayName kind definition { ...LocationFields } }
+       |    nodes { text displayName kind definition { ...LocationFields } resolution }
        |  }
        |}
        |$LocationFields""".stripMargin
@@ -32,46 +84,44 @@ object McpQueries {
   val Symbol: PersistedQuery = PersistedQuery(
     "McpSymbol",
     s"""query McpSymbol($$text: String!) {
-       |  symbol(text: $$text) {
-       |    text
-       |    displayName
-       |    kind
-       |    signature
-       |    documentation
-       |    package { name version }
-       |    definitions { ...LocationFields }
-       |  }
+       |  symbol(text: $$text) { ...SymbolFields }
        |}
+       |$SymbolFields
+       |$LocationFields""".stripMargin
+  )
+
+  val SymbolAt: PersistedQuery = PersistedQuery(
+    "McpSymbolAt",
+    s"""${at("McpSymbolAt", "", "{ ...SymbolFields }")}
+       |$SymbolFields
        |$LocationFields""".stripMargin
   )
 
   val References: PersistedQuery = PersistedQuery(
     "McpReferences",
-    s"""query McpReferences($$text: String!, $$first: Int, $$after: String,
-       |                    $$exclude: RepositoryRefInput) {
-       |  symbol(text: $$text) {
-       |    references(first: $$first, after: $$after, excludeRepository: $$exclude) {
-       |      totalCount
-       |      groups { repoOwner repoName path count }
-       |      nodes { ...LocationFields }
-       |      pageInfo { hasNextPage endCursor }
-       |    }
-       |  }
+    s"""query McpReferences($$text: String!$PageVariables) {
+       |  symbol(text: $$text) $ReferencesSelection
        |}
+       |$LocationFields""".stripMargin
+  )
+
+  val ReferencesAt: PersistedQuery = PersistedQuery(
+    "McpReferencesAt",
+    s"""${at("McpReferencesAt", PageVariables, ReferencesSelection)}
        |$LocationFields""".stripMargin
   )
 
   val Implementations: PersistedQuery = PersistedQuery(
     "McpImplementations",
-    s"""query McpImplementations($$text: String!, $$first: Int, $$after: String,
-       |                         $$exclude: RepositoryRefInput) {
-       |  symbol(text: $$text) {
-       |    implementations(first: $$first, after: $$after, excludeRepository: $$exclude) {
-       |      nodes { ...LocationFields }
-       |      pageInfo { hasNextPage endCursor }
-       |    }
-       |  }
+    s"""query McpImplementations($$text: String!$PageVariables) {
+       |  symbol(text: $$text) $ImplementationsSelection
        |}
+       |$LocationFields""".stripMargin
+  )
+
+  val ImplementationsAt: PersistedQuery = PersistedQuery(
+    "McpImplementationsAt",
+    s"""${at("McpImplementationsAt", PageVariables, ImplementationsSelection)}
        |$LocationFields""".stripMargin
   )
 
@@ -82,11 +132,12 @@ object McpQueries {
        |  repository(owner: $$owner, name: $$name) {
        |    snapshot(revision: $$revision) {
        |      commitSha
+       |      kind
        |      document(path: $$path) {
        |        occurrences(startLine: $$startLine, endLine: $$endLine) {
        |          range { startLine startCharacter endLine endCharacter }
        |          isDefinition
-       |          symbol { text displayName definition { ...LocationFields } }
+       |          symbol { text displayName definition { ...LocationFields } resolution }
        |        }
        |      }
        |    }
@@ -119,6 +170,43 @@ object McpQueries {
       |}""".stripMargin
   )
 
+  val Files: PersistedQuery = PersistedQuery(
+    "McpFiles",
+    """query McpFiles($owner: String!, $name: String!, $revision: String, $query: String!,
+      |  $first: Int) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      commitSha
+      |      files(query: $query, first: $first)
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
+  val Snapshots: PersistedQuery = PersistedQuery(
+    "McpSnapshots",
+    """query McpSnapshots($owner: String!, $name: String!, $first: Int) {
+      |  repository(owner: $owner, name: $name) {
+      |    owner
+      |    name
+      |    defaultBranch
+      |    snapshots(first: $first) { nodes { commitSha ref kind indexedAt } }
+      |  }
+      |}""".stripMargin
+  )
+
+  /** The newest indexed commit of the agent's checkout: the first of `HEAD`'s first-parent
+    * ancestry with a snapshot (ADR 0010's lookup, for ADR 0011's checkout).
+    */
+  val NearestSnapshot: PersistedQuery = PersistedQuery(
+    "McpNearestSnapshot",
+    """query McpNearestSnapshot($owner: String!, $name: String!, $commits: [String!]!) {
+      |  repository(owner: $owner, name: $name) {
+      |    nearestSnapshot(commits: $commits) { commitSha }
+      |  }
+      |}""".stripMargin
+  )
+
   val Repositories: PersistedQuery = PersistedQuery(
     "McpRepositories",
     """query McpRepositories($query: String, $first: Int) {
@@ -132,11 +220,17 @@ object McpQueries {
     List(
       SearchSymbols,
       Symbol,
+      SymbolAt,
       References,
+      ReferencesAt,
       Implementations,
+      ImplementationsAt,
       Occurrences,
       FileText,
       Tree,
+      Files,
+      Snapshots,
+      NearestSnapshot,
       Repositories
     )
 

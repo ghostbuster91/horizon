@@ -415,7 +415,7 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
            |  repository(owner: "$Org", name: "mylib") {
            |    snapshot(revision: "v1.2.3") {
            |      document(path: "${greeterJava.path}") {
-           |        occurrences { range { startLine } }
+           |        occurrences { range { startLine } isDefinition symbol { text } }
            |        refs: references(${at(
             greeterJava,
             greetMethod
@@ -429,9 +429,19 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       final case class Doc(occurrences: List[Json], refs: References, hover: Option[Hover])
           derives Decoder
       navigate[Doc](ingested, query, DocumentPath*).map { doc =>
-        // The premise: a release keeps no occurrences (spec §3) …
-        expect.same(Nil, doc.occurrences) and
-          // … yet the definition the editor jumped to answers like an occurrence would.
+        // A release keeps no occurrence blob (spec §3), so its occurrences are its
+        // definitions, from Postgres …
+        expect.same(
+          List((greeterClass.line, LibGreeter), (greetMethod.line, LibGreet)),
+          doc.occurrences.map(o =>
+            (
+              o.hcursor.downField("range").get[Int]("startLine").toOption.get,
+              o.hcursor.downField("symbol").get[String]("text").toOption.get
+            )
+          )
+        ) and
+          expect(doc.occurrences.forall(_.hcursor.get[Boolean]("isDefinition").contains(true))) and
+          // … and the definition the editor jumped to answers like an occurrence would.
           expect.same(3, doc.refs.totalCount) and
           // … and so does hover, with the definition's name.
           expect.same(Some(Hover(Some("greet"))), doc.hover)

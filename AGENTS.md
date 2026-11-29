@@ -131,7 +131,7 @@ scip  →  scipIndex  →  occurrenceBlob
   editors, so add a new query instead.
 - **`lsp`** — `horizon lsp` (ADR 0010, 0012). A client of the GraphQL API only.
   `Navigator` holds the logic: the scope rule, `nearestSnapshot` over `HEAD`'s ancestry, and
-  the `LineMap` buffer→snapshot translation. It is tested without the protocol. `LspServer`
+  the buffer→snapshot translation through `api-client`'s `LineMap`. It is tested without the protocol. `LspServer`
   is the wire adapter, tested over Content-Length frames (`LspServerSuite`). The protocol is
   `horizon-lsp.smithy`: operations picked from lsp-smithy's LSP model into
   `HorizonLanguageServer` (served) and `HorizonLanguageClient` (stubbed, for
@@ -140,15 +140,19 @@ scip  →  scipIndex  →  occurrenceBlob
   null), declare Horizon's own operation with a `@required @nullable` payload, as
   `NullableHover` does. stdout is the protocol, so nothing may print there.
 - **`api-client`** — what `lsp` and `mcp` share: `GraphQLClient` (persisted-query requests
-  by hash, never by text) and `Credentials` (the `hzs_` session `horizon login` stores).
+  by hash, never by text), `Credentials` (the `hzs_` session `horizon login` stores), and
+  the user's own checkout as both read it with JGit: `WorkspaceRepo` (`origin` → `RepoSlug`,
+  `HEAD`'s first-parent ancestry) and `LineMap` (checkout file ↔ indexed file lines).
 - **`mcp`** — `horizon mcp` (ADR 0011): the navigation as MCP tools for coding agents, over
   stdin/stdout. The MCP wire model (`mcp-spec.smithy`, `mcptraits.smithy`) is vendored from
   polyvariant/smithy4s-mcp; the tools are the operations of `horizon-tools.smithy`, whose
   doc comments are the descriptions the model reads — edit them as prompts. `McpServer`
   turns any `@mcpServerDefinition` service into tools (schemas via `JsonSchemas`; a failed
-  call is an `isError` result, not a protocol error); `AgentTools` maps each to one
-  `McpQueries` persisted query and converts Horizon's 0-based, end-exclusive ranges to the
-  tools' 1-based, inclusive ones. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
+  call is an `isError` result, not a protocol error); `AgentTools` maps each onto
+  `McpQueries` persisted queries and converts Horizon's 0-based, end-exclusive ranges to the
+  tools' 1-based, inclusive ones. `Checkout` is the git repository `horizon mcp` started in:
+  calls about it with no `revision` are answered from its newest indexed ancestor, with the
+  lines of `at`/`symbols_at` translated through `LineMap`. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
   (0.19) on the CLI classpath, so they move together.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,

@@ -1,4 +1,4 @@
-package horizon.lsp
+package horizon.client
 
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -6,11 +6,12 @@ import scala.jdk.CollectionConverters.*
 
 import org.eclipse.jgit.diff.{HistogramDiff, RawText, RawTextComparator}
 
-/** Translates a line of an editor buffer to the same line in the indexed snapshot of that
-  * file (ADR 0010), from a line diff of the two texts. A line inside a changed hunk has no
-  * counterpart, so a request there gets no answer rather than one about a different token.
-  * One way only: every answer Horizon gives for a workspace file lies in another repository,
-  * so nothing ever needs mapping back onto the buffer.
+/** Translates a line of a file in the user's checkout (an editor buffer, or the file on
+  * disk) to the same line in the indexed snapshot of that file and back (ADR 0010, 0011),
+  * from a line diff of the two texts. A line inside a changed hunk has no counterpart, so a
+  * request there gets no answer rather than one about a different token. The editor only
+  * ever maps towards the snapshot, since every answer it shows for a workspace file lies in
+  * another repository; an agent's `symbols_at` also maps the answer back onto its file.
   *
   * Characters are not translated: a line outside every hunk is byte-for-byte the line in
   * the snapshot, so a column in one is the same column in the other.
@@ -18,6 +19,12 @@ import org.eclipse.jgit.diff.{HistogramDiff, RawText, RawTextComparator}
 final class LineMap private (hunks: List[LineMap.Hunk]) {
 
   def toSnapshot(bufferLine: Int): Option[Int] = LineMap.translate(hunks, bufferLine, 0)
+
+  def toBuffer(snapshotLine: Int): Option[Int] =
+    LineMap.translate(hunks.map(_.reversed), snapshotLine, 0)
+
+  /** True when the two texts are the same: every line is its own counterpart. */
+  def isIdentity: Boolean = hunks.isEmpty
 }
 
 object LineMap {
@@ -28,7 +35,9 @@ object LineMap {
       endSnapshot: Int,
       beginBuffer: Int,
       endBuffer: Int
-  )
+  ) {
+    def reversed: Hunk = Hunk(beginBuffer, endBuffer, beginSnapshot, endSnapshot)
+  }
 
   val identity: LineMap = new LineMap(Nil)
 

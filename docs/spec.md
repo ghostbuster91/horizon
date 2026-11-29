@@ -441,8 +441,10 @@ type Repository {
 }
 
 type Snapshot {
-  commitSha: String!   indexedAt: DateTime!   tool: ToolInfo!
+  commitSha: String!   kind: SnapshotKind!   ref: String!
+  indexedAt: DateTime!   tool: ToolInfo!
   tree(path: String): [TreeEntry!]!
+  files(query: String!, first: Int): [String!]!   # indexed paths containing `query`
   document(path: String!): Document
   provides: [Package!]!
   consumes: [Package!]!
@@ -453,10 +455,12 @@ type Snapshot {
 type Document {
   path: String!   language: String
   text: String!                                   # from the git blob (notes §4)
-  occurrences(startLine: Int, endLine: Int): [Occurrence!]!    # viewport-scoped
+  # viewport-scoped; in a document without a blob (a `release`), its definitions
+  occurrences(startLine: Int, endLine: Int): [Occurrence!]!
 
   # position-keyed conveniences, LSP-flavoured. In a document without a blob (a
   # `release`), the position is matched against its definitions instead (ADR 0010).
+  symbol(line: Int!, character: Int!): Symbol     # null: nothing at the position
   hover(line: Int!, character: Int!): Hover
   definition(line: Int!, character: Int!): [Location!]!
   references(line: Int!, character: Int!,

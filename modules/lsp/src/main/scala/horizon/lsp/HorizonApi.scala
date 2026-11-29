@@ -6,8 +6,8 @@ import io.circe.{ACursor, Decoder, Json, JsonObject}
 import org.http4s.Uri
 import org.http4s.client.Client
 
-import horizon.client.GraphQLClient
 import horizon.client.GraphQLClient.{at, decode, decodeAt}
+import horizon.client.{GraphQLClient, RepoSlug}
 import horizon.queries.{LspQueries, PersistedQuery}
 
 /** 0-based, end-exclusive, as Horizon (and SCIP) report ranges. */

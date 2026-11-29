@@ -3,7 +3,7 @@ package horizon.mcp
 import smithy4s.Document
 import weaver.FunSuite
 
-import horizon.mcp.tools.{FindReferencesInput, FindReferencesOutput, HorizonTools}
+import horizon.mcp.tools.{FindReferencesInput, FindReferencesOutput, HorizonTools, SymbolsAtInput}
 
 object JsonSchemasSuite extends FunSuite {
 
@@ -11,11 +11,13 @@ object JsonSchemasSuite extends FunSuite {
     doc.collect { case Document.DObject(fields) => fields.get(name) }.flatten
 
   test("an input schema keeps member order, requires only what has no default, and documents") {
-    val schema = JsonSchemas.toolSchema(FindReferencesInput.schema).toOption.get
-    val props  = schema.properties.collect { case Document.DObject(fields) => fields }.get
-    val limit  = props.get("limit")
-    expect.same(List("symbol", "excludeRepository", "limit"), props.keys.toList) and
-      expect.same(Some(List("symbol")), schema.required) and
+    val schema    = JsonSchemas.toolSchema(FindReferencesInput.schema).toOption.get
+    val props     = schema.properties.collect { case Document.DObject(fields) => fields }.get
+    val limit     = props.get("limit")
+    val symbolsAt = JsonSchemas.toolSchema(SymbolsAtInput.schema).toOption.get
+    expect.same(List("symbol", "at", "excludeRepository", "limit"), props.keys.toList) and
+      expect.same(Some(Nil), schema.required) and
+      expect.same(Some(List("repository", "path", "line")), symbolsAt.required) and
       expect.same(Some(Document.fromString("integer")), field(limit, "type")) and
       expect.same(Some(Document.fromLong(100L)), field(limit, "default")) and
       expect.same(
@@ -53,7 +55,7 @@ object JsonSchemasSuite extends FunSuite {
 
   test("every Horizon tool compiles, under its declared name") {
     val server = McpServer.instance(
-      AgentTools.instance(StubGraphQL.none),
+      AgentTools.instance(StubGraphQL.none, None),
       ServerInfo("horizon", "test", None)
     )(using HorizonTools)
     expect(server.isRight, server.left.toOption.getOrElse(""))
