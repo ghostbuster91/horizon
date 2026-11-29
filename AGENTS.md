@@ -12,12 +12,14 @@ aggregation, every SCIP symbol string is fully qualified with package coordinate
 (`scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().`) — a reference in
 one repo and a definition in another are the same string.
 
-**Read `docs/spec.md` and `docs/scip-notes.md` before making design decisions.**
+**Read `docs/spec.md`, `docs/scip-notes.md`, and `docs/adr/README.md` before making design decisions.**
 `scip-notes.md` records what the indexer *actually* emits, verified against its source —
 several points contradict upstream SCIP docs, and each one changes the design. `spec.md`
 is the architecture doc (data model, storage, ingest pipeline, auth, GraphQL API, known
 risks); where the schema (`modules/db/src/main/resources/db/migration`) disagrees with
-its sketch, the migration's comments say why.
+its sketch, the migration's comments say why. `docs/adr/` records accepted architectural
+decisions and invariants — add a new ADR whenever introducing or changing a significant
+architectural decision.
 
 ## Commands
 

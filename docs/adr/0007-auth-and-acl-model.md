@@ -1,0 +1,31 @@
+# 0007: GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits
+
+- **Status**: Accepted
+- **Date**: 2026-11-25
+
+## Context
+
+Horizon serves both human developers (interactive code navigation via GraphQL/browser) and CI pipelines (uploading SCIP indexes), while mirroring GHE repository visibility so private code is never leaked across unauthorized callers.
+
+## Decision
+
+1. **Human auth (GHE OAuth + PKCE + server-side sessions)**:
+   - `LoginRoutes` enforces a `HttpOnly` CSRF state cookie bound to `oauth_attempt` (one-time consume on callback).
+   - Sessions use 256-bit opaque cookies stored in Postgres by SHA-256 `token_hash` (never raw token) for instant revocation on `POST /logout`.
+   - The user's GHE OAuth token is sealed with AES-256-GCM (`TokenCipher`, key via `HORIZON_SESSION_CIPHER_KEY`) so Horizon can evaluate private-repo ACLs as that user.
+2. **CI upload auth**:
+   - Primary: GHE Actions OIDC JWTs verified against GHE's JWKS (`JwksSource`, single-flight coalesced refresh with kid-miss reload and rate-limit cooldown) and matched to the target repository.
+   - Fallback for non-Actions runners: scoped `upload_token` secrets indexed by SHA-256 `token_lookup`, verified with Argon2id, and bound via FK to explicit `repo_id`s.
+   - Unauthorized upload mutations cannot overwrite an existing repository's visibility.
+3. **ACL evaluation (`RepoAcl`)**:
+   - `public` and `internal` repositories short-circuit without calling GHE.
+   - `private` repositories are checked against GHE using the caller's token and cached in-process (Caffeine).
+   - Every navigation, search, `ingestJob`, and `unprovidedPackages` query filters results through the caller's `RepoAcl` predicate.
+4. **GraphQL surface protection (`GraphQLRoutes`)**:
+   - Anonymous callers cannot run ad-hoc queries (`adHocGate`); only pre-registered hash-only persisted queries are permitted without authentication, and query complexity is bounded (`maxFields`).
+
+## Consequences
+
+- Instant session revocation works without distributed token blacklists, at the cost of one indexed Postgres lookup per authenticated request.
+- Unauthenticated `GET /graphiql` redirects to `/login` so interactive exploration is gated behind OAuth.
+- Any new GraphQL root field or resolver returning repository, snapshot, symbol, or job data must enforce `RepoAcl` (and anonymous denial where required).

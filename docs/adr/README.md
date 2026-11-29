@@ -1,0 +1,43 @@
+# Architecture Decision Records (ADRs)
+
+This directory records the architectural decisions made in Horizon — the context, the decision itself, and the trade-offs/consequences — so future changes do not accidentally undo load-bearing invariants.
+
+## Index
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [0001](0001-postgres-and-s3-tiered-storage.md) | Postgres + S3 two-tier storage instead of a graph database | Accepted |
+| [0002](0002-streaming-ingest-and-atomic-snapshot-flip.md) | Streaming SCIP ingest with per-document commits and atomic visibility flip | Accepted |
+| [0003](0003-bare-git-mirrors-via-jgit.md) | Bare local git mirrors read via JGit | Accepted |
+| [0004](0004-postgres-job-queue-and-worker-lifecycle.md) | Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping | Accepted |
+| [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted |
+| [0006](0006-text-check-enums-and-flyway-migrations.md) | `text` + `CHECK` enumerations and startup Flyway migrations | Accepted |
+| [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted |
+
+## Conventions
+
+- **Filename**: `NNNN-short-kebab-title.md` (four-digit zero-padded sequence number).
+- **Status values**: `Proposed`, `Accepted`, `Superseded by NNNN`, `Deprecated`.
+- **Immutability**: Once `Accepted`, do not silently rewrite history; supersede with a new ADR and link both ways.
+- **When to add one**: Any change to storage layout, schema invariants, ingest/worker semantics, auth/ACL boundaries, external integrations, or module boundaries.
+
+## Template
+
+```markdown
+# NNNN: Short title
+
+- **Status**: Proposed | Accepted | Superseded by NNNN | Deprecated
+- **Date**: YYYY-MM-DD
+
+## Context
+
+What problem or constraint prompted this decision?
+
+## Decision
+
+What did we choose and why?
+
+## Consequences
+
+What gets easier, what gets harder, and what invariants must future code preserve?
+```
