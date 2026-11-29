@@ -40,17 +40,31 @@ That is spec §8 item 4, and it is a standing test rather than a one-off measure
 `modules/scip-index`'s `StreamLayoutTest` compares the streaming reader against
 `Index.parseFrom` on a committed fixture.
 
-## 2. `Index.external_symbols` is never populated
+## 2. `Index.external_symbols` is populated only by the Scala 3 path
 
-Exhaustive grep of the indexer finds no writer for it. A reference to
-`java/lang/String#` carries the symbol string and **nothing else** — no kind, no
-display name, no signature, no documentation.
+The Java path (javac plugin) has no writer for it: a reference to `java/lang/String#`
+from Java source carries the symbol string and **nothing else** — no kind, no display
+name, no signature, no documentation.
 
-**Design consequence, and the product thesis.** Hover and metadata for a cross-repo
-target can *only* come from joining against the other repo's index. There is no
-fallback metadata to degrade to, unlike Sourcegraph. This is precisely the gap Horizon
-fills; it is also why an unresolved symbol can display nothing but its parsed
-descriptors.
+The Scala 3 path does write it. `TastyToScip` emits an `external_symbols`-only shard
+through `ScipShardWriter.writeExternalSymbols`, and `ScipAggregator` deduplicates those
+and drops the ones a sibling project defines.
+
+> `scip-tasty/src/main/scala/org/scip_code/scip_java/tasty/TastyToScip.scala`,
+> `scip-shared/.../ScipShardWriter.java`, `scip-aggregator/.../ScipAggregator.java`;
+> `ExternalSymbolsAggregationTest.java`
+
+**Measured on real bytes** (2026-11-27): zinc v2.1.0 carries 2,128 external symbols and
+sbt @ 99470e1 carries 4,906. Horizon's reader currently counts and skips them.
+
+**Design consequence, and the product thesis.** For Java consumers, hover and metadata
+for a cross-repo target can *only* come from joining against the other repo's index.
+There is no fallback metadata to degrade to, unlike Sourcegraph. This is precisely the
+gap Horizon fills; it is also why an unresolved symbol can display nothing but its
+parsed descriptors. For Scala 3 consumers, external symbols are a possible *degraded*
+hover source for dependencies nobody has indexed — never a substitute for the join,
+because they describe the classpath the consumer compiled against, not the library's
+source, and carry no definition location.
 
 ## 3. There is no syntax highlighting data
 
@@ -222,6 +236,110 @@ Coordinates reach the aggregator through two targetroot-local files
 sibling poms) or `*dependencies.txt` (TSV: `groupId ⇥ artifactId ⇥ version ⇥ path`),
 written by `scip-maven-plugin`'s `DependencyWriterMojo` or `scip-gradle-plugin`'s
 `WriteDependencies`.
+
+### The classfile map is build-global, and last put wins
+
+`PackageTable.byClassfile` is **one `HashMap` for the whole build**.
+`ClasspathEntry.discoverDependenciesFromFiles` flattens every project's
+`*dependencies.txt` into a single package list, and `PackageTable` puts every classfile
+of every jar or directory into the map in that order. When two entries contain the
+same classfile, the later one silently wins — regardless of which project the
+referencing source belongs to. The order follows the directory listing of the
+targetroot, so it is not even stable across machines.
+
+> `scip-java/src/main/kotlin/.../buildtools/ClasspathEntry.kt`
+> (`discoverDependenciesFromFiles`), `scip-aggregator/.../PackageTable.java`
+> (`indexJarFile`, `indexDirectoryPackage`)
+
+**Measured on real bytes** (2026-11-27), zinc v2.1.0 as a release and sbt @ 99470e1 —
+which pins `zinc 2.1.0` — as its consumer, both indexed with the local scip-java:
+
+- Where attribution happened to be right, the join is **byte-identical**: 177 of the
+  178 distinct zinc symbols sbt references match a zinc definition exactly (1,470 of
+  1,471 occurrences), and all 12 sampled call sites resolved `EXACT` through Horizon's
+  GraphQL to the definition range at `refs/tags/v2.1.0`.
+- But sbt's `dist` project alone carries sbt **1.12.0**'s `_2.12` jars (it packages the
+  launcher). Their classfiles overwrite the real ones, so 334 sbt references to
+  `sbt/internal/inc/*` come out as `maven/org.scala-sbt/zinc-core_2.12 1.12.0` and
+  similar instead of `zinc-core_3 2.1.0`, and 98 more as `. .`. Even Horizon's
+  version-stripped fallback cannot join them: the package *name* differs.
+- sbt's own definitions are hit the same way: 10,620 under `main/` are labelled
+  `main_2.12 1.12.0` against 1,281 correctly labelled `main_3 2.1.0-SNAPSHOT`.
+- The `xsbti` matches are right for the wrong reason. zinc's 2.10–2.13 compiler bridges
+  compile against `compiler-interface 1.12.0`, so 1,460 of zinc's own `xsbti`
+  definitions are labelled `1.12.0` (against 32 at `2.1.0`); sbt mislabels its
+  references the same way, and the strings still agree.
+- The one unmatched symbol, `xsbti/compile/ConsoleInterface1#class.`, refers to a
+  `class` member nothing defines — apparently how a class literal is encoded.
+
+**Mitigated in the indexer** (local scip-java, 2026-11-27): a contested classfile now goes
+to, in order, a directory entry (a project's own output) over any jar, then the
+package more projects list, then the first listed, with dependency files read in name
+order (`PackageTable.Candidate.isPreferredOver`, covered by `PackageTableTest`).
+Re-aggregating the same two targetroots with it:
+
+| | before | after |
+|---|---|---|
+| sbt refs into zinc packages, all labelled `2.1.0` | 1,471 (`xsbti` only) | 1,834 (`xsbti` + `zinc-*_3`) |
+| distinct such symbols byte-identical to a zinc def | 177 / 178 | 314 / 315 |
+| sbt refs to `sbt/internal/inc/*` labelled `zinc-*_2.12 1.12.0` | 334 | 0 |
+| sbt `main/` defs labelled `main_2.12 1.12.0` | 10,620 | 0 (`main_3 2.1.0-SNAPSHOT`: 11,901) |
+| zinc `xsbti` defs labelled `compiler-interface 1.12.0` | 1,460 | 0 (`2.1.0`: 1,492) |
+| GraphQL samples resolving `EXACT` to the zinc definition | 12 / 12 | 69 / 69 |
+
+The 98 `. .` references to `sbt/internal/inc/*` are unchanged by the rule; where they
+point has not been investigated yet.
+
+### Attribution per project
+
+The majority rule is still one answer for the whole build. zinc's four cross-built
+compiler bridges each output the same `xsbt/*` classes from their own directory, so
+under it alone all 1,182 bridge definitions came out as `compiler-bridge_2.10`, the one
+that sorts first. A compatibility subproject compiled against an older library would
+likewise get the majority's version, and its references would resolve `EXACT` into the
+wrong release.
+
+So the local scip-java now attributes each document against the classpath of **the
+project that compiled it**, keeping the majority rule only for what that classpath does
+not cover: a sibling project's output, which sbt and Gradle leave out of a project's
+dependency file. Ownership comes from two places
+(`scip-aggregator/.../ProjectOwners.java`, read from the targetroot by
+`scip-java/.../buildtools/BuildProjects.kt`):
+
+- **Recorded by the converter.** sbt's TASTy and SemanticDB conversion runs one project
+  at a time, so `SbtBuildTool` writes each project's shards to `<key>.shards.txt`.
+- **Inferred from the class directory.** A javac-written shard is owned by the project
+  whose class directory (`<key>.class-dirs.txt`, reported by the sbt plugin) holds the
+  classfile of a type the document defines. The plugin cannot know its project, since
+  one `javac` wrapper serves every project, but it does know where the classes went.
+
+**Shared sources.** A shard path is a function of the source path alone, so a source
+several projects compile gets one document. Which project describes it is now decided on
+purpose rather than by write order. Projects are converted on the build's default Scala
+version first: `ThisBuild / scalaVersion`, or the version most projects use when no
+project is on it. The rest follow newest Scala version first, and every later project
+skips a source an earlier one wrote (`SbtBuildTool.rankProjects`, ranking in
+`projects.txt`).
+
+**Measured** by fully re-indexing the same pair (2026-11-27): every document has an
+owner. zinc has 267 recorded and 161 by class directory; sbt has 1,309 recorded and 57
+by class directory; neither has any left to the majority rule. zinc's default is 3.9.0,
+which no bridge is on, so the bridges' shared sources go to the newest, 2.13: 1,046
+definitions labelled `compiler-bridge_2.13`. The 2.12- and 2.11-specific source
+directories keep their own labels (105 and 31 definitions), and no `2.10` labels remain.
+The sbt→zinc join is unchanged at 314 / 315, with 69 / 69 `EXACT`.
+
+**What is left.** Gradle and Maven builds get attribution by class directory only: they
+write no `class-dirs.txt`, so only a Gradle project's published `main` output identifies
+it, and Maven lists source roots there. For those builds, test sources and unpublished
+projects fall back to the majority rule. A Java source shared by cross-built projects is
+attributed to the preferred project, but its document is whichever javac wrote last;
+only the labels are chosen on purpose, which matters little, because Java symbols do not
+depend on the Scala version.
+
+**Design consequence.** For sbt builds, a symbol's coordinates now reflect the classpath
+of the project that compiled it, and a cross-built source is described by one chosen
+build of it. Horizon still cannot tell from an index which build that was.
 
 ## 10. SCIP does not intern strings
 

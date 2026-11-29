@@ -60,7 +60,7 @@ object ScipSymbol {
 
     /** The most we can show for a symbol we failed to resolve.
       *
-      * `Index.external_symbols` is never populated (notes §2), so a reference to a
+      * `Index.external_symbols` is not ingested (notes §2), so a reference to a
       * dependency carries the symbol string and nothing else — no kind, no display name,
       * no signature. When the join misses there is no metadata to degrade to, only the
       * descriptors we can parse back out of the string ourselves (spec §1).

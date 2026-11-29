@@ -90,7 +90,7 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   /** Interns symbols, filling in metadata for the ones this document defines.
     *
     * One statement does both jobs. A symbol first seen as a *reference* has no metadata at
-    * all — `external_symbols` is never populated, so a reference carries the string and
+    * all — Horizon does not ingest `external_symbols`, so a reference carries the string and
     * nothing else (notes §2) — and a later snapshot that defines it should fill the gap
     * without a second round trip. `COALESCE` in the conflict clause is what makes that
     * safe in the other direction too: re-ingesting a reference must not erase a display

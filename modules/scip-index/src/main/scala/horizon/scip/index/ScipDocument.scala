@@ -76,8 +76,8 @@ object ScipOccurrence {
 /** What the indexer knows about a symbol it defined (notes §14).
   *
   * For a cross-repo reference this is the *only* source of metadata that will ever exist:
-  * `Index.external_symbols` is never populated, so the consumer's index records the
-  * symbol string and nothing else (notes §2). Joining these rows across repositories is
+  * `Index.external_symbols` is not ingested (and is empty for Java sources), so the
+  * consumer's index records the symbol string and nothing else (notes §2). Joining these rows across repositories is
   * the product (spec §1).
   */
 final case class SymbolInformation(

@@ -163,8 +163,8 @@ private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
           case Frames.DocumentsField =>
             Some(Frame.Document(wire.Document.parseFrom(source.readByteArray())))
           case _ =>
-            // Skipped: `external_symbols`, which is never populated (notes §2) and is
-            // counted so that a change in that would be visible rather than silent; and
+            // Skipped: `external_symbols`, which only the Scala 3 path fills (notes §2) and
+            // is counted so that what we drop stays visible rather than silent; and
             // any unknown field, because the schema is versioned by someone else and
             // refusing an index that grew a field we have no use for would be the worst
             // possible failure mode.

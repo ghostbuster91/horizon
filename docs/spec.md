@@ -27,8 +27,8 @@ A reference emitted while compiling repo A and the definition emitted while comp
 repo B are **the same string**. The cross-repo join is therefore string equality, not
 a heuristic over names and import lists.
 
-The indexers never perform that join themselves: `Index.external_symbols` is always
-empty *(notes §2)*, so a reference to a dependency carries a symbol string and no
+The indexers never perform that join themselves: `Index.external_symbols` is empty for
+Java sources *(notes §2)*, so a reference to a dependency carries a symbol string and no
 metadata whatsoever — no kind, no display name, no signature. **Horizon is the join.**
 That is the entire product thesis, and it is also why there is no graceful degradation:
 an unresolved symbol can display nothing but its parsed descriptors.
@@ -70,7 +70,7 @@ is wired up.
 | `Occurrence` otherwise | coarse posting row + precise range inside the blob |
 | `SymbolInformation` | `symbol` row (kind, display name, docs, signature) |
 | `Relationship` | `symbol_relationship` row |
-| `Index.external_symbols` | *nothing — it's always empty (notes §2)* |
+| `Index.external_symbols` | *nothing — counted and skipped; only the Scala 3 path fills it (notes §2)* |
 
 Terminology: a **snapshot** is one indexed commit of one repo. Reads only ever see
 snapshots in status `ready`.
@@ -635,11 +635,21 @@ The premise in §1 is falsifiable, so test it before building anything.
    then index a consumer that depends on that exact version. Confirm the **full symbol
    strings are byte-identical** between the consumer's reference and the library's
    definition — version included. This is the premise of §2 step 3; everything else is
-   a fallback. If it fails, §2 needs rework.
+   a fallback. If it fails, §2 needs rework. *Done, with a caveat — see
+   [notes §9](scip-notes.md#the-classfile-map-is-build-global-and-last-put-wins). On a
+   real pair (zinc v2.1.0 → sbt) the strings are byte-identical wherever the indexer
+   attributed the package correctly, and resolve `EXACT` end to end through GraphQL
+   (314 of 315 symbols, 69 of 69 samples). This needed indexer fixes: its build-global
+   classfile map used to mislabel a large share of references in multi-project builds.
+   sbt builds are now attributed per project, with cross-built shared sources described
+   by the build on the default Scala version; Gradle and Maven builds are attributed per
+   project only where a project's output directory identifies it.*
 2. **Verify sentinel isolation.** Index two unrelated repos that both contain an
    identically-named class with no `maven-publish`, and confirm their `. .` symbols do
    **not** cross-link (§7, requirement 1). This is the correctness invariant that
-   replaced the old onboarding risk, and leaf repos make it the common path.
+   replaced the old onboarding risk, and leaf repos make it the common path. *Done on
+   synthetic indexes: `CrossRepoEndToEndSuite` in `modules/api` uploads two leaf repos
+   through the worker and checks over GraphQL that neither resolves into the other.*
 3. **Validate the tier-1 compression claim** (§3): count total occurrences versus
    distinct `(symbol, document)` pairs in a real index, and measure the
    symbol-dictionary win on one large document. *Done, with a caveat — see
