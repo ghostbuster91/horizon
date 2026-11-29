@@ -18,11 +18,12 @@ import skunk.Session
 import zio.interop.catz.*
 import zio.{Task, ZIO}
 
-import horizon.api.http.{CorsPolicy, GraphQLRoutes, HealthRoutes, LoginRoutes}
-import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
+import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, GraphQLRoutes, HealthRoutes, LoginRoutes}
+import horizon.auth.{GheActionsOidc, GheDeviceAuth, GheOAuth, JwksSource, TokenCipher}
 import horizon.db.{Migrations, Sessions}
 import horizon.git.GitMirrors
 import horizon.objects.{ObjectStore, S3ObjectStore}
+import horizon.queries.LspQueries
 
 /** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
   * other). Loads [[ApiConfig]] from the environment, builds the resources spec §6's
@@ -73,6 +74,8 @@ object Main extends IOApp {
                    appResources,
                    env,
                    GraphQLRoutes.DefaultApiPath,
+                   // The editor's queries (ADR 0010), the one persisted set there is so far.
+                   persistedQueries = LspQueries.byHash,
                    adHocRateLimiter = limiter
                  )
                  .flatMap(mounted => serve(config, appResources, mounted))
@@ -88,7 +91,8 @@ object Main extends IOApp {
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
     val rootRoutes      = HealthRoutes.routes(appResources) <+>
-      LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies)
+      LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
+      DeviceLoginRoutes.routes(appResources)
     val routes: HttpRoutes[Task] = Router(
       s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql,
       "/graphiql"                         -> mounted.graphiql,
@@ -127,6 +131,7 @@ object Main extends IOApp {
       objects,
       GheActionsOidc.instance(jwks, config.gheActionsOidc),
       GheOAuth.instance(client, config.gheOAuth),
+      GheDeviceAuth.instance(client, config.gheOAuth),
       TokenCipher.instance(config.sessionCipherKey)
     )(using runtime)
 

@@ -5,12 +5,12 @@ import java.security.MessageDigest
 
 import org.http4s.*
 import org.http4s.dsl.Http4sDsl
-import org.http4s.headers.Location
+import org.http4s.headers.{Authorization, Location}
 import zio.Task
 import zio.interop.catz.*
 
 import horizon.api.{AppResources, Bridge}
-import horizon.auth.{LoginError, LoginFlow, UserSessions}
+import horizon.auth.{LoginError, LoginFlow, SessionToken, UserSessions}
 
 /** Spec §5's human login and logout, as HTTP: everything `LoginFlow` itself says is "that
   * layer's problem" — the redirect, the CSRF state cookie, the callback, the session
@@ -82,9 +82,19 @@ object LoginRoutes {
         val detail = description.fold(error)(d => s"$error ($d)")
         Forbidden(s"GHE rejected the login: $detail").map(clearStateCookie(_, secureCookies))
 
+      // A browser logs out with its cookie, `horizon logout` with its `hzs_` bearer.
       case req @ POST -> Root / "logout" =>
+        val bearerSession = req.headers
+          .get[Authorization]
+          .collect { case Authorization(Credentials.Token(AuthScheme.Bearer, token)) =>
+            token
+          }
+          .flatMap(SessionToken.sessionFromBearer)
         val revoke =
-          req.cookies.find(_.name == ViewerLayer.SessionCookieName).map(_.content) match {
+          req.cookies
+            .find(_.name == ViewerLayer.SessionCookieName)
+            .map(_.content)
+            .orElse(bearerSession) match {
             case None        => zio.ZIO.unit
             case Some(value) =>
               Bridge.task(

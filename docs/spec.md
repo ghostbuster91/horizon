@@ -434,6 +434,9 @@ type Repository {
   owner: String!   name: String!
   defaultBranch: String!   visibility: Visibility!
   snapshot(revision: String): Snapshot    # sha / branch / tag; defaults to branch HEAD
+  # first of `commits` (≤ 256, in order) with a ready snapshot — an editor's HEAD
+  # ancestry → the newest indexed commit its checkout descends from (ADR 0010)
+  nearestSnapshot(commits: [String!]!): Snapshot
   snapshots(first: Int, after: String): SnapshotConnection!
 }
 
@@ -452,11 +455,15 @@ type Document {
   text: String!                                   # from the git blob (notes §4)
   occurrences(startLine: Int, endLine: Int): [Occurrence!]!    # viewport-scoped
 
-  # position-keyed conveniences, LSP-flavoured
+  # position-keyed conveniences, LSP-flavoured. In a document without a blob (a
+  # `release`), the position is matched against its definitions instead (ADR 0010).
   hover(line: Int!, character: Int!): Hover
   definition(line: Int!, character: Int!): [Location!]!
   references(line: Int!, character: Int!,
-             first: Int, after: String, scope: ReferenceScope): ReferenceConnection!
+             first: Int, after: String, scope: ReferenceScope,
+             excludeRepository: RepositoryRefInput): ReferenceConnection!
+  implementations(line: Int!, character: Int!, first: Int, after: String,
+                  excludeRepository: RepositoryRefInput): LocationConnection!
 }
 
 type Occurrence {
@@ -475,10 +482,16 @@ type Symbol {
   definitions: [Location!]!        # every repo/version providing it
   # EXACT (step 3) or APPROXIMATE (step 4 version fallback) — never silently conflated
   resolution: ResolutionPrecision!
-  references(first: Int, after: String, scope: ReferenceScope): ReferenceConnection!
-  implementations(first: Int, after: String): LocationConnection!
+  # excludeRepository: leave one repo out of counts and paging alike — an editor that
+  # already answers for its own repo asks only for the rest (ADR 0010)
+  references(first: Int, after: String, scope: ReferenceScope,
+             excludeRepository: RepositoryRefInput): ReferenceConnection!
+  implementations(first: Int, after: String,
+                  excludeRepository: RepositoryRefInput): LocationConnection!
   relationships: [Relationship!]!
 }
+
+input RepositoryRefInput { owner: String!  name: String! }   # case-insensitive
 
 enum ReferenceScope { DOCUMENT, REPOSITORY, ORGANIZATION, GLOBAL }
 

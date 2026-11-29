@@ -31,7 +31,15 @@ object ReferencesResolver {
           case None       => ZQuery.succeed(empty)
           case Some(meta) =>
             env.symbolReferencesDataSource
-              .query(SymbolReferencesRequest(meta.symbolKey, args.first, args.after, scope))
+              .query(
+                SymbolReferencesRequest(
+                  meta.symbolKey,
+                  args.first,
+                  args.after,
+                  scope,
+                  args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name))
+                )
+              )
               .map(result => toConnection(env, meta.symbolKey, args, result))
         }
     }

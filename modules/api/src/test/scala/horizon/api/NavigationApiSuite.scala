@@ -84,6 +84,19 @@ object NavigationApiSuite extends SimpleIOSuite {
         })
     }
 
+  private val noClient: org.http4s.client.Client[IO] =
+    org.http4s.client
+      .Client[IO](_ => Resource.eval(IO.raiseError(new UnsupportedOperationException)))
+
+  private val oauthConfig: GheOAuthConfig = GheOAuthConfig(
+    host = org.http4s.Uri.unsafeFromString("https://ghe.example.com"),
+    apiBase = org.http4s.Uri.unsafeFromString("https://ghe.example.com/api/v3"),
+    clientId = "c",
+    clientSecret = "s",
+    redirectUri = org.http4s.Uri.unsafeFromString("https://horizon.example.com/callback"),
+    scopes = List("read:user")
+  )
+
   private def withEnv[A](
       objects: ObjectStore[IO],
       files: Map[String, String] = Map.empty
@@ -106,18 +119,8 @@ object NavigationApiSuite extends SimpleIOSuite {
             jwksUri = org.http4s.Uri.unsafeFromString("https://ghe.example.com/jwks")
           )
         ),
-        gheOAuth = GheOAuth.instance(
-          org.http4s.client
-            .Client[IO](_ => Resource.eval(IO.raiseError(new UnsupportedOperationException))),
-          GheOAuthConfig(
-            host = org.http4s.Uri.unsafeFromString("https://ghe.example.com"),
-            apiBase = org.http4s.Uri.unsafeFromString("https://ghe.example.com/api/v3"),
-            clientId = "c",
-            clientSecret = "s",
-            redirectUri = org.http4s.Uri.unsafeFromString("https://horizon.example.com/callback"),
-            scopes = List("read:user")
-          )
-        ),
+        gheOAuth = GheOAuth.instance(noClient, oauthConfig),
+        gheDeviceAuth = horizon.auth.GheDeviceAuth.instance(noClient, oauthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
       )
       use(Env.live(resources))
@@ -519,6 +522,11 @@ object NavigationApiSuite extends SimpleIOSuite {
                     |      }
                     |    }
                     |  }
+                    |  excluded: symbol(text: "$ifaceV1") {
+                    |    implementations(first: 10, excludeRepository: { owner: "hier-org", name: "base" }) {
+                    |      nodes { path }
+                    |    }
+                    |  }
                     |}""".stripMargin
                execute(env, query)
              }
@@ -534,7 +542,13 @@ object NavigationApiSuite extends SimpleIOSuite {
         expect(!s.contains("SecretService.java")) and
         // Relationships viewed from v1.0.0 snapshot only contain TargetOne, not TargetTwo from v2.0.0
         expect(s.contains("TargetOne#")) and
-        expect(!s.contains("TargetTwo#"))
+        expect(!s.contains("TargetTwo#")) and {
+          // Excluding `base` drops the implementor it declares, but the walk still passes
+          // through it: ConcreteService, two hops away via AbstractService, stays.
+          val excluded = s.substring(s.indexOf("\"excluded\""))
+          expect(!excluded.contains("AbstractService.java"), excluded) and
+            expect(excluded.contains("ConcreteService.java"), excluded)
+        }
     }
   }
 }

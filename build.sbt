@@ -70,6 +70,7 @@ lazy val root = (project in file("."))
     ingest,
     resolution,
     auth,
+    apiQueries,
     api,
     cli
   )
@@ -352,6 +353,7 @@ lazy val calibanVersion = "3.2.1"
 // pool, git mirrors or object store into ZIO services.
 lazy val api = (project in file("modules/api"))
   .dependsOn(
+    apiQueries,
     scip,
     db % "compile->compile;test->test",
     resolution,
@@ -384,6 +386,13 @@ lazy val api = (project in file("modules/api"))
       weaver
     )
   )
+
+// The GraphQL documents `horizon lsp` sends by hash (ADR 0010), in a module of their own
+// because both ends need the exact text: `api` registers them as persisted queries and
+// checks them against the schema in its tests, `lsp` hashes and sends them. No
+// dependencies, so the LSP does not pull in the server to know its own queries.
+lazy val apiQueries = (project in file("modules/api-queries"))
+  .settings(name := "horizon-api-queries")
 
 // Unified CLI binary (spec §4, §5, §6): dispatches the two server roles (`api`, `worker`),
 // the CI index uploader (`upload`, streaming directly to the presigned PUT URL with automatic

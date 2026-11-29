@@ -9,6 +9,7 @@ import scodec.bits.ByteVector
 import horizon.auth.{
   GheActionsOidc,
   GheActionsOidcConfig,
+  GheDeviceAuth,
   GheOAuth,
   GheOAuthConfig,
   JwksSource,
@@ -46,6 +47,7 @@ final class ApiHarness(
         objects = objects,
         gheActionsOidc = GheActionsOidc.instance(ApiHarness.NoJwks, ApiHarness.OidcConfig),
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
+        gheDeviceAuth = GheDeviceAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
       )
       use(resources)

@@ -416,4 +416,141 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
         expect.same(None, bare.symbol)
     }
   }
+
+  // ---- ADR 0010: what the language server asks ----
+
+  test("excludeRepository leaves one repository out of references, counts and groups included") {
+    ingested =>
+      val query = documentQuery(
+        consumer,
+        appJava,
+        s"""all: references(${at(appJava, consumerGreet1)}, first: 10) { $ReferenceFields }
+           |others: references(${at(appJava, consumerGreet1)}, first: 10,
+           |  excludeRepository: { owner: "${Org.toUpperCase}", name: "Consumer" }) { $ReferenceFields }""".stripMargin
+      )
+      final case class Doc(all: References, others: References) derives Decoder
+      navigate[Doc](ingested, query, DocumentPath*).map { doc =>
+        expect.same(3, doc.all.totalCount) and
+          // Matched case-insensitively, like `repository(owner, name)`.
+          expect.same(
+            References(
+              1,
+              List(Group("billing", billingMain.path, 1)),
+              List(billing.location(billingMain, billingOldGreet))
+            ),
+            doc.others
+          )
+      }
+  }
+
+  test("nearestSnapshot picks the first listed commit that has a ready snapshot") { ingested =>
+    val unknown                              = "0" * 40
+    def query(commits: List[String]): String =
+      s"""{ repository(owner: "$Org", name: "consumer") {
+         |  nearestSnapshot(commits: [${commits.map(c => s"\"$c\"").mkString(", ")}]) { commitSha }
+         |} }""".stripMargin
+    final case class Repo(nearestSnapshot: Option[JobSnapshot]) derives Decoder
+    for {
+      found <-
+        navigate[Repo](ingested, query(List(unknown, consumer.commitSha.toUpperCase)), "repository")
+      missing <- navigate[Repo](ingested, query(List(unknown)), "repository")
+      empty   <- navigate[Repo](ingested, query(Nil), "repository")
+      // Another repository's commit is not this repository's snapshot.
+      foreign <- navigate[Repo](ingested, query(List(billing.commitSha)), "repository")
+    } yield expect.same(Some(JobSnapshot(consumer.commitSha)), found.nearestSnapshot) and
+      expect.same(None, missing.nearestSnapshot) and
+      expect.same(None, empty.nearestSnapshot) and
+      expect.same(None, foreign.nearestSnapshot)
+  }
+
+  test("every LSP query is valid against the schema") { ingested =>
+    ingested.harness.withEnv { env =>
+      runZio(
+        GraphQLApi.build(env).flatMap(api => ZIO.fromEither(api.interpreterEither)).flatMap {
+          interpreter =>
+            ZIO.foreach(horizon.queries.LspQueries.all)(q =>
+              interpreter.check(q.text).either.map(q.operationName -> _)
+            )
+        }
+      ).map { results =>
+        results.map((name, result) => expect(result.isRight, s"$name: $result")).combineAll
+      }
+    }
+  }
+
+  test("the LSP's References query runs by hash, as the editor sends it") { ingested =>
+    import caliban.{InputValue, Value}
+    val q       = horizon.queries.LspQueries.References
+    val request = GraphQLRequest(
+      operationName = Some(q.operationName),
+      variables = Some(
+        Map(
+          "owner"     -> Value.StringValue(Org),
+          "name"      -> Value.StringValue("consumer"),
+          "revision"  -> Value.StringValue(consumer.commitSha),
+          "path"      -> Value.StringValue(appJava.path),
+          "line"      -> Value.IntValue(consumerGreet1.line),
+          "character" -> Value.IntValue(appJava.span(consumerGreet1).startCharacter),
+          "first"     -> Value.IntValue(10),
+          "exclude"   -> InputValue.ObjectValue(
+            Map("owner" -> Value.StringValue(Org), "name" -> Value.StringValue("consumer"))
+          )
+        )
+      ),
+      extensions = Some(
+        Map(
+          "persistedQuery" -> InputValue.ObjectValue(
+            Map("version" -> Value.IntValue(1), "sha256Hash" -> Value.StringValue(q.hash))
+          )
+        )
+      )
+    )
+    ingested.harness.withEnv { env =>
+      runZio(
+        GraphQLApi.build(env, horizon.queries.LspQueries.byHash).flatMap { api =>
+          ZIO
+            .fromEither(api.interpreterEither)
+            .flatMap(
+              _.provideEnvironment(ZEnvironment(human)).executeRequest(request)
+            )
+        }
+      ).map { response =>
+        val text = response.data.toString
+        expect(response.errors.isEmpty, response.errors.toString) and
+          expect(text.contains("\"totalCount\":1"), text) and
+          expect(text.contains(billingMain.path), text)
+      }
+    }
+  }
+
+  test("in a release document, with no blob, a definition's position still finds its references") {
+    ingested =>
+      val query =
+        s"""{
+           |  repository(owner: "$Org", name: "mylib") {
+           |    snapshot(revision: "v1.2.3") {
+           |      document(path: "${greeterJava.path}") {
+           |        occurrences { range { startLine } }
+           |        refs: references(${at(
+            greeterJava,
+            greetMethod
+          )}, first: 10) { $ReferenceFields }
+           |        hover(${at(greeterJava, greetMethod)}) { displayName }
+           |      }
+           |    }
+           |  }
+           |}""".stripMargin
+      final case class Hover(displayName: Option[String]) derives Decoder
+      final case class Doc(occurrences: List[Json], refs: References, hover: Option[Hover])
+          derives Decoder
+      navigate[Doc](ingested, query, DocumentPath*).map { doc =>
+        // The premise: a release keeps no occurrences (spec §3) …
+        expect.same(Nil, doc.occurrences) and
+          // … yet the definition the editor jumped to answers like an occurrence would.
+          expect.same(3, doc.refs.totalCount) and
+          // `None` would mean nothing was found at the position; the fixture's Java
+          // symbols carry no display name, so the hover itself is what is checked.
+          expect(doc.hover.isDefined)
+      }
+  }
 }

@@ -35,7 +35,12 @@ final case class Document(
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
     hover: PositionArgs => ZQuery[ViewerContext, Throwable, Option[Hover]],
     definition: PositionArgs => ZQuery[ViewerContext, Throwable, List[Location]],
-    references: DocumentReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection]
+    references: DocumentReferencesArgs => ZQuery[ViewerContext, Throwable, ReferenceConnection],
+    implementations: DocumentImplementationsArgs => ZQuery[
+      ViewerContext,
+      Throwable,
+      LocationConnection
+    ]
 )
 
 final case class Occurrence(
@@ -53,17 +58,31 @@ object DocumentResolver {
       language = handle.language,
       text = ZQuery.fromZIO(Bridge.task(loadText(handle, env))(using env.resources.ioRuntime)),
       occurrences = args => occurrencesQuery(handle, args, env),
-      hover = args =>
-        withOccurrenceAt(handle, env, args.line, args.character)((_, symbol) => hoverOf(symbol)),
+      hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),
       definition = args =>
-        withOccurrenceAt(handle, env, args.line, args.character)((_, symbol) =>
+        withSymbolAt(handle, env, args.line, args.character)(symbol =>
           symbol.definition.map(_.toList)
         )
           .map(_.getOrElse(Nil)),
       references = args =>
-        withOccurrenceAt(handle, env, args.line, args.character)((_, symbol) =>
-          symbol.references(SymbolReferencesArgs(args.first, args.after, args.scope))
-        ).map(_.getOrElse(ReferencesResolver.empty))
+        withSymbolAt(handle, env, args.line, args.character)(symbol =>
+          symbol.references(
+            SymbolReferencesArgs(args.first, args.after, args.scope, args.excludeRepository)
+          )
+        ).map(_.getOrElse(ReferencesResolver.empty)),
+      implementations = args =>
+        withSymbolAt(handle, env, args.line, args.character)(symbol =>
+          symbol.implementations(
+            ImplementationsArgs(args.first, args.after, args.excludeRepository)
+          )
+        ).map(
+          _.getOrElse(
+            LocationConnection(
+              Nil,
+              PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
+            )
+          )
+        )
     )
 
   private def loadText(handle: DocumentHandle, env: Env): IO[String] =
@@ -154,24 +173,74 @@ object DocumentResolver {
   private def toRange(range: horizon.scip.index.ScipRange): Range =
     Range(range.startLine, range.startCharacter, range.endLine, range.endCharacter)
 
-  /** Resolves the occurrence covering `(line, character)` — the narrowest match by span,
-    * when more than one does, which happens for a definition's name sitting inside its own
-    * enclosing range — and hands its decoded `Symbol` to `use`. `None` either when the
-    * document has no blob (a `release` snapshot, spec §3's known cliff) or nothing sits at
-    * that position.
+  /** Resolves the symbol at `(line, character)` and hands it to `use`: the occurrence
+    * covering the position — the narrowest by span, when more than one does, which happens
+    * for a definition's name sitting inside its own enclosing range — or, in a document
+    * with no blob (a `release` snapshot, spec §3's known cliff), the definition covering it,
+    * which Postgres holds precisely for every snapshot kind. That fallback is what lets an
+    * editor that jumped into a release ask for the references of what it landed on
+    * (ADR 0010). `None` when nothing sits at the position.
     */
-  private def withOccurrenceAt[A](handle: DocumentHandle, env: Env, line: Int, character: Int)(
-      use: (ScipOccurrence, Symbol) => ZQuery[ViewerContext, Throwable, A]
+  private def withSymbolAt[A](handle: DocumentHandle, env: Env, line: Int, character: Int)(
+      use: Symbol => ZQuery[ViewerContext, Throwable, A]
   ): ZQuery[ViewerContext, Throwable, Option[A]] =
-    blobQuery(handle, env).flatMap { maybeContents =>
-      val found = maybeContents.flatMap(contents =>
-        at(contents, line, character).map(occ => (occ, symbolOf(handle, env, contents, occ.symbol)))
-      )
-      found match {
-        case None                => ZQuery.succeed(None)
-        case Some((occ, symbol)) => use(occ, symbol).map(Some(_))
-      }
+    blobQuery(handle, env).flatMap {
+      case Some(contents) =>
+        at(contents, line, character).map(occ =>
+          symbolOf(handle, env, contents, occ.symbol)
+        ) match {
+          case None         => ZQuery.succeed(None)
+          case Some(symbol) => use(symbol).map(Some(_))
+        }
+      case None =>
+        ZQuery
+          .fromZIO(
+            Bridge.task(definitionAt(handle, env, line, character))(using env.resources.ioRuntime)
+          )
+          .flatMap {
+            case None       => ZQuery.succeed(None)
+            case Some(text) =>
+              val origin =
+                Some(
+                  SymbolOrigin(
+                    handle.snapshotId,
+                    handle.repoId,
+                    handle.repoOrg,
+                    Some(handle.documentId)
+                  )
+                )
+              use(SymbolResolver.build(SymbolHandle.parseGlobal(text, handle.repoId, origin), env))
+                .map(Some(_))
+          }
     }
+
+  private def definitionAt(
+      handle: DocumentHandle,
+      env: Env,
+      line: Int,
+      character: Int
+  ): IO[Option[String]] =
+    env.resources.pool
+      .use(_.execute(DefinitionsAt.onLine)((handle.documentId, line, line)))
+      .map(
+        _.filter((_, range) => contains(range, line, character))
+          .minByOption((_, range) => span(range))
+          .map(_._1)
+      )
+
+  private object DefinitionsAt {
+    import skunk.codec.all.*
+    import skunk.implicits.*
+
+    val onLine: skunk.Query[(DocumentId, Int, Int), (String, horizon.scip.index.ScipRange)] =
+      sql"""SELECT s.symbol_text, d.sl, d.sc, d.el, d.ec
+              FROM definition d JOIN symbol s ON s.id = d.symbol_id
+             WHERE d.document_id = ${horizon.db.Codecs.documentId} AND d.sl <= $int4 AND d.el >= $int4"""
+        .query(text *: int4 *: int4 *: int4 *: int4)
+        .map { case (symbol, sl, sc, el, ec) =>
+          (symbol, horizon.scip.index.ScipRange(sl, sc, el, ec))
+        }
+  }
 
   private def at(
       contents: OccurrenceBlobContents,

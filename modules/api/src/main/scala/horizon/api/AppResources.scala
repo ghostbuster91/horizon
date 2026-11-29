@@ -4,7 +4,7 @@ import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import skunk.Session
 
-import horizon.auth.{GheActionsOidc, GheOAuth, TokenCipher}
+import horizon.auth.{GheActionsOidc, GheDeviceAuth, GheOAuth, TokenCipher}
 import horizon.git.GitMirrors
 import horizon.objects.ObjectStore
 
@@ -25,5 +25,6 @@ final case class AppResources(
     objects: ObjectStore[IO],
     gheActionsOidc: GheActionsOidc,
     gheOAuth: GheOAuth[IO],
+    gheDeviceAuth: GheDeviceAuth[IO],
     sessionCipher: TokenCipher
 )(using val ioRuntime: IORuntime)

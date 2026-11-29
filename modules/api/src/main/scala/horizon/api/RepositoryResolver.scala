@@ -14,6 +14,7 @@ final case class Repository(
     defaultBranch: String,
     visibility: GqlVisibility,
     snapshot: SnapshotArgs => ZQuery[ViewerContext, Throwable, Option[Snapshot]],
+    nearestSnapshot: NearestSnapshotArgs => ZQuery[ViewerContext, Throwable, Option[Snapshot]],
     snapshots: SnapshotsArgs => ZQuery[ViewerContext, Throwable, SnapshotConnection]
 )
 
@@ -35,6 +36,7 @@ object RepositoryResolver {
       defaultBranch = row.defaultBranch,
       visibility = Mappings.visibility(row.visibility),
       snapshot = args => snapshotQuery(row, args, env),
+      nearestSnapshot = args => nearestSnapshotQuery(row, args, env),
       snapshots = args => snapshotsQuery(row, args, env)
     )
 
@@ -108,6 +110,43 @@ object RepositoryResolver {
         }
       }
       .map(_.map(toSnapshotRow(repo, _)))
+
+  /** ADR 0010: the first of `args.commits`, in the caller's order, that has a ready
+    * snapshot — so an editor finds the newest indexed ancestor of its checkout in one
+    * round trip, with no commit graph kept on this side. Several snapshots of one commit
+    * (different tools) resolve to the most recently indexed, as `snapshot(revision)` does.
+    */
+  private def nearestSnapshotQuery(
+      repo: RepoRow,
+      args: NearestSnapshotArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchNearest(env, repo, args.commits))(using env.resources.ioRuntime))
+      .map(_.map(SnapshotResolver.build(_, env)))
+
+  private def fetchNearest(
+      env: Env,
+      repo: RepoRow,
+      commits: List[String]
+  ): IO[Option[SnapshotRow]] = {
+    val wanted = commits.map(_.toLowerCase).distinct
+    if commits.size > NearestSnapshotArgs.MaxCommits then
+      IO.raiseError(
+        GraphQLError(s"nearestSnapshot accepts at most ${NearestSnapshotArgs.MaxCommits} commits")
+      )
+    else if wanted.isEmpty then IO.pure(None)
+    else
+      env.resources.pool
+        .use(session =>
+          session.execute(Statements.snapshotsAtCommits(wanted.size))((repo.id, wanted))
+        )
+        .map { rows =>
+          // Rows come newest-indexed first, so the first row per commit is the one to keep.
+          val byCommit = rows.reverse.map(row => row.commitSha.toLowerCase -> row).toMap
+          wanted.collectFirst(Function.unlift(byCommit.get)).map(toSnapshotRow(repo, _))
+        }
+  }
 
   private def snapshotsQuery(
       repo: RepoRow,
@@ -210,6 +249,14 @@ object RepositoryResolver {
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND ref = $text
              ORDER BY indexed_at DESC NULLS LAST
              LIMIT 1"""
+        .query(snapshotRowDecoder)
+
+    def snapshotsAtCommits(size: Int): skunk.Query[(RepoId, List[String]), SnapshotRowData] =
+      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+              FROM snapshot
+             WHERE repo_id = ${Codecs.repoId} AND status = 'ready'
+               AND lower(commit_sha) IN (${text.list(size)})
+             ORDER BY indexed_at DESC NULLS LAST, id DESC"""
         .query(snapshotRowDecoder)
 
     val snapshotsPage: skunk.Query[(RepoId, Long, Int), SnapshotRowData] =

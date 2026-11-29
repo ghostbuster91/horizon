@@ -103,7 +103,34 @@ final case class DocumentReferencesArgs(
     character: Int,
     first: Option[Int],
     after: Option[String],
-    scope: Option[GqlReferenceScope]
+    scope: Option[GqlReferenceScope],
+    excludeRepository: Option[RepositoryRefInput]
+)
+
+/** A repository named by `owner`/`name`, as an argument (matched case-insensitively, as
+  * `repository(owner, name)` matches).
+  */
+final case class RepositoryRefInput(owner: String, name: String)
+
+/** `Repository.nearestSnapshot`: commit SHAs in order of preference. A client sends
+  * `HEAD`'s first-parent ancestry to find the newest indexed commit its checkout descends
+  * from (ADR 0010), so at most [[NearestSnapshotArgs.MaxCommits]] are accepted.
+  */
+final case class NearestSnapshotArgs(commits: List[String])
+
+object NearestSnapshotArgs {
+  val MaxCommits: Int = 256
+}
+
+/** `Document.implementations(line, character)`: like [[DocumentReferencesArgs]], a lookup
+  * by position for the symbol found there.
+  */
+final case class DocumentImplementationsArgs(
+    line: Int,
+    character: Int,
+    first: Option[Int],
+    after: Option[String],
+    excludeRepository: Option[RepositoryRefInput]
 )
 
 /** `Symbol.references`: the symbol is already known from how this `Symbol` value was
@@ -113,9 +140,18 @@ final case class DocumentReferencesArgs(
 final case class SymbolReferencesArgs(
     first: Option[Int],
     after: Option[String],
-    scope: Option[GqlReferenceScope]
+    scope: Option[GqlReferenceScope],
+    /** Leaves out every reference inside this repository, in counts and paging alike: an
+      * editor that already answers for its own repo asks only for the rest (ADR 0010).
+      */
+    excludeRepository: Option[RepositoryRefInput] = None
 )
-final case class ImplementationsArgs(first: Option[Int], after: Option[String])
+final case class ImplementationsArgs(
+    first: Option[Int],
+    after: Option[String],
+    /** Leaves out implementations defined in this repository, before paging. */
+    excludeRepository: Option[RepositoryRefInput] = None
+)
 final case class SymbolArgs(text: String)
 final case class SearchSymbolsArgs(query: String, first: Option[Int])
 final case class UnprovidedPackagesArgs(first: Option[Int], after: Option[String])

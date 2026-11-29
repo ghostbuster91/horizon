@@ -60,13 +60,22 @@ object SymbolImplementationsDataSource {
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
     if keys.isEmpty then IO.pure(Nil)
     else
-      session.execute(Statements.implementors(keys.size))((keys, after, pageSize + 1)).map { rows =>
-        val byRootKey = rows.groupMap(_._1)(_._2)
-        keys.map { key =>
-          val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
-          SymbolImplementationsRequest(key, args) -> ImplementorsPage(page, hasMore)
+      session
+        .execute(Statements.implementors(keys.size))(
+          (
+            keys,
+            after,
+            args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name)),
+            pageSize + 1
+          )
+        )
+        .map { rows =>
+          val byRootKey = rows.groupMap(_._1)(_._2)
+          keys.map { key =>
+            val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
+            SymbolImplementationsRequest(key, args) -> ImplementorsPage(page, hasMore)
+          }
         }
-      }
   }
 
   private object Statements {
@@ -74,17 +83,22 @@ object SymbolImplementationsDataSource {
     // (spec §3: "walking a type hierarchy over Relationship.is_implementation, which a
     // Postgres recursive CTE handles adequately at the depths real Java hierarchies reach").
     // Bounded at depth 32 and cycle-checked via `visited` so malformed/cyclic edges can
-    // never loop infinitely.
-    def implementors(size: Int): skunk.Query[(List[Digest128], Long, Int), (Digest128, SymbolId)] =
+    // never loop infinitely. An implementor is kept if any repository other than the
+    // excluded one declares the edge — the walk itself goes through every repository, so
+    // excluding one never cuts a hierarchy that passes through it.
+    def implementors(
+        size: Int
+    ): skunk.Query[(List[Digest128], Long, ExcludedRepository, Int), (Digest128, SymbolId)] =
       sql"""WITH RECURSIVE seed AS (
               SELECT DISTINCT symbol_key AS root_key
                 FROM symbol
                WHERE symbol_key IN (${Codecs.digest128.list(size)})
             ),
-            walk(root_key, current_key, impl_id, depth, visited) AS (
+            walk(root_key, current_key, impl_id, repo_key, depth, visited) AS (
               SELECT seed.root_key,
                      from_sym.symbol_key,
                      from_sym.id,
+                     lower(r.ghe_org || '/' || r.ghe_name),
                      1,
                      ARRAY[seed.root_key, from_sym.symbol_key]
                 FROM seed
@@ -98,6 +112,7 @@ object SymbolImplementationsDataSource {
               SELECT walk.root_key,
                      from_sym.symbol_key,
                      from_sym.id,
+                     lower(r.ghe_org || '/' || r.ghe_name),
                      walk.depth + 1,
                      walk.visited || from_sym.symbol_key
                 FROM walk
@@ -117,6 +132,7 @@ object SymbolImplementationsDataSource {
                     SELECT DISTINCT root_key, impl_id
                       FROM walk
                      WHERE impl_id > $int8
+                       AND repo_key IS DISTINCT FROM ${text.opt}
                   ) distinct_pairs
               ) ranked
              WHERE rn <= $int4

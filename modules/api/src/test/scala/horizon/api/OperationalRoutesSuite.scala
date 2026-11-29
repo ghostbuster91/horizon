@@ -186,4 +186,59 @@ object OperationalRoutesSuite extends SimpleIOSuite {
       }
     }
   }
+
+  test("an hzs_ bearer is the human whose session it is; logging out with it revokes it") {
+    import scala.concurrent.duration.*
+    import horizon.auth.{AppUsers, UserSessions}
+    import horizon.api.http.ViewerLayer
+    import org.http4s.headers.Authorization
+    import org.http4s.{AuthScheme, Credentials}
+
+    def viewerFor(resources: AppResources, bearer: String): IO[RequestIdentity] =
+      runZio(
+        zio.ZIO.scoped(
+          ViewerLayer
+            .fromRequest(
+              Request[Task](Method.POST, Uri.unsafeFromString("/api/graphql"))
+                .putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, bearer))),
+              resources
+            )
+            .build
+            .map(_.get[ViewerContext].identity)
+        )
+      )
+
+    harness.withResources { resources =>
+      for {
+        token <-
+          resources.pool.use { session =>
+            AppUsers.sql(session).upsert(9001L, "editor-user").flatMap { userId =>
+              UserSessions.sql(session, resources.sessionCipher).create(userId, "ghu_e", Nil, 1.day)
+            }
+          }
+        before <- viewerFor(resources, token.bearerValue)
+        ci     <- viewerFor(resources, "an-upload-token")
+        logout <- runZio(
+                    LoginRoutes
+                      .routes(resources)
+                      .orNotFound
+                      .run(
+                        Request[Task](Method.POST, Uri.unsafeFromString("/logout"))
+                          .putHeaders(
+                            Authorization(Credentials.Token(AuthScheme.Bearer, token.bearerValue))
+                          )
+                      )
+                  )
+        after <- viewerFor(resources, token.bearerValue)
+      } yield expect.all(
+        before match {
+          case RequestIdentity.Human(session) => session.gheLogin == "editor-user"
+          case _                              => false
+        },
+        ci == RequestIdentity.Bearer("an-upload-token"),
+        logout.status == Status.NoContent,
+        after == RequestIdentity.Anonymous
+      )
+    }
+  }
 }

@@ -29,6 +29,11 @@ final case class GheOAuthConfig(
   def authorizeEndpoint: Uri = host / "login" / "oauth" / "authorize"
   def tokenEndpoint: Uri     = host / "login" / "oauth" / "access_token"
   def userEndpoint: Uri      = apiBase / "user"
+
+  /** RFC 8628's device authorization endpoint, which GHE and github.com both serve off the
+    * OAuth host. Answers only if the OAuth app has "Enable Device Flow" ticked.
+    */
+  def deviceCodeEndpoint: Uri = host / "login" / "device" / "code"
 }
 
 object GheOAuthConfig {

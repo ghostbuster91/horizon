@@ -11,12 +11,24 @@ import scodec.bits.ByteVector
   */
 final case class SessionToken private (cookieValue: String, private val raw: ByteVector) {
   def lookupHash: ByteVector = Sha256.of(raw)
+
+  /** The same session as an `Authorization: Bearer` value, for clients without a cookie jar
+    * (ADR 0010's editor login). The prefix is what tells a human's session apart from CI's
+    * bearer credentials, which are never prefixed this way.
+    */
+  def bearerValue: String = SessionToken.BearerPrefix + cookieValue
 }
 
 object SessionToken {
 
   /** 256 bits — the width spec §5 names explicitly. */
   val Bytes: Int = 32
+
+  val BearerPrefix: String = "hzs_"
+
+  /** The cookie value inside a bearer that carries a session, or `None` for any other bearer. */
+  def sessionFromBearer(bearer: String): Option[String] =
+    Option.when(bearer.startsWith(BearerPrefix))(bearer.drop(BearerPrefix.length))
 
   def generate: IO[SessionToken] =
     RandomTokens.bytes(Bytes).map(raw => SessionToken(RandomTokens.encode(raw), raw))
