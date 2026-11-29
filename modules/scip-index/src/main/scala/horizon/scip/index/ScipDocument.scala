@@ -10,10 +10,11 @@ package horizon.scip.index
   *
   * Fields the wire has and this type does not, dropped once here rather than everywhere
   * downstream: `position_encoding`, `Occurrence.syntax_kind`, `Occurrence.diagnostics`
-  * and `Occurrence.override_documentation`. None of them is ever written by our indexer,
-  * and the aggregator discards them even if a future front-end emits them (notes §3), so
-  * carrying them would be carrying always-empty fields that imply a capability — syntax
-  * highlighting, diagnostics — that Horizon does not have (spec §6).
+  * and `Occurrence.override_documentation`. None of them is ever written by our indexer
+  * (notes §3), so carrying them would be carrying always-empty fields that imply a
+  * capability — syntax highlighting, diagnostics — that Horizon does not have (spec §6).
+  * Dropping them here is safe because nothing re-serializes a [[ScipDocument]]:
+  * [[ScipTextFill]], which does write indexes, works on the wire messages instead.
   */
 final case class ScipDocument(
     relativePath: String,
@@ -26,16 +27,15 @@ final case class ScipDocument(
       * `local N`s, which must never reach a global table (notes §7, spec §2).
       */
     symbols: Vector[SymbolInformation],
-    /** Source text, present only when the build passed `includeText` (notes §4).
+    /** Source text. Indexers embed it only partially (notes §4); `horizon upload` fills
+      * in the rest from the CI checkout with [[ScipTextFill]] (ADR 0014), so an index
+      * that came through the CLI has it for every file that was on disk.
       *
-      * Horizon ignores it: contents come from the bare git mirror at the indexed commit,
-      * because the general case is that it is absent, and a design with two sources of
-      * truth for file contents would have to reconcile them. Exposed so that a caller can
-      * *see* it was there — e.g. the blob-sha mismatch check of spec §4 could use it as
-      * corroboration.
+      * Until ingest stores it (ADR 0014, phase 3), contents still come from the git
+      * mirror and this is unused.
       *
-      * An empty string is indistinguishable from an absent one in proto3, so an
-      * empty source file reads as [[None]]. Harmless, given we don't use it.
+      * An empty string is indistinguishable from an absent one in proto3, so an empty
+      * source file reads as [[None]], the same as a file whose text is missing.
       */
     text: Option[String]
 )

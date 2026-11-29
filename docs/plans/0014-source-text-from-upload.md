@@ -29,7 +29,11 @@ fields"), to fix in the phase that touches each one:
   `GitSnapshot.scala` (deleted).
 - Phase 6: `docs/spec.md:307` and `:456`, `README.md:299`, `AGENTS.md:107`.
 
-## Phase 1: Index rewriting in `scip-index`
+## Phase 1: Index rewriting in `scip-index` (done 2026-11-30)
+
+`ScipTextFill` and `ScipTextFillSuite`. On the real zinc and sbt indexes: nothing found
+gives back identical bytes, and filling from the checkouts gives every document text
+(428/428, 1,366/1,366) with all external symbols kept.
 
 - Add a frame-level writer next to `ScipIndexReader`, e.g.
   `ScipIndexRewrite.fillText(in, out, lookup: String => IO[Option[String]])`:

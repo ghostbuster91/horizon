@@ -198,9 +198,9 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
     expect.same(Vector("Example class docstring. "), documented.documentation)
   }
 
-  pureTest("Document.text is surfaced when the build enabled it (notes §4)") {
-    // Horizon reads contents from the git mirror regardless — but the field being
-    // readable keeps the door open for the blob-sha cross-check of spec §4.
+  pureTest("Document.text is surfaced when the index carries it (notes §4)") {
+    // Ingest's source of file contents once ADR 0014 lands, so the reader must hand it
+    // over intact.
     expect.same(26, index.documents.count(_.text.isDefined)) and
       expect(document("minimized/Methods.java").text.exists(_.contains("class Methods")))
   }

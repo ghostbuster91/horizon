@@ -43,6 +43,6 @@ cross-repo join of spec §8.1 is covered in `modules/scip` against symbol string
 end to end it needs two indexed repositories, which is an ingest-level test.
 
 These documents also carry `Document.text`, because the snapshot harness builds with
-`includeText`. That is *not* the default (notes §4) — Horizon ignores the field and
-reads contents from the git mirror — but it makes the fixtures a useful check that the
-reader handles its presence.
+`includeText`. That is *not* the default for javac (notes §4), but it makes the fixture
+its own oracle for `ScipTextFillSuite`: strip the text, fill it back, and the result
+must be the fixture byte for byte (ADR 0014).
