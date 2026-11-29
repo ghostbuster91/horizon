@@ -23,9 +23,15 @@ import horizon.scip.RepoId
   * `IngestHarness` play for their own modules — plus the smallest values that type-check
   * for everything else [[AppResources]] needs. Nothing in this suite exercises GHE OAuth,
   * GHE Actions OIDC, or a git mirror for real, so those three are doubles that fail loudly
-  * if a test ever does reach them, rather than fakes with behaviour of their own.
+  * if a test ever does reach them, rather than fakes with behaviour of their own. A suite
+  * that does need file contents (one that drives the ingest worker end to end) passes its
+  * own `git`.
   */
-final class ApiHarness(val database: TestPostgres.Database, val objects: InMemoryObjectStore) {
+final class ApiHarness(
+    val database: TestPostgres.Database,
+    val objects: InMemoryObjectStore,
+    val git: GitMirrors[IO] = ApiHarness.NoGit
+) {
 
   /** Acquires the session pool once and builds [[Env]] around it for the duration of
     * `use` — the same shape `horizon.api.Main` acquires it in, and the reason this is a
@@ -36,7 +42,7 @@ final class ApiHarness(val database: TestPostgres.Database, val objects: InMemor
     Sessions.pooled(database.config).use { pool =>
       val resources = AppResources(
         pool = pool,
-        git = ApiHarness.NoGit,
+        git = git,
         objects = objects,
         gheActionsOidc = GheActionsOidc.instance(ApiHarness.NoJwks, ApiHarness.OidcConfig),
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
@@ -54,13 +60,14 @@ final class ApiHarness(val database: TestPostgres.Database, val objects: InMemor
 
 object ApiHarness {
 
-  def create(name: String): ApiHarness =
+  def create(name: String, git: GitMirrors[IO] = NoGit): ApiHarness =
     new ApiHarness(
       TestPostgres.migrated(name),
-      InMemoryObjectStore.create.unsafeRunSync()(using IORuntime.global)
+      InMemoryObjectStore.create.unsafeRunSync()(using IORuntime.global),
+      git
     )
 
-  private object NoGit extends GitMirrors[IO] {
+  private[api] object NoGit extends GitMirrors[IO] {
     override def open(
         repo: MirrorRepo,
         commitSha: String
