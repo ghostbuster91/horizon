@@ -2,6 +2,7 @@ package horizon.api
 
 import scala.concurrent.duration.*
 
+import cats.effect.unsafe.IORuntime
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.semigroupk.*
 import com.comcast.ip4s.*
@@ -11,10 +12,11 @@ import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
+import org.http4s.server.middleware.ErrorAction
 import org.slf4j.LoggerFactory
 import skunk.Session
 import zio.interop.catz.*
-import zio.{Runtime, Task, Unsafe}
+import zio.{Runtime, Task, Unsafe, ZIO}
 
 import horizon.api.http.{CorsPolicy, GraphQLRoutes, HealthRoutes, LoginRoutes}
 import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
@@ -40,9 +42,17 @@ object Main extends IOApp {
   private val logger = LoggerFactory.getLogger("horizon.api.Main")
 
   override def run(args: List[String]): IO[ExitCode] =
-    ApiConfig.fromEnv.load[IO].flatMap(startServer)
+    serve(runtime)
 
-  private def startServer(config: ApiConfig): IO[ExitCode] =
+  /** The role itself, for callers that are not this `IOApp` — the unified CLI's `horizon
+    * api`. `runtime` must be the runtime actually running the caller: an `IOApp`'s own
+    * `runtime` is only initialised by its `main`, so the CLI calling `Main.run` would hand
+    * every `Bridge` crossing a null runtime.
+    */
+  def serve(runtime: IORuntime): IO[ExitCode] =
+    ApiConfig.fromEnv.load[IO].flatMap(startServer(_)(using runtime))
+
+  private def startServer(config: ApiConfig)(using IORuntime): IO[ExitCode] =
     for {
       migrated <- Migrations.run(config.db)
       _        <-
@@ -88,7 +98,14 @@ object Main extends IOApp {
       "/graphiql"                         -> mounted.graphiql,
       "/"                                 -> rootRoutes
     )
-    val httpApp = CorsPolicy.wrap(routes.orNotFound, config.corsAllowedOrigins)
+    // Without this a route that fails surfaces only as a bare 500: ember's own error
+    // handler logs nothing through our SLF4J config, so the failure would leave no trace.
+    val logged = ErrorAction.log(
+      routes.orNotFound,
+      messageFailureLogAction = (t, msg) => ZIO.succeed(logger.debug(msg, t)),
+      serviceErrorLogAction = (t, msg) => ZIO.succeed(logger.error(msg, t))
+    )
+    val httpApp = CorsPolicy.wrap(logged, config.corsAllowedOrigins)
     EmberServerBuilder
       .default[Task]
       .withHost(host"0.0.0.0")
@@ -100,7 +117,7 @@ object Main extends IOApp {
 
   private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], GitMirrors[IO], Client[IO])
 
-  private def resources(config: ApiConfig): Resource[IO, AppResources] =
+  private def resources(config: ApiConfig)(using runtime: IORuntime): Resource[IO, AppResources] =
     for {
       (pool, objects, git, client) <- bundled(config)
       jwks                         <- Resource.eval(

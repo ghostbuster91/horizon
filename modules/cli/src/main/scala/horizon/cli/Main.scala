@@ -33,7 +33,7 @@ object Main
     }
 
   private def runCommand(command: CliCommand): IO[ExitCode] = command match {
-    case CliCommand.Api                 => horizon.api.Main.run(Nil)
+    case CliCommand.Api                 => horizon.api.Main.serve(runtime)
     case CliCommand.Worker              => horizon.ingest.Main.run(Nil)
     case CliCommand.Upload(options)     => runUpload(options)
     case CliCommand.RegisterRepo(opts)  => runRegisterRepo(opts)
