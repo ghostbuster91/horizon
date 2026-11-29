@@ -3,6 +3,7 @@ package horizon.api
 import scala.concurrent.duration.*
 
 import cats.effect.{ExitCode, IO, IOApp, Resource}
+import cats.syntax.semigroupk.*
 import com.comcast.ip4s.*
 import fs2.io.net.Network
 import org.http4s.HttpRoutes
@@ -10,11 +11,12 @@ import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
+import org.slf4j.LoggerFactory
 import skunk.Session
 import zio.interop.catz.*
 import zio.{Runtime, Task, Unsafe}
 
-import horizon.api.http.{GraphQLRoutes, LoginRoutes}
+import horizon.api.http.{CorsPolicy, GraphQLRoutes, HealthRoutes, LoginRoutes}
 import horizon.auth.{GheActionsOidc, GheOAuth, JwksSource, TokenCipher}
 import horizon.db.{Migrations, Sessions}
 import horizon.git.GitMirrors
@@ -35,42 +37,63 @@ import horizon.objects.{ObjectStore, S3ObjectStore}
   */
 object Main extends IOApp {
 
+  private val logger = LoggerFactory.getLogger("horizon.api.Main")
+
   override def run(args: List[String]): IO[ExitCode] =
     ApiConfig.fromEnv.load[IO].flatMap(startServer)
 
   private def startServer(config: ApiConfig): IO[ExitCode] =
-    Migrations.run(config.db) *>
-      resources(config)
-        .use { appResources =>
-          val env                = Env.live(appResources)
-          val server: Task[Unit] =
-            GraphQLRoutes
-              .build(appResources, env, GraphQLRoutes.DefaultApiPath)
-              .flatMap(mounted => serve(config, appResources, mounted))
-          IO.blocking {
-            Unsafe.unsafe { implicit u =>
-              Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
-            }
-          }
-        }
-        .as(ExitCode.Success)
+    for {
+      migrated <- Migrations.run(config.db)
+      _        <-
+        IO(
+          logger.info(
+            s"Database migrations ready (applied=${migrated.applied}, version=${migrated.schemaVersion.getOrElse("none")})"
+          )
+        )
+      limiter <- AdHocRateLimiter.instance(
+                   config.adHocRateLimitPerMinute,
+                   config.adHocRateLimitBurst
+                 )
+      _ <- resources(config).use { appResources =>
+             val env                = Env.live(appResources)
+             val server: Task[Unit] =
+               GraphQLRoutes
+                 .build(
+                   appResources,
+                   env,
+                   GraphQLRoutes.DefaultApiPath,
+                   adHocRateLimiter = limiter
+                 )
+                 .flatMap(mounted => serve(config, appResources, mounted))
+             IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
+               IO.blocking {
+                 Unsafe.unsafe { implicit u =>
+                   Runtime.default.unsafe.run(server).getOrThrowFiberFailure()
+                 }
+               }
+           }
+    } yield ExitCode.Success
 
   private def serve(
       config: ApiConfig,
       appResources: AppResources,
       mounted: GraphQLRoutes.Mounted
   ): Task[Unit] = {
-    given Network[Task]          = Network.forAsync[Task]
+    given Network[Task] = Network.forAsync[Task]
+    val rootRoutes      = HealthRoutes.routes(appResources) <+>
+      LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies)
     val routes: HttpRoutes[Task] = Router(
       s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql,
       "/graphiql"                         -> mounted.graphiql,
-      "/"                                 -> LoginRoutes.routes(appResources)
+      "/"                                 -> rootRoutes
     )
+    val httpApp = CorsPolicy.wrap(routes.orNotFound, config.corsAllowedOrigins)
     EmberServerBuilder
       .default[Task]
       .withHost(host"0.0.0.0")
       .withPort(Port.fromInt(config.httpPort).get)
-      .withHttpApp(routes.orNotFound)
+      .withHttpApp(httpApp)
       .build
       .useForever
   }

@@ -52,7 +52,8 @@ lazy val skunkVersion = "1.0.0"
 // values rather than read with `sys.env` one at a time, so a missing/invalid var fails
 // loudly at startup with every problem at once instead of one `NoSuchElementException`
 // at a time deep in whatever used it first.
-lazy val ciris = "is.cir" %% "ciris" % "3.15.2"
+lazy val ciris   = "is.cir"        %% "ciris"           % "3.15.2"
+lazy val logback = "ch.qos.logback" % "logback-classic" % "1.5.38"
 
 lazy val root = (project in file("."))
   .aggregate(
@@ -158,6 +159,7 @@ lazy val db = (project in file("modules/db"))
       // driver above: Flyway needs JDBC, runtime queries use Skunk. Two ways into the same
       // database, each where it is the only option.
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      logback,
       weaver
     )
   )
@@ -244,6 +246,7 @@ lazy val ingest = (project in file("modules/ingest"))
     libraryDependencies ++= Seq(
       "org.tpolecat" %% "skunk-core" % skunkVersion,
       ciris,
+      logback,
       scodecBits,
       weaver
     )

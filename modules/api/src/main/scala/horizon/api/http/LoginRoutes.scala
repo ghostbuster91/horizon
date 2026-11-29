@@ -26,7 +26,7 @@ object LoginRoutes {
   private val dsl = Http4sDsl[Task]
   import dsl.*
 
-  def routes(resources: AppResources): HttpRoutes[Task] =
+  def routes(resources: AppResources, secureCookies: Boolean = true): HttpRoutes[Task] =
     HttpRoutes.of[Task] {
       case GET -> Root / "login" =>
         Bridge
@@ -40,7 +40,7 @@ object LoginRoutes {
                 state,
                 maxAge = Some(OAuthStateMaxAgeSeconds),
                 httpOnly = true,
-                secure = true,
+                secure = secureCookies,
                 sameSite = Some(SameSite.Lax),
                 path = Some("/callback")
               )
@@ -54,23 +54,23 @@ object LoginRoutes {
         val matches     = cookieState.exists(expected =>
           MessageDigest.isEqual(expected.getBytes(UTF_8), state.getBytes(UTF_8))
         )
-        if !matches then Forbidden("OAuth state mismatch").map(clearStateCookie)
+        if !matches then Forbidden("OAuth state mismatch").map(clearStateCookie(_, secureCookies))
         else
           Bridge
             .task(
               resources.pool.use(session => loginFlow(resources, session).complete(state, code))
             )(using resources.ioRuntime)
             .flatMap {
-              case Left(error)    => Forbidden(describe(error)).map(clearStateCookie)
+              case Left(error)    => Forbidden(describe(error)).map(clearStateCookie(_, secureCookies))
               case Right(session) =>
                 TemporaryRedirect(Location(Uri.unsafeFromString("/"))).map { response =>
-                  clearStateCookie(response).addCookie(
+                  clearStateCookie(response, secureCookies).addCookie(
                     ResponseCookie(
                       ViewerLayer.SessionCookieName,
                       session.cookieValue,
                       maxAge = Some(SessionMaxAgeSeconds),
                       httpOnly = true,
-                      secure = true,
+                      secure = secureCookies,
                       sameSite = Some(SameSite.Lax),
                       path = Some("/")
                     )
@@ -80,7 +80,7 @@ object LoginRoutes {
 
       case GET -> Root / "callback" :? ErrorParam(error) +& ErrorDescriptionParam(description) =>
         val detail = description.fold(error)(d => s"$error ($d)")
-        Forbidden(s"GHE rejected the login: $detail").map(clearStateCookie)
+        Forbidden(s"GHE rejected the login: $detail").map(clearStateCookie(_, secureCookies))
 
       case req @ POST -> Root / "logout" =>
         val revoke =
@@ -93,30 +93,30 @@ object LoginRoutes {
                 )
               )(using resources.ioRuntime)
           }
-        revoke *> NoContent().map(clearSessionCookie)
+        revoke *> NoContent().map(clearSessionCookie(_, secureCookies))
     }
 
-  private def clearStateCookie(response: Response[Task]): Response[Task] =
+  private def clearStateCookie(response: Response[Task], secureCookies: Boolean): Response[Task] =
     response.addCookie(
       ResponseCookie(
         OAuthStateCookieName,
         "",
         maxAge = Some(0L),
         httpOnly = true,
-        secure = true,
+        secure = secureCookies,
         sameSite = Some(SameSite.Lax),
         path = Some("/callback")
       )
     )
 
-  private def clearSessionCookie(response: Response[Task]): Response[Task] =
+  private def clearSessionCookie(response: Response[Task], secureCookies: Boolean): Response[Task] =
     response.addCookie(
       ResponseCookie(
         ViewerLayer.SessionCookieName,
         "",
         maxAge = Some(0L),
         httpOnly = true,
-        secure = true,
+        secure = secureCookies,
         sameSite = Some(SameSite.Lax),
         path = Some("/")
       )

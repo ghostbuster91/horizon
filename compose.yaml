@@ -1,0 +1,42 @@
+# Local development dependencies for running Horizon (`horizon api` + `horizon worker`).
+# Start with: docker compose up -d
+# Then boot Horizon inside `nix develop` using `sbt "cli/run api"` and `sbt "cli/run worker"`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: horizon
+      POSTGRES_USER: horizon
+      POSTGRES_PASSWORD: horizon-dev-password
+    ports:
+      - "5432:5432"
+    volumes:
+      - horizon_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U horizon -d horizon"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  garage:
+    image: dxflrs/garage:v2.1.0
+    ports:
+      - "3900:3900"
+      - "3903:3903"
+    volumes:
+      - horizon_garage_meta:/var/lib/garage/meta
+      - horizon_garage_data:/var/lib/garage/data
+    environment:
+      GARAGE_RPC_SECRET: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      GARAGE_ADMIN_TOKEN: "horizon-dev-admin-token"
+      GARAGE_S3_API_REGION: "garage"
+      GARAGE_S3_API_ROOT_DOMAIN: ".s3.garage.localhost"
+      GARAGE_METADATA_DIR: "/var/lib/garage/meta"
+      GARAGE_DATA_DIR: "/var/lib/garage/data"
+      GARAGE_REPLICATION_FACTOR: "1"
+
+volumes:
+  horizon_pgdata:
+  horizon_garage_meta:
+  horizon_garage_data:

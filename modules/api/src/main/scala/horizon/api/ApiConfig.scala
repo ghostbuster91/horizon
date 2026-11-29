@@ -6,8 +6,10 @@ import cats.syntax.all.*
 import ciris.*
 import fs2.io.file.Path
 import org.http4s.Uri
+import org.http4s.headers.Origin
 import scodec.bits.ByteVector
 
+import horizon.api.http.CorsPolicy
 import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig}
 import horizon.db.DbConfig
 import horizon.git.GitCredentials
@@ -24,7 +26,11 @@ final case class ApiConfig(
     httpPort: Int,
     gheOAuth: GheOAuthConfig,
     gheActionsOidc: GheActionsOidcConfig,
-    sessionCipherKey: ByteVector
+    sessionCipherKey: ByteVector,
+    corsAllowedOrigins: Set[Origin.Host],
+    adHocRateLimitPerMinute: Int,
+    adHocRateLimitBurst: Int,
+    insecureCookies: Boolean
 )
 
 object ApiConfig {
@@ -117,6 +123,26 @@ object ApiConfig {
       env("HORIZON_GIT_TOKEN").secret.option
     ).parMapN((username, token) => token.map(secret => GitCredentials(username, secret.value)))
 
+  private def positiveInt(name: String, defaultValue: Int): ConfigValue[Effect, Int] =
+    env(name)
+      .as[Int]
+      .default(defaultValue)
+      .flatMap(value =>
+        if value > 0 then ConfigValue.default(value)
+        else ConfigValue.failed(ConfigError(s"$name must be > 0, got $value"))
+      )
+
+  private def corsAllowedOrigins: ConfigValue[Effect, Set[Origin.Host]] =
+    env("HORIZON_CORS_ALLOWED_ORIGINS").option.flatMap {
+      case None      => ConfigValue.default(Set.empty)
+      case Some(raw) =>
+        val entries = raw.split(',').map(_.trim).filter(_.nonEmpty).toList
+        entries.traverse(CorsPolicy.parseOriginHost) match {
+          case Right(hosts) => ConfigValue.default(hosts.toSet)
+          case Left(error)  => ConfigValue.failed(ConfigError(error))
+        }
+    }
+
   def fromEnv: ConfigValue[Effect, ApiConfig] =
     (
       dbConfig,
@@ -135,6 +161,10 @@ object ApiConfig {
         ),
       gheOAuthConfig,
       gheActionsOidcConfig,
-      sessionCipherKey
+      sessionCipherKey,
+      corsAllowedOrigins,
+      positiveInt("HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE", AdHocRateLimiter.DefaultPermitsPerMinute),
+      positiveInt("HORIZON_ADHOC_RATE_LIMIT_BURST", AdHocRateLimiter.DefaultBurst),
+      env("HORIZON_INSECURE_COOKIES").as[Boolean].default(false)
     ).parMapN(ApiConfig.apply)
 }

@@ -3,7 +3,7 @@ package horizon.ingest
 import scala.concurrent.duration.*
 
 import cats.effect.IO
-import cats.effect.std.Console
+import org.slf4j.LoggerFactory
 
 /** Polls [[IngestWorker.runOnce]] forever — the process loop [[IngestJobs]]'s own doc
   * comment leaves to the caller ("a worker calls `claim` on whatever cadence it likes").
@@ -16,6 +16,8 @@ import cats.effect.std.Console
   * again.
   */
 object IngestWorkerLoop {
+
+  private val logger = LoggerFactory.getLogger("horizon.ingest.IngestWorkerLoop")
 
   def run(
       worker: IngestWorker[IO],
@@ -35,7 +37,7 @@ object IngestWorkerLoop {
     task.attempt.flatMap {
       case Right(())   => IO.unit
       case Left(error) =>
-        Console[IO].errorln(s"ingest worker: maintenance failed: ${describe(error)}")
+        IO(logger.error(s"ingest worker: maintenance failed: ${describe(error)}", error))
     } >> IO.sleep(interval) >> maintenanceStep(interval, task)
 
   private def step(
@@ -48,7 +50,7 @@ object IngestWorkerLoop {
       case Right(true)  => step(worker, minInterval, minInterval, maxInterval)
       case Right(false) => backoff(worker, delay, minInterval, maxInterval)
       case Left(error)  =>
-        Console[IO].errorln(s"ingest worker: runOnce failed: ${describe(error)}") >>
+        IO(logger.error(s"ingest worker: runOnce failed: ${describe(error)}", error)) >>
           backoff(worker, delay, minInterval, maxInterval)
     }
 

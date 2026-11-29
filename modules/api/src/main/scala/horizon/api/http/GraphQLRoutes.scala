@@ -3,13 +3,14 @@ package horizon.api.http
 import caliban.interop.tapir.HttpInterpreter
 import caliban.{GraphQLInterpreter, Http4sAdapter}
 import cats.data.{Kleisli, OptionT}
+import cats.effect.IO
 import org.http4s.dsl.Http4sDsl
 import org.http4s.headers.Location
 import org.http4s.{HttpRoutes, Request, Uri}
 import zio.interop.catz.*
 import zio.{Task, ZIO}
 
-import horizon.api.{AppResources, Env, GraphQLApi, RequestIdentity, ViewerContext}
+import horizon.api.{AdHocRateLimiter, AppResources, Env, GraphQLApi, RequestIdentity, ViewerContext}
 
 /** Spec §6's schema, as the two routes `Http4sAdapter` builds directly from a
   * `GraphQLInterpreter` — mounted under `/api/graphql` and `/graphiql` by
@@ -29,9 +30,15 @@ object GraphQLRoutes {
   private val dsl = Http4sDsl[Task]
   import dsl.*
 
-  def build(resources: AppResources, env: Env, apiPath: String): Task[Mounted] =
+  def build(
+      resources: AppResources,
+      env: Env,
+      apiPath: String,
+      persistedQueries: Map[String, String] = Map.empty,
+      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited
+  ): Task[Mounted] =
     for {
-      api         <- GraphQLApi.build(env)
+      api         <- GraphQLApi.build(env, persistedQueries, adHocRateLimiter)
       interpreter <- ZIO.fromEither(api.interpreterEither)
     } yield mount(interpreter, resources, apiPath)
 

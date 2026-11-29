@@ -1,6 +1,6 @@
 # Horizon
 
-Cross-repository code intelligence for our GitHub Enterprise instance.
+Cross-repository code intelligence for a self-hosted GitHub Enterprise instance.
 
 GHE renders code as text. It has no idea that `ImmutableList#of()` in one repo is the
 same entity as the definition in another. Horizon ingests [SCIP][scip] indexes produced
@@ -21,63 +21,73 @@ string*. Cross-repo linking is therefore exact, not heuristic — and the indexe
 themselves never do it, because `Index.external_symbols` is always empty. Horizon is
 the join.
 
-## Status
-
-Early implementation. The read side of the wire format is in place; nothing is wired up
-end to end yet.
+## Modules
 
 | Module | What it is |
 |---|---|
-| `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and the two hash keys of [spec §2](docs/spec.md#2-domain-model) |
+| `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and `symbol_hash` / `symbol_key` ([spec §2](docs/spec.md#2-domain-model)) |
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip` — one document at a time, never the whole file *(notes §1, §6)* |
-| `modules/db` | The Postgres schema: migrations for the symbol graph, the ingest control plane, and the two retention rules as views *(spec §3, §7)* |
-| `modules/occurrence-blob` | Horizon's own persisted format for a document's occurrences — per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3, tier 2)* |
-| `modules/git` | Bare git mirrors read with JGit: where file contents come from, since indexes carry none *(spec §3, notes §4)* |
-| `modules/object-store` | Occurrence blobs and raw uploads over any S3 API, including the presigned PUT that CI uploads through *(spec §3, §6)* |
-| `modules/ingest` | An aggregated index becomes a snapshot: intern symbols, write definitions and postings, blobs to object storage, atomic flip to `ready` *(spec §4)* |
+| `modules/db` | Flyway schema migrations (`V1`–`V5`), surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
+| `modules/occurrence-blob` | Tier-2 persisted format for a document's occurrences — per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |
+| `modules/git` | Bare git mirrors read with JGit with optional HTTP token auth (`GitCredentials`) *(spec §3, notes §4)* |
+| `modules/object-store` | Occurrence blobs and raw uploads over S3 (tested against real Garage), including presigned PUTs and bucket lifecycle provisioning *(spec §3, §6)* |
+| `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
+| `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
+| `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, Argon2id scoped upload tokens, and per-user ACL checks *(spec §5)* |
+| `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, and `/healthz` / `/readyz` probes *(spec §6)* |
+| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`) *(spec §4, §5, §6)* |
 
-[spec §8](docs/spec.md#8-verification-plan) items 3 and 4 — the storage claims and the
-stream layout — are verified by tests against a committed real index rather than taken on
-trust. The measured figures, including where they only weakly support the claim, are in
-[notes §10](docs/scip-notes.md).
-
-Next: the ingest job queue — a Postgres table consumed with `SELECT … FOR UPDATE SKIP
-LOCKED` — and the GraphQL control plane CI uploads through *(spec §4, §6)*. Object storage
-is done: `modules/object-store` runs against a real S3 server in its tests, and ingest
-keeps using an in-memory `ObjectStore` for its own suites because what they assert is what
-the write path *records*, which needs no bucket.
-
-## Building
+## Building & Testing
 
 ```sh
 nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage
-sbt test
+sbt test             # runs all unit, schema (Postgres 16), S3 (Garage v2), and e2e suites
+sbt formatAll        # scalafmt + scalafix (run before committing)
 ```
 
-The devShell is not optional: the schema tests boot a throwaway Postgres cluster with
-`initdb` and the object-store tests boot a throwaway Garage, and both fail rather than skip
-when the binary is missing. If sbt was already running when you changed the flake, restart
-it — the server keeps the environment it started with, which is exactly how the Garage
-tests failed the first time they ran.
+The devShell is not optional: the schema suites boot a throwaway PostgreSQL 16 cluster
+with `initdb`/`pg_ctl` and the object-store suite boots a throwaway Garage v2 server.
+
+## CLI Usage
+
+```sh
+# Server roles (both run Flyway migrations at startup; worker also provisions the S3 bucket/lifecycle)
+sbt "cli/run api"
+sbt "cli/run worker"
+
+# Bootstrap a non-Actions repository and issue a scoped upload token
+sbt "cli/run repo register --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --visibility private"
+sbt "cli/run token issue --name jenkins --repo acme/widgets --expires-in 90d"
+sbt "cli/run token list"
+sbt "cli/run token revoke --id 1"
+
+# Upload an aggregated SCIP index from CI (uses Actions OIDC automatically or HORIZON_UPLOAD_TOKEN)
+sbt "cli/run upload --url https://horizon.example.com --index index.scip --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --commit $SHA --ref refs/heads/main --wait"
+```
+
+For local Postgres + Garage infrastructure, see [compose.yaml](compose.yaml).
+
+## Key Environment Variables
+
+| Variable | Role | Default |
+|---|---|---|
+| `HORIZON_DB_HOST`, `HORIZON_DB_PORT`, `HORIZON_DB_NAME`, `HORIZON_DB_USER`, `HORIZON_DB_PASSWORD` | `api`, `worker`, admin | `localhost:5432` / `horizon` |
+| `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`, path-style `true` |
+| `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN`, `HORIZON_GIT_USERNAME` | `api`, `worker` | username `x-access-token` |
+| `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
+| `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
+| `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_GHE_OIDC_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
+| `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
+| `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
+| `HORIZON_LOG_LEVEL` | all | `INFO` |
 
 ## Documents
 
 | | |
 |---|---|
 | [docs/spec.md](docs/spec.md) | The specification: architecture, data model, API, auth, ingest, risks |
-| [docs/scip-notes.md](docs/scip-notes.md) | What our indexer *actually* emits, with source references. Read this first — several points contradict the upstream SCIP docs and each one changes the design |
+| [docs/scip-notes.md](docs/scip-notes.md) | What `scip-java` *actually* emits, verified against its source |
+| [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records (ADRs) |
 
-## Shape of the system
-
-- **Scala 3 (JVM)**, sbt build
-- **GraphQL** API (Caliban), with bulk index uploads going to object storage via
-  presigned PUT rather than through GraphQL
-- **PostgreSQL** for the symbol graph, **S3-compatible object storage** (Garage, or AWS)
-  for per-document occurrence blobs and the raw uploads
-- **Bare git mirrors** read with JGit for file contents (SCIP indexes carry no source
-  text by default)
-- **GHE OAuth** for humans, **GHE Actions OIDC** for CI uploads, authorization
-  mirroring GHE's own per-user repo permissions
-
-[scip]: https://github.com/scip-code/scip
-[scip-java]: https://github.com/scip-code/scip-java
+[scip]: https://github.com/sourcegraph/scip
+[scip-java]: https://github.com/sourcegraph/scip-java

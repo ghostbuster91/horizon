@@ -9,6 +9,7 @@ import caliban.schema.Schema.auto.*
 import caliban.wrappers.CostEstimation.maxCost
 import caliban.wrappers.Wrappers.{maxDepth, maxFields}
 import caliban.wrappers.{ApolloPersistedQueries, Wrapper}
+import cats.effect.IO
 import zio.{Task, UIO, ZIO}
 
 /** Assembles spec §6's schema and spec §6's "operational rules — not optional" around it,
@@ -47,7 +48,8 @@ object GraphQLApi {
 
   def build(
       env: Env,
-      persistedQueries: Map[String, String] = Map.empty
+      persistedQueries: Map[String, String] = Map.empty,
+      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited
   ): Task[GraphQL[ViewerContext]] =
     staticPersistence(persistedQueries).map { persistence =>
       val api = graphQL[ViewerContext, Query, Mutation, Unit](
@@ -61,7 +63,7 @@ object GraphQLApi {
         .withWrapper(maxCost(MaxCost, skipForPersistedQueries = false)(fieldCost))
         .withWrapper(ciOperationGate)
         .withWrapper(ApolloPersistedQueries.wrapper(persistence))
-        .withWrapper(adHocGate)
+        .withWrapper(adHocGate(env, adHocRateLimiter))
     }
 
   /** Pre-registered persisted-query store only: untrusted callers must never be able to
@@ -95,7 +97,10 @@ object GraphQLApi {
     * [[ciOperationGate]], which restricts them to the three CI control-plane operations
     * that authenticate the bearer token before touching data.
     */
-  private val adHocGate: Wrapper.OverallWrapper[ViewerContext] =
+  private def adHocGate(
+      env: Env,
+      rateLimiter: AdHocRateLimiter[IO]
+  ): Wrapper.OverallWrapper[ViewerContext] =
     new Wrapper.OverallWrapper[ViewerContext] {
       override val priority: Int = 100
 
@@ -109,7 +114,25 @@ object GraphQLApi {
           else
             ZIO.service[ViewerContext].flatMap { viewer =>
               viewer.identity match {
-                case RequestIdentity.Human(_)  => f(request)
+                case RequestIdentity.Human(session) =>
+                  Bridge
+                    .task(rateLimiter.allow(session.userId))(using env.resources.ioRuntime)
+                    .catchAll(_ => ZIO.succeed(true))
+                    .flatMap {
+                      case true  => f(request)
+                      case false =>
+                        ZIO.succeed(
+                          GraphQLResponse(
+                            Value.NullValue,
+                            List(
+                              CalibanError.ValidationError(
+                                "Ad-hoc query rate limit exceeded; try again shortly or use a persisted query.",
+                                ""
+                              )
+                            )
+                          )
+                        )
+                    }
                 case RequestIdentity.Bearer(_) => f(request)
                 case RequestIdentity.Anonymous =>
                   ZIO.succeed(
