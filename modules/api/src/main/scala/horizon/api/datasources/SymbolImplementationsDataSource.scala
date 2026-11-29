@@ -11,16 +11,18 @@ import zio.query.{DataSource, Request}
 
 import horizon.api.{Bridge, ImplementationsArgs, Pagination}
 import horizon.db.{Codecs, SymbolId}
+import horizon.scip.Digest128
 
 final case class ImplementorsPage(page: List[SymbolId], hasMore: Boolean)
 
-final case class SymbolImplementationsRequest(symbolId: SymbolId, args: ImplementationsArgs)
+final case class SymbolImplementationsRequest(symbolKey: Digest128, args: ImplementationsArgs)
     extends Request[Throwable, ImplementorsPage]
 
-/** `Symbol.implementations` (spec §6): "what implements this," batched by `to_symbol_id`
-  * the same way [[SymbolReferencesDataSource]] batches by `symbol_key` — grouped by `args`
-  * first since the cursor/page size are plain `WHERE`/`LIMIT` values an `IN (...)` query
-  * can't vary per symbol within one SQL round.
+/** `Symbol.implementations` (spec §3, §6): transitive type-hierarchy walk over
+  * `symbol_relationship` (`is_implementation` bit) via a Postgres recursive CTE joined on
+  * `symbol_key` so implementations across library versions and multi-level hierarchies
+  * (`Interface ← AbstractImpl ← ConcreteImpl`) are all discovered, while sentinel symbols
+  * remain repo-isolated because their `symbol_key` is repo-scoped.
   */
 object SymbolImplementationsDataSource {
 
@@ -44,7 +46,7 @@ object SymbolImplementationsDataSource {
         .groupBy(_.args)
         .toList
         .traverse { case (args, group) =>
-          resolveGroup(session, args, group.map(_.symbolId).distinct)
+          resolveGroup(session, args, group.map(_.symbolKey).distinct)
         }
         .map(_.flatten.toMap)
     }
@@ -52,45 +54,73 @@ object SymbolImplementationsDataSource {
   private def resolveGroup(
       session: Session[IO],
       args: ImplementationsArgs,
-      ids: List[SymbolId]
+      keys: List[Digest128]
   ): IO[List[(SymbolImplementationsRequest, ImplementorsPage)]] = {
     val pageSize = Pagination.pageSize(args.first)
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
-    if ids.isEmpty then IO.pure(Nil)
+    if keys.isEmpty then IO.pure(Nil)
     else
-      session.execute(Statements.implementors(ids.size))((ids, after, pageSize + 1)).map { rows =>
-        val byToId = rows.groupMap(_._1)(_._2)
-        ids.map { id =>
-          val (page, hasMore) = Pagination.splitOverfetch(byToId.getOrElse(id, Nil), pageSize)
-          SymbolImplementationsRequest(id, args) -> ImplementorsPage(page, hasMore)
+      session.execute(Statements.implementors(keys.size))((keys, after, pageSize + 1)).map { rows =>
+        val byRootKey = rows.groupMap(_._1)(_._2)
+        keys.map { key =>
+          val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
+          SymbolImplementationsRequest(key, args) -> ImplementorsPage(page, hasMore)
         }
       }
   }
 
   private object Statements {
-    // Distinctness first, then windowed per `to_symbol_id`: `DISTINCT` and
-    // `row_number() OVER (...)` don't compose in one `SELECT`, so the dedup has to be its
-    // own subquery before the per-symbol page cap is applied.
-    def implementors(size: Int): skunk.Query[(List[SymbolId], Long, Int), (SymbolId, SymbolId)] =
-      sql"""SELECT to_symbol_id, from_symbol_id
+    // Recursive CTE walking `is_implementation` edges backwards across `symbol_key`
+    // (spec §3: "walking a type hierarchy over Relationship.is_implementation, which a
+    // Postgres recursive CTE handles adequately at the depths real Java hierarchies reach").
+    // Bounded at depth 32 and cycle-checked via `visited` so malformed/cyclic edges can
+    // never loop infinitely.
+    def implementors(size: Int): skunk.Query[(List[Digest128], Long, Int), (Digest128, SymbolId)] =
+      sql"""WITH RECURSIVE seed AS (
+              SELECT DISTINCT symbol_key AS root_key
+                FROM symbol
+               WHERE symbol_key IN (${Codecs.digest128.list(size)})
+            ),
+            walk(root_key, current_key, impl_id, depth, visited) AS (
+              SELECT seed.root_key,
+                     from_sym.symbol_key,
+                     from_sym.id,
+                     1,
+                     ARRAY[seed.root_key, from_sym.symbol_key]
+                FROM seed
+                JOIN symbol to_sym ON to_sym.symbol_key = seed.root_key
+                JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
+                JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
+                JOIN repo r ON r.id = s.repo_id AND r.visibility <> 'private'
+                JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
+               WHERE from_sym.symbol_key <> seed.root_key
+              UNION ALL
+              SELECT walk.root_key,
+                     from_sym.symbol_key,
+                     from_sym.id,
+                     walk.depth + 1,
+                     walk.visited || from_sym.symbol_key
+                FROM walk
+                JOIN symbol to_sym ON to_sym.symbol_key = walk.current_key
+                JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
+                JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
+                JOIN repo r ON r.id = s.repo_id AND r.visibility <> 'private'
+                JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
+               WHERE walk.depth < 32
+                 AND NOT (from_sym.symbol_key = ANY(walk.visited))
+            )
+            SELECT root_key, impl_id
               FROM (
-                SELECT to_symbol_id, from_symbol_id,
-                       row_number() OVER (
-                         PARTITION BY to_symbol_id ORDER BY from_symbol_id
-                       ) AS rn
+                SELECT root_key, impl_id,
+                       row_number() OVER (PARTITION BY root_key ORDER BY impl_id) AS rn
                   FROM (
-                    SELECT DISTINCT sr.to_symbol_id, sr.from_symbol_id
-                      FROM symbol_relationship sr
-                      JOIN snapshot s ON s.id = sr.snapshot_id
-                      JOIN repo r ON r.id = s.repo_id
-                     WHERE sr.to_symbol_id IN (${Codecs.symbolId.list(size)})
-                       AND (sr.flags & 2) <> 0
-                       AND s.status = 'ready' AND r.visibility <> 'private'
-                       AND sr.from_symbol_id > $int8
+                    SELECT DISTINCT root_key, impl_id
+                      FROM walk
+                     WHERE impl_id > $int8
                   ) distinct_pairs
               ) ranked
              WHERE rn <= $int4
-             ORDER BY to_symbol_id, from_symbol_id"""
-        .query(Codecs.symbolId *: Codecs.symbolId)
+             ORDER BY root_key, impl_id"""
+        .query(Codecs.digest128 *: Codecs.symbolId)
   }
 }

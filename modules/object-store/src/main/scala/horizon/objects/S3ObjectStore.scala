@@ -10,6 +10,7 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.{Chunk, Stream}
 import scodec.bits.ByteVector
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration
 import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
@@ -58,13 +59,18 @@ final class S3ObjectStore private (
     }.adaptError(failing(uri))
 
   override def read(uri: ObjectUri): Stream[IO, Byte] =
-    fs2.io.readInputStream(
-      IO.blocking(client.getObject(getRequest(uri)))
-        .widen[InputStream]
-        .adaptError(failing(uri)),
-      S3ObjectStore.ReadChunkSize,
-      closeAfterUse = true
-    )
+    fs2.io
+      .readInputStream(
+        IO.blocking(client.getObject(streamingGetRequest(uri)))
+          .widen[InputStream]
+          .adaptError(failing(uri)),
+        S3ObjectStore.ReadChunkSize,
+        closeAfterUse = true
+      )
+      // Mid-stream TCP drops surface from `InputStream.read` as plain `IOException`s after
+      // `getObject` has already returned headers — adapt errors on the stream itself too so
+      // callers see `ObjectStoreException(Unavailable(...))` consistently.
+      .adaptError(failing(uri))
 
   override def stat(key: String): IO[Option[StoredObject]] =
     IO.blocking(
@@ -122,7 +128,10 @@ final class S3ObjectStore private (
         .prefix(prefix)
         .maxKeys(listPageSize)
       val response = client.listObjectsV2(token.fold(request)(request.continuationToken).build())
-      (response.contents.asScala.map(_.key).toList, Option(response.nextContinuationToken))
+      val next     =
+        if (response.isTruncated) Option(response.nextContinuationToken).filter(_.nonEmpty)
+        else None
+      (response.contents.asScala.map(_.key).toList, next)
     }.adaptError(unavailable)
 
   private def deleteBatch(keys: Chunk[String]): IO[Int] =
@@ -152,6 +161,17 @@ final class S3ObjectStore private (
     // The bucket comes from the URI, not from the config: a row written before a bucket
     // rename still points at the old one, and reading it back has to keep working.
     GetObjectRequest.builder().bucket(uri.bucket).key(uri.key).build()
+
+  /** Raw uploaded `index.scip` files can be hundreds of megabytes and legitimately take
+    * longer than the client's 60s short-request `apiCallTimeout` to stream end-to-end.
+    */
+  private def streamingGetRequest(uri: ObjectUri): GetObjectRequest =
+    GetObjectRequest
+      .builder()
+      .bucket(uri.bucket)
+      .key(uri.key)
+      .overrideConfiguration(S3ObjectStore.StreamingReadOverride)
+      .build()
 
   /** The status code rather than the exception type.
     *
@@ -198,6 +218,13 @@ object S3ObjectStore {
   private val PageSize: Int = 1000
 
   private val ReadChunkSize: Int = 64 * 1024
+
+  private val StreamingReadOverride: AwsRequestOverrideConfiguration =
+    AwsRequestOverrideConfiguration
+      .builder()
+      .apiCallTimeout(Duration.ofMinutes(15))
+      .apiCallAttemptTimeout(Duration.ofMinutes(15))
+      .build()
 
   def instance(config: S3Config): Resource[IO, ObjectStore[IO]] =
     withBatching(config, PageSize, PageSize)

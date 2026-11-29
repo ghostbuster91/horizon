@@ -9,9 +9,17 @@ import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
-import horizon.api.{Bridge, Pagination, SymbolReferencesArgs}
+import horizon.api.{Bridge, Pagination}
 import horizon.db.{Codecs, DocumentId}
 import horizon.scip.{Digest128, RepoId}
+
+/** Scope constraint applied to `Symbol.references` / `Document.references` (spec §6). */
+enum ReferenceScopeFilter {
+  case Global
+  case Organization(org: String)
+  case Repository(repoId: RepoId)
+  case Document(documentId: DocumentId)
+}
 
 /** One tier-1 posting row behind `Symbol.references` — everything `ReferencesResolver`
   * needs to build a `FileReferenceGroup`/`Location` without a second round trip.
@@ -34,18 +42,17 @@ final case class SymbolReferencesPage(
     hasMore: Boolean
 )
 
-final case class SymbolReferencesRequest(symbolKey: Digest128, args: SymbolReferencesArgs)
-    extends Request[Throwable, SymbolReferencesPage]
+final case class SymbolReferencesRequest(
+    symbolKey: Digest128,
+    first: Option[Int],
+    after: Option[String],
+    scope: ReferenceScopeFilter
+) extends Request[Throwable, SymbolReferencesPage]
 
 /** `Symbol.references` (spec §6): batched by `symbol_key` the same way [[SymbolMetaDataSource]]
   * batches by `symbol_hash` — a view resolving `.references` on many `Symbol`s (e.g. every
   * occurrence in one document) should produce one `IN (...)` query per distinct page of
-  * arguments, not one `symbol_key = X` query per symbol.
-  *
-  * Grouped by `args` first (same reason [[DefinitionDataSource]] groups by `fromSnapshot`):
-  * two requests only batch into the same SQL round if they ask for the same page, since the
-  * cursor and page size are plain `WHERE`/`LIMIT` values, not something an `IN (...)` query
-  * can vary per key.
+  * arguments and scope, not one `symbol_key = X` query per symbol.
   */
 object SymbolReferencesDataSource {
 
@@ -61,63 +68,136 @@ object SymbolReferencesDataSource {
         }
     }
 
+  private final case class GroupKey(
+      first: Option[Int],
+      after: Option[String],
+      scope: ReferenceScopeFilter
+  )
+
   private def resolveAll(
       pool: Resource[IO, Session[IO]],
       requests: List[SymbolReferencesRequest]
   ): IO[Map[SymbolReferencesRequest, SymbolReferencesPage]] =
     pool.use { session =>
       requests
-        .groupBy(_.args)
+        .groupBy(req => GroupKey(req.first, req.after, req.scope))
         .toList
-        .traverse { case (args, group) =>
-          resolveGroup(session, args, group.map(_.symbolKey).distinct)
+        .traverse { case (groupKey, group) =>
+          resolveGroup(session, groupKey, group.map(_.symbolKey).distinct)
         }
         .map(_.flatten.toMap)
     }
 
   private def resolveGroup(
       session: Session[IO],
-      args: SymbolReferencesArgs,
+      groupKey: GroupKey,
       keys: List[Digest128]
   ): IO[List[(SymbolReferencesRequest, SymbolReferencesPage)]] = {
-    val pageSize = Pagination.pageSize(args.first)
-    val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
+    val pageSize = Pagination.pageSize(groupKey.first)
+    val after    = groupKey.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
     for {
-      totals <- fetchTotals(session, keys)
-      rows   <- fetchPage(session, keys, after, pageSize + 1)
+      totals <- fetchTotals(session, keys, groupKey.scope)
+      rows   <- fetchPage(session, keys, after, pageSize + 1, groupKey.scope)
       byKey   = rows.groupMap(_._1)(_._2)
     } yield keys.map { key =>
       val (page, hasMore) = Pagination.splitOverfetch(byKey.getOrElse(key, Nil), pageSize)
-      SymbolReferencesRequest(key, args) -> SymbolReferencesPage(
-        totals.getOrElse(key, 0),
-        page,
-        hasMore
-      )
+      SymbolReferencesRequest(key, groupKey.first, groupKey.after, groupKey.scope) ->
+        SymbolReferencesPage(
+          totals.getOrElse(key, 0),
+          page,
+          hasMore
+        )
     }
   }
 
   private def fetchTotals(
       session: Session[IO],
-      keys: List[Digest128]
+      keys: List[Digest128],
+      scope: ReferenceScopeFilter
   ): IO[Map[Digest128, Int]] =
     if keys.isEmpty then IO.pure(Map.empty)
-    else session.execute(Statements.totals(keys.size))(keys).map(_.toMap)
+    else {
+      val query = scope match {
+        case ReferenceScopeFilter.Global =>
+          session.execute(Statements.totalsGlobal(keys.size))(keys)
+        case ReferenceScopeFilter.Organization(org) =>
+          session.execute(Statements.totalsOrg(keys.size))((keys, org))
+        case ReferenceScopeFilter.Repository(repoId) =>
+          session.execute(Statements.totalsRepo(keys.size))((keys, repoId))
+        case ReferenceScopeFilter.Document(documentId) =>
+          session.execute(Statements.totalsDocument(keys.size))((keys, documentId))
+      }
+      query.map(_.toMap)
+    }
 
   private def fetchPage(
       session: Session[IO],
       keys: List[Digest128],
       after: Long,
-      limit: Int
+      limit: Int,
+      scope: ReferenceScopeFilter
   ): IO[List[(Digest128, ReferencePostingRow)]] =
     if keys.isEmpty then IO.pure(Nil)
-    else session.execute(Statements.page(keys.size))((keys, after, limit))
+    else
+      scope match {
+        case ReferenceScopeFilter.Global =>
+          session.execute(Statements.pageGlobal(keys.size))((keys, after, limit))
+        case ReferenceScopeFilter.Organization(org) =>
+          session.execute(Statements.pageOrg(keys.size))((keys, org, after, limit))
+        case ReferenceScopeFilter.Repository(repoId) =>
+          session.execute(Statements.pageRepo(keys.size))((keys, repoId, after, limit))
+        case ReferenceScopeFilter.Document(documentId) =>
+          session.execute(Statements.pageDocument(keys.size))((keys, documentId, after, limit))
+      }
 
   private object Statements {
-    def totals(size: Int): skunk.Query[List[Digest128], (Digest128, Int)] =
+    // Every totals & page query joins `snapshot s` with `s.status = 'ready'` (spec §2, §4):
+    // partial (`ingesting`), `failed`, and retained `superseded` snapshots must never inflate
+    // reference counts or surface in postings.
+    def totalsGlobal(size: Int): skunk.Query[List[Digest128], (Digest128, Int)] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
+              JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r ON r.id = sd.repo_id
-             WHERE sd.symbol_key IN (${Codecs.digest128.list(size)}) AND r.visibility <> 'private'
+             WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+               AND s.status = 'ready'
+               AND r.visibility <> 'private'
+             GROUP BY sd.symbol_key"""
+        .query(Codecs.digest128 *: int4)
+
+    def totalsOrg(size: Int): skunk.Query[(List[Digest128], String), (Digest128, Int)] =
+      sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
+              FROM symbol_document sd
+              JOIN snapshot s ON s.id = sd.snapshot_id
+              JOIN repo r ON r.id = sd.repo_id
+             WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+               AND s.status = 'ready'
+               AND r.visibility <> 'private'
+               AND lower(r.ghe_org) = lower($text)
+             GROUP BY sd.symbol_key"""
+        .query(Codecs.digest128 *: int4)
+
+    def totalsRepo(size: Int): skunk.Query[(List[Digest128], RepoId), (Digest128, Int)] =
+      sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
+              FROM symbol_document sd
+              JOIN snapshot s ON s.id = sd.snapshot_id
+              JOIN repo r ON r.id = sd.repo_id
+             WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+               AND s.status = 'ready'
+               AND r.visibility <> 'private'
+               AND sd.repo_id = ${Codecs.repoId}
+             GROUP BY sd.symbol_key"""
+        .query(Codecs.digest128 *: int4)
+
+    def totalsDocument(size: Int): skunk.Query[(List[Digest128], DocumentId), (Digest128, Int)] =
+      sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
+              FROM symbol_document sd
+              JOIN snapshot s ON s.id = sd.snapshot_id
+              JOIN repo r ON r.id = sd.repo_id
+             WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+               AND s.status = 'ready'
+               AND r.visibility <> 'private'
+               AND sd.document_id = ${Codecs.documentId}
              GROUP BY sd.symbol_key"""
         .query(Codecs.digest128 *: int4)
 
@@ -138,15 +218,7 @@ object SymbolReferencesDataSource {
           )
       }
 
-    // Windowed per `symbol_key` rather than a flat `LIMIT`: batching turns one
-    // `symbol_key = X LIMIT n` into one `symbol_key IN (...)`, and only a window
-    // function keeps the per-key overfetch-by-one page size intact across the batch.
-    //
-    // `ref_count > 0` drops the postings whose only occurrence is the definition (§3):
-    // those are not reference groups, and listing them would render an empty group, cost
-    // a blob fetch that yields no `nodes`, and disagree with `totalCount` — which sums
-    // the very same `ref_count`s.
-    def page(
+    def pageGlobal(
         size: Int
     ): skunk.Query[(List[Digest128], Long, Int), (Digest128, ReferencePostingRow)] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -159,10 +231,89 @@ object SymbolReferencesDataSource {
                        row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
                   FROM symbol_document sd
                   JOIN document doc ON doc.id = sd.document_id
-                  JOIN snapshot s ON s.id = doc.snapshot_id
+                  JOIN snapshot s ON s.id = sd.snapshot_id
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+                   AND s.status = 'ready'
                    AND r.visibility <> 'private'
+                   AND sd.ref_count > 0
+                   AND doc.id > $int8
+              ) ranked
+             WHERE rn <= $int4
+             ORDER BY symbol_key, document_id"""
+        .query(pageDecoder)
+
+    def pageOrg(
+        size: Int
+    ): skunk.Query[(List[Digest128], String, Long, Int), (Digest128, ReferencePostingRow)] =
+      sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
+                   commit_sha, ref
+              FROM (
+                SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
+                       r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
+                       doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
+                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
+                  FROM symbol_document sd
+                  JOIN document doc ON doc.id = sd.document_id
+                  JOIN snapshot s ON s.id = sd.snapshot_id
+                  JOIN repo r ON r.id = sd.repo_id
+                 WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+                   AND s.status = 'ready'
+                   AND r.visibility <> 'private'
+                   AND lower(r.ghe_org) = lower($text)
+                   AND sd.ref_count > 0
+                   AND doc.id > $int8
+              ) ranked
+             WHERE rn <= $int4
+             ORDER BY symbol_key, document_id"""
+        .query(pageDecoder)
+
+    def pageRepo(
+        size: Int
+    ): skunk.Query[(List[Digest128], RepoId, Long, Int), (Digest128, ReferencePostingRow)] =
+      sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
+                   commit_sha, ref
+              FROM (
+                SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
+                       r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
+                       doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
+                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
+                  FROM symbol_document sd
+                  JOIN document doc ON doc.id = sd.document_id
+                  JOIN snapshot s ON s.id = sd.snapshot_id
+                  JOIN repo r ON r.id = sd.repo_id
+                 WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+                   AND s.status = 'ready'
+                   AND r.visibility <> 'private'
+                   AND sd.repo_id = ${Codecs.repoId}
+                   AND sd.ref_count > 0
+                   AND doc.id > $int8
+              ) ranked
+             WHERE rn <= $int4
+             ORDER BY symbol_key, document_id"""
+        .query(pageDecoder)
+
+    def pageDocument(
+        size: Int
+    ): skunk.Query[(List[Digest128], DocumentId, Long, Int), (Digest128, ReferencePostingRow)] =
+      sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
+                   commit_sha, ref
+              FROM (
+                SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
+                       r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
+                       doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
+                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
+                  FROM symbol_document sd
+                  JOIN document doc ON doc.id = sd.document_id
+                  JOIN snapshot s ON s.id = sd.snapshot_id
+                  JOIN repo r ON r.id = sd.repo_id
+                 WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
+                   AND s.status = 'ready'
+                   AND r.visibility <> 'private'
+                   AND sd.document_id = ${Codecs.documentId}
                    AND sd.ref_count > 0
                    AND doc.id > $int8
               ) ranked

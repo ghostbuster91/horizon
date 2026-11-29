@@ -319,6 +319,7 @@ object IngestResolver {
       cloneUrl: String,
       defaultBranch: String,
       commitSha: String,
+      ref: String,
       toolName: String,
       toolVersion: String,
       indexedAt: Option[Instant],
@@ -345,6 +346,7 @@ object IngestResolver {
             repoName = row.repoName,
             cloneUrl = row.cloneUrl,
             commitSha = row.commitSha,
+            ref = row.ref,
             toolName = row.toolName,
             toolVersion = row.toolVersion,
             indexedAt = row.indexedAt,
@@ -405,7 +407,7 @@ object IngestResolver {
         .query(jobDecoder)
 
     private val fullSnapshotDecoder: skunk.Decoder[FullSnapshotRow] =
-      (Codecs.repoId *: text *: text *: text *: text *: text *: text *: text *:
+      (Codecs.repoId *: text *: text *: text *: text *: text *: text *: text *: text *:
         Codecs.instant.opt *: float8.opt).map {
         case (
               repoId,
@@ -414,6 +416,7 @@ object IngestResolver {
               cloneUrl,
               defaultBranch,
               commitSha,
+              ref,
               toolName,
               toolVersion,
               indexedAt,
@@ -426,6 +429,7 @@ object IngestResolver {
             cloneUrl,
             defaultBranch,
             commitSha,
+            ref,
             toolName,
             toolVersion,
             indexedAt,
@@ -435,7 +439,7 @@ object IngestResolver {
 
     val readySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
-                   s.commit_sha, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+                   s.commit_sha, s.ref, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}
@@ -444,7 +448,7 @@ object IngestResolver {
 
     val visibleReadySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch,
-                   s.commit_sha, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+                   s.commit_sha, s.ref, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}

@@ -98,7 +98,11 @@ object RepositoryResolver {
       .use { session =>
         revision match {
           case Some(rev) =>
-            session.option(Statements.snapshotByRevision)((repo.id, rev, s"refs/heads/$rev"))
+            // Spec §6: `revision` accepts a commit SHA, short branch name, short tag name,
+            // or full git ref (`refs/heads/...`, `refs/tags/...`).
+            session.option(Statements.snapshotByRevision)(
+              (repo.id, rev, rev, s"refs/heads/$rev", s"refs/tags/$rev")
+            )
           case None =>
             session.option(Statements.snapshotByRef)((repo.id, s"refs/heads/${repo.defaultBranch}"))
         }
@@ -138,6 +142,7 @@ object RepositoryResolver {
   private final case class SnapshotRowData(
       snapshotId: SnapshotId,
       commitSha: String,
+      ref: String,
       toolName: String,
       toolVersion: String,
       indexedAt: Option[java.time.Instant],
@@ -152,6 +157,7 @@ object RepositoryResolver {
       repoName = repo.name,
       cloneUrl = repo.cloneUrl,
       commitSha = data.commitSha,
+      ref = data.ref,
       toolName = data.toolName,
       toolVersion = data.toolVersion,
       indexedAt = data.indexedAt,
@@ -184,28 +190,31 @@ object RepositoryResolver {
         .query(repoRowDecoder)
 
     private val snapshotRowDecoder: skunk.Decoder[SnapshotRowData] =
-      (Codecs.snapshotId *: text *: text *: text *: Codecs.instant.opt *: float8.opt).map {
-        case (id, commitSha, toolName, toolVersion, indexedAt, sentinelRatio) =>
-          SnapshotRowData(id, commitSha, toolName, toolVersion, indexedAt, sentinelRatio)
+      (Codecs.snapshotId *: text *: text *: text *: text *: Codecs.instant.opt *: float8.opt).map {
+        case (id, commitSha, ref, toolName, toolVersion, indexedAt, sentinelRatio) =>
+          SnapshotRowData(id, commitSha, ref, toolName, toolVersion, indexedAt, sentinelRatio)
       }
 
-    val snapshotByRevision: skunk.Query[(RepoId, String, String), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+    val snapshotByRevision: skunk.Query[(RepoId, String, String, String, String), SnapshotRowData] =
+      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+              FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready'
-               AND (commit_sha = $text OR ref = $text)
+               AND (commit_sha = $text OR ref IN ($text, $text, $text))
              ORDER BY indexed_at DESC NULLS LAST
              LIMIT 1"""
         .query(snapshotRowDecoder)
 
     val snapshotByRef: skunk.Query[(RepoId, String), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+              FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND ref = $text
              ORDER BY indexed_at DESC NULLS LAST
              LIMIT 1"""
         .query(snapshotRowDecoder)
 
     val snapshotsPage: skunk.Query[(RepoId, Long, Int), SnapshotRowData] =
-      sql"""SELECT id, commit_sha, tool_name, tool_version, indexed_at, sentinel_ratio FROM snapshot
+      sql"""SELECT id, commit_sha, ref, tool_name, tool_version, indexed_at, sentinel_ratio
+              FROM snapshot
              WHERE repo_id = ${Codecs.repoId} AND status = 'ready' AND id < $int8
              ORDER BY id DESC
              LIMIT $int4"""

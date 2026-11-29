@@ -188,6 +188,20 @@ object S3ObjectStoreSuite extends IOSuite {
       }
   }
 
+  test("streaming read on a missing object fails with NotFound") { stored =>
+    val missing = stored.store.uriOf("uploads/expiring/does-not-exist/index.scip")
+    stored.store
+      .read(missing)
+      .compile
+      .drain
+      .attempt
+      .map {
+        case Left(ObjectStoreException(ObjectStoreError.NotFound(uri))) =>
+          expect.same(missing.render, uri)
+        case other => failure(s"expected NotFound, got $other")
+      }
+  }
+
   /** A plain HTTP PUT, with no headers and no credentials — a stand-in for the `horizon
     * upload` CLI, and deliberately not the SDK: using the SDK here would test that the
     * SDK agrees with itself.

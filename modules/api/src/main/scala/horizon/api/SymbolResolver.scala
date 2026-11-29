@@ -5,9 +5,22 @@ import scodec.bits.ByteVector
 import zio.query.ZQuery
 
 import horizon.api.datasources.*
-import horizon.db.SnapshotId
+import horizon.db.{DocumentId, SnapshotId}
+import horizon.occurrence.OccurrenceBlobContents
 import horizon.scip.index.SymbolInformation
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
+
+/** Where a `Symbol` was reached from — threaded from `DocumentResolver` so snapshot-scoped
+  * fields (`definition` step 1, `relationships`, and `ReferenceScope` on `references`)
+  * know the originating snapshot, repository, organization, and document without re-asking
+  * on every field.
+  */
+final case class SymbolOrigin(
+    snapshotId: SnapshotId,
+    repoId: RepoId,
+    repoOrg: String,
+    documentId: Option[DocumentId]
+)
 
 /** Spec §6's `Symbol` type. Every field beyond `text` is a `ZQuery`, even ones this
   * process may already hold the answer to, because Caliban only runs the `ZQuery` of a
@@ -34,23 +47,16 @@ final case class Symbol(
 /** What an occurrence's (or a relationship edge's) raw symbol string turns out to mean.
   *
   * Two cases because spec §2's two symbol kinds are genuinely different data: a `local N`
-  * symbol's whole metadata is inside the one document's occurrence blob (notes §7) and
-  * never reaches Postgres, while a global symbol's metadata lives there, keyed by the hash
-  * computed once in [[SymbolHandle.parseGlobal]].
-  *
-  * `originatingSnapshot` is carried on construction, not re-asked per field: spec §6's
-  * `Symbol.definition` takes no arguments, so "which snapshot is this relative to" has to
-  * already be known from *how* the `Symbol` value was reached — the snapshot an
-  * `Occurrence` was decoded from, or `None` for the top-level `symbol(text)` query, where
-  * step 1 of resolution (a local definition in the referencing snapshot) does not apply.
+  * symbol's whole metadata and occurrences live inside the one document's occurrence blob
+  * (notes §7) and never reach Postgres, while a global symbol's metadata lives there,
+  * keyed by the hash computed once in [[SymbolHandle.parseGlobal]].
   */
 enum SymbolHandle {
-  case Global(hash: Digest128, text: String, originatingSnapshot: Option[SnapshotId])
+  case Global(hash: Digest128, text: String, origin: Option[SymbolOrigin])
   case Local(
       info: SymbolInformation,
-      siblings: Vector[SymbolInformation],
-      repoId: RepoId,
-      originatingSnapshot: Option[SnapshotId]
+      document: DocumentHandle,
+      contents: OccurrenceBlobContents
   )
 }
 
@@ -63,11 +69,11 @@ object SymbolHandle {
   def parseGlobal(
       rawText: String,
       repo: RepoId,
-      originatingSnapshot: Option[SnapshotId]
+      origin: Option[SymbolOrigin]
   ): SymbolHandle.Global =
     ScipSymbol.parse(rawText) match {
       case Right(global: ScipSymbol.Global) =>
-        Global(SymbolKeys.symbolHash(global, repo), rawText, originatingSnapshot)
+        Global(SymbolKeys.symbolHash(global, repo), rawText, origin)
       case _ =>
         // Unparseable text is treated as global and hashed as plain bytes — the same
         // "safe direction" `OccurrenceBlobContents.isLocal` documents: it ends up
@@ -76,7 +82,7 @@ object SymbolHandle {
         Global(
           Digest128.sha256(ByteVector.view(rawText.getBytes("UTF-8"))),
           rawText,
-          originatingSnapshot
+          origin
         )
     }
 }
@@ -101,7 +107,7 @@ object SymbolResolver {
     metaQuery(global, env).flatMap {
       case None      => ZQuery.succeed(None)
       case Some(row) =>
-        env.definitionDataSource.query(DefinitionRequest(row.id, global.originatingSnapshot))
+        env.definitionDataSource.query(DefinitionRequest(row.id, global.origin.map(_.snapshotId)))
     }
 
   private def fromGlobal(global: SymbolHandle.Global, env: Env): Symbol = {
@@ -116,38 +122,63 @@ object SymbolResolver {
       definition = definitionQ.flatMap(LocationBuilder.ofResolved(_, env)),
       definitions = metaQuery(global, env).flatMap {
         case None      => ZQuery.succeed(Nil)
-        case Some(row) => SymbolQueries.allExactDefinitions(row.id, env)
+        case Some(row) => SymbolQueries.allDefinitions(row.symbolKey, env)
       },
       resolution = definitionQ.map(_.map(_.precision)),
       references = args => ReferencesResolver.forGlobal(global, args, env),
       implementations = args => ImplementationsResolver.forGlobal(global, args, env),
       relationships = metaQuery(global, env).flatMap {
         case None      => ZQuery.succeed(Nil)
-        case Some(row) => SymbolQueries.relationshipsOf(row.id, global.originatingSnapshot, env)
+        case Some(row) => SymbolQueries.relationshipsOf(row.id, global.origin, env)
       }
     )
   }
 
   private def fromLocal(local: SymbolHandle.Local, env: Env): Symbol = {
     val info = local.info
+    val doc  = local.document
+    val all  = local.contents.occurrences.filter(_.symbol == info.symbol)
+
+    def toLocation(occ: horizon.scip.index.ScipOccurrence): Location =
+      Location(
+        doc.repoOrg,
+        doc.repoName,
+        doc.relativePath,
+        Range(
+          occ.range.startLine,
+          occ.range.startCharacter,
+          occ.range.endLine,
+          occ.range.endCharacter
+        ),
+        doc.commitSha,
+        Some(doc.ref)
+      )
+
+    val localDefs = all.filter(_.isDefinition).map(toLocation).toList
+    val localRefs = all.filterNot(_.isDefinition).map(toLocation).toList
+    val groups    =
+      if localRefs.isEmpty then Nil
+      else List(FileReferenceGroup(doc.repoOrg, doc.repoName, doc.relativePath, localRefs.size))
+
     Symbol(
       text = info.symbol,
       displayName = ZQuery.succeed(info.displayName),
-      kind = ZQuery.succeed(Some(info.kindNum)),
+      kind = ZQuery.succeed(if info.kindNum == 0 then None else Some(info.kindNum)),
       pkg = ZQuery.succeed(None),
       documentation = ZQuery.succeed(info.documentation.toList),
       signature = ZQuery.succeed(info.signature),
-      // A local's own definition *is* the occurrence it was reached from — spec §6 models
-      // `Symbol.definition` as "where this is defined," and for a local that question
-      // only has an answer by re-walking the document's own occurrences, which
-      // `DocumentResolver` already does directly for `Document.definition(line, character)`.
-      // Exposed here as empty rather than duplicating that scan for a case no real client
-      // hits: locals surface through `Occurrence.symbol`, and a caller already looking at
-      // one occurrence does not need `Symbol.definition` to find a different one.
-      definition = ZQuery.succeed(None),
-      definitions = ZQuery.succeed(Nil),
-      resolution = ZQuery.succeed(None),
-      references = _ => ZQuery.succeed(ReferenceConnection(0, Nil, Nil, emptyPageInfo)),
+      definition = ZQuery.succeed(localDefs.headOption),
+      definitions = ZQuery.succeed(localDefs),
+      resolution = ZQuery.succeed(localDefs.headOption.map(_ => GqlResolutionPrecision.EXACT)),
+      references = _ =>
+        ZQuery.succeed(
+          ReferenceConnection(
+            totalCount = localRefs.size,
+            groups = groups,
+            nodes = ZQuery.succeed(localRefs),
+            pageInfo = emptyPageInfo
+          )
+        ),
       implementations = _ => ZQuery.succeed(LocationConnection(Nil, emptyPageInfo)),
       relationships = ZQuery.succeed(info.relationships.toList.map(counterpart(local, env)))
     )
@@ -156,12 +187,18 @@ object SymbolResolver {
   private def counterpart(local: SymbolHandle.Local, env: Env)(
       edge: horizon.scip.index.Relationship
   ): Relationship = {
-    val handle = local.siblings
-      .find(_.symbol == edge.symbol)
-      .map(sibling =>
-        SymbolHandle.Local(sibling, local.siblings, local.repoId, local.originatingSnapshot)
-      )
-      .getOrElse(SymbolHandle.parseGlobal(edge.symbol, local.repoId, local.originatingSnapshot))
+    val doc    = local.document
+    val origin = Some(SymbolOrigin(doc.snapshotId, doc.repoId, doc.repoOrg, Some(doc.documentId)))
+    val handle = ScipSymbol.parse(edge.symbol) match {
+      case Right(_: ScipSymbol.Local) =>
+        val sibling = local.contents.localSymbols
+          .find(_.symbol == edge.symbol)
+          .getOrElse(
+            SymbolInformation(edge.symbol, 0, None, Vector.empty, None, None, Vector.empty)
+          )
+        SymbolHandle.Local(sibling, doc, local.contents)
+      case _ => SymbolHandle.parseGlobal(edge.symbol, doc.repoId, origin)
+    }
     Relationship(
       symbol = ZQuery.succeed(build(handle, env)),
       isReference = edge.isReference,

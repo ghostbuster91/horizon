@@ -1,10 +1,17 @@
 package horizon.auth
 
 import java.time.Instant
+import java.util.concurrent.CancellationException
 
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
-import cats.effect.{Clock, Deferred, IO, Ref}
+import cats.effect.{
+  Clock,
+  Deferred,
+  IO,
+  Outcome,
+  Ref
+}
 import cats.syntax.all.*
 import com.nimbusds.jose.jwk.JWKSet
 import org.http4s.Uri
@@ -31,7 +38,14 @@ trait JwksSource[F[_]] {
   */
 object JwksSource {
 
-  def instance(client: Client[IO], jwksUri: Uri, ttl: FiniteDuration): IO[JwksSource[IO]] =
+  val DefaultForceRefreshCooldown: FiniteDuration = 30.seconds
+
+  def instance(
+      client: Client[IO],
+      jwksUri: Uri,
+      ttl: FiniteDuration,
+      forceRefreshCooldown: FiniteDuration = DefaultForceRefreshCooldown
+  ): IO[JwksSource[IO]] =
     (
       Ref.of[IO, Option[(Instant, JWKSet)]](None),
       Ref.of[IO, Option[Deferred[IO, Either[Throwable, JWKSet]]]](None)
@@ -40,32 +54,60 @@ object JwksSource {
         def current: IO[JWKSet] =
           Clock[IO].realTimeInstant.flatMap { now =>
             cache.get.flatMap {
-              case Some((fetchedAt, jwks)) if fetchedAt.plusSeconds(ttl.toSeconds).isAfter(now) =>
+              case Some((fetchedAt, jwks)) if fetchedAt.plusMillis(ttl.toMillis).isAfter(now) =>
                 IO.pure(jwks)
               case _ => singleFlightRefresh(now)
             }
           }
 
-        def forceRefresh: IO[JWKSet] = Clock[IO].realTimeInstant.flatMap(singleFlightRefresh)
+        // Throttled by `forceRefreshCooldown` so an attacker sending JWTs with random
+        // unknown `kid` values cannot trigger an outbound HTTP fetch to GHE on every
+        // request, while still picking up real key rotations within seconds.
+        def forceRefresh: IO[JWKSet] =
+          Clock[IO].realTimeInstant.flatMap { now =>
+            cache.get.flatMap {
+              case Some((fetchedAt, jwks))
+                  if forceRefreshCooldown > Duration.Zero &&
+                    fetchedAt.plusMillis(forceRefreshCooldown.toMillis).isAfter(now) =>
+                IO.pure(jwks)
+              case _ => singleFlightRefresh(now)
+            }
+          }
 
         // Every caller whose cache check misses the TTL races here at once; only the
         // one that wins the `modify` installs its own Deferred and actually fetches —
-        // everyone else just awaits that winner's result, so a TTL expiry (or a forced
-        // refresh on an unknown kid) never turns into N simultaneous HTTP fetches.
+        // everyone else just awaits that winner's result. The acquire/cleanup is wrapped
+        // in `IO.uncancelable` with `guaranteeCase` so if the winning fiber is canceled
+        // mid-HTTP-fetch, `inflight` is cleared and `candidate` is completed instead of
+        // stranding all waiters (and every future caller) forever.
         private def singleFlightRefresh(now: Instant): IO[JWKSet] =
           Deferred[IO, Either[Throwable, JWKSet]].flatMap { candidate =>
-            inflight
-              .modify {
-                case Some(existing) => (Some(existing), existing)
-                case None           => (Some(candidate), candidate)
-              }
-              .flatMap { winner =>
-                if winner eq candidate then
-                  refresh(now).attempt
-                    .flatTap(result => inflight.set(None) *> candidate.complete(result).void)
-                    .flatMap(IO.fromEither)
-                else winner.get.flatMap(IO.fromEither)
-              }
+            IO.uncancelable { poll =>
+              inflight
+                .modify {
+                  case Some(existing) => (Some(existing), existing)
+                  case None           => (Some(candidate), candidate)
+                }
+                .flatMap { winner =>
+                  if winner eq candidate then
+                    poll(refresh(now)).attempt
+                      .guaranteeCase {
+                        case Outcome.Succeeded(io) =>
+                          io.flatMap(result =>
+                            inflight.set(None) *> candidate.complete(result).void
+                          )
+                        case Outcome.Errored(err) =>
+                          inflight.set(None) *> candidate.complete(Left(err)).void
+                        case Outcome.Canceled() =>
+                          inflight.set(None) *>
+                            candidate
+                              .complete(Left(new CancellationException("JWKS refresh canceled")))
+                              .void
+                      }
+                      .flatMap(IO.fromEither)
+                  else poll(winner.get).flatMap(IO.fromEither)
+                }
+            }
           }
 
         private def refresh(now: Instant): IO[JWKSet] =

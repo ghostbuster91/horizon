@@ -33,6 +33,7 @@ final case class SnapshotRow(
     repoName: String,
     cloneUrl: String,
     commitSha: String,
+    ref: String,
     toolName: String,
     toolVersion: String,
     indexedAt: Option[Instant],
@@ -63,6 +64,7 @@ object SnapshotResolver {
       repoName = row.repoName,
       cloneUrl = row.cloneUrl,
       commitSha = row.commitSha,
+      ref = row.ref,
       relativePath = document.relativePath,
       language = document.language,
       occurrenceBlobUri = document.occurrenceBlobUri

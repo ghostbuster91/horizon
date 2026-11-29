@@ -22,6 +22,7 @@ final case class DocumentHandle(
     repoName: String,
     cloneUrl: String,
     commitSha: String,
+    ref: String,
     relativePath: String,
     language: Option[String],
     occurrenceBlobUri: Option[String]
@@ -61,7 +62,7 @@ object DocumentResolver {
           .map(_.getOrElse(Nil)),
       references = args =>
         withOccurrenceAt(handle, env, args.line, args.character)((_, symbol) =>
-          symbol.references(SymbolReferencesArgs(args.first, args.after, scope = None))
+          symbol.references(SymbolReferencesArgs(args.first, args.after, args.scope))
         ).map(_.getOrElse(ReferencesResolver.empty))
     )
 
@@ -126,15 +127,26 @@ object DocumentResolver {
       contents: OccurrenceBlobContents,
       rawText: String
   ): Symbol = {
+    val origin = Some(
+      SymbolOrigin(handle.snapshotId, handle.repoId, handle.repoOrg, Some(handle.documentId))
+    )
     val handleFor = ScipSymbol.parse(rawText) match {
       case Right(_: ScipSymbol.Local) =>
-        contents.localSymbols
+        val info = contents.localSymbols
           .find(_.symbol == rawText)
-          .map(info =>
-            SymbolHandle.Local(info, contents.localSymbols, handle.repoId, Some(handle.snapshotId))
+          .getOrElse(
+            horizon.scip.index.SymbolInformation(
+              rawText,
+              0,
+              None,
+              Vector.empty,
+              None,
+              None,
+              Vector.empty
+            )
           )
-          .getOrElse(SymbolHandle.parseGlobal(rawText, handle.repoId, Some(handle.snapshotId)))
-      case _ => SymbolHandle.parseGlobal(rawText, handle.repoId, Some(handle.snapshotId))
+        SymbolHandle.Local(info, handle, contents)
+      case _ => SymbolHandle.parseGlobal(rawText, handle.repoId, origin)
     }
     SymbolResolver.build(handleFor, env)
   }
@@ -174,8 +186,10 @@ object DocumentResolver {
   private def contains(range: horizon.scip.index.ScipRange, line: Int, character: Int): Boolean = {
     val afterStart =
       line > range.startLine || (line == range.startLine && character >= range.startCharacter)
+    // SCIP ranges are 0-based and end-exclusive (notes §6, spec §6), so a cursor sitting
+    // on `endCharacter` belongs to whatever follows this token, not to this token.
     val beforeEnd =
-      line < range.endLine || (line == range.endLine && character <= range.endCharacter)
+      line < range.endLine || (line == range.endLine && character < range.endCharacter)
     afterStart && beforeEnd
   }
 

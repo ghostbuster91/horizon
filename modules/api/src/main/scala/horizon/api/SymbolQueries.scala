@@ -51,12 +51,12 @@ object LocationBuilder {
   */
 object SymbolQueries {
 
-  def allExactDefinitions(
-      symbolId: SymbolId,
+  def allDefinitions(
+      symbolKey: horizon.scip.Digest128,
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[Location]] =
     env.symbolDefinitionsDataSource
-      .query(SymbolDefinitionsRequest(symbolId))
+      .query(SymbolDefinitionsRequest(symbolKey))
       .flatMap(rows =>
         ZQuery
           .foreach(rows) { row =>
@@ -78,24 +78,26 @@ object SymbolQueries {
 
   def relationshipsOf(
       symbolId: SymbolId,
-      originatingSnapshot: Option[horizon.db.SnapshotId],
+      origin: Option[SymbolOrigin],
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[Relationship]] =
-    env.symbolRelationshipsDataSource.query(SymbolRelationshipsRequest(symbolId)).map { rows =>
-      rows.map { row =>
-        val (isRef, isImpl, isTypeDef, isDef) = unpackFlags(row.flags)
-        Relationship(
-          symbol = ZQuery.succeed(
-            SymbolResolver
-              .build(SymbolHandle.Global(row.hash, row.text, originatingSnapshot), env)
-          ),
-          isReference = isRef,
-          isImplementation = isImpl,
-          isTypeDefinition = isTypeDef,
-          isDefinition = isDef
-        )
+    env.symbolRelationshipsDataSource
+      .query(SymbolRelationshipsRequest(symbolId, origin.map(_.snapshotId)))
+      .map { rows =>
+        rows.map { row =>
+          val (isRef, isImpl, isTypeDef, isDef) = unpackFlags(row.flags)
+          Relationship(
+            symbol = ZQuery.succeed(
+              SymbolResolver
+                .build(SymbolHandle.Global(row.hash, row.text, origin), env)
+            ),
+            isReference = isRef,
+            isImplementation = isImpl,
+            isTypeDefinition = isTypeDef,
+            isDefinition = isDef
+          )
+        }
       }
-    }
 
   private def unpackFlags(flags: Int): (Boolean, Boolean, Boolean, Boolean) =
     ((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0)

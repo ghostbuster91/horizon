@@ -3,4 +3,5 @@ target/
 .bloop/
 .metals/
 .scala-build/
+.cellar/
 result

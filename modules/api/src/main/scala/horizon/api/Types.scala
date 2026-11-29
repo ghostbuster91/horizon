@@ -60,7 +60,7 @@ final case class FileReferenceGroup(repoOwner: String, repoName: String, path: S
 final case class ReferenceConnection(
     totalCount: Int,
     groups: List[FileReferenceGroup],
-    nodes: List[Location],
+    nodes: ZQuery[ViewerContext, Throwable, List[Location]],
     pageInfo: PageInfo
 )
 
@@ -102,7 +102,8 @@ final case class DocumentReferencesArgs(
     line: Int,
     character: Int,
     first: Option[Int],
-    after: Option[String]
+    after: Option[String],
+    scope: Option[GqlReferenceScope]
 )
 
 /** `Symbol.references`: the symbol is already known from how this `Symbol` value was
