@@ -8,8 +8,8 @@ import skunk.data.Arr
 import skunk.implicits.*
 
 import horizon.db.*
-import horizon.git.GitBlob
 import horizon.objects.{ObjectKeys, ObjectStore}
+import horizon.occurrence.SourceFacts
 import horizon.scip.{Digest128, RepoId}
 
 /** Every statement ingest writes, and nothing else.
@@ -115,10 +115,14 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       snapshot: SnapshotId,
       path: String,
       language: Option[String],
-      git: Option[GitBlob],
-      blobUri: Option[String]
+      facts: Option[SourceFacts],
+      blobUri: Option[String],
+      sourceUri: Option[String]
   ): IO[DocumentId] =
-    one(SnapshotWriterStatements.insertDocument, (snapshot, path, language, git, blobUri))
+    one(
+      SnapshotWriterStatements.insertDocument,
+      DocumentRow(snapshot, path, language, facts, blobUri, sourceUri)
+    )
 
   def insertDefinitions(rows: Vector[DefinitionRow]): IO[Int] =
     batched(rows)(chunk => run(SnapshotWriterStatements.insertDefinitions(chunk.size), chunk))
@@ -268,6 +272,18 @@ object SnapshotWriter {
     new SnapshotWriter(session, objects)
 }
 
+/** One `document` row. `facts` is null in the row when the index carried no text and the
+  * mirror had no such path (ADR 0014).
+  */
+final case class DocumentRow(
+    snapshot: SnapshotId,
+    path: String,
+    language: Option[String],
+    facts: Option[SourceFacts],
+    blobUri: Option[String],
+    sourceUri: Option[String]
+)
+
 private object SnapshotWriterStatements {
 
   private val repoEncoder: Encoder[RepoCoordinates] =
@@ -350,17 +366,24 @@ private object SnapshotWriterStatements {
            WHERE symbol_hash IN (${Codecs.digest128.list(size)})"""
       .query(Codecs.digest128 *: Codecs.symbolId)
 
-  private val documentEncoder
-      : Encoder[(SnapshotId, String, Option[String], Option[GitBlob], Option[String])] =
-    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt).contramap {
-      (snapshot, path, language, git, blobUri) =>
-        (snapshot, path, language, git.map(_.sha), git.map(_.lineCount), blobUri)
-    }
+  private val documentEncoder: Encoder[DocumentRow] =
+    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt *: text.opt)
+      .contramap { row =>
+        (
+          row.snapshot,
+          row.path,
+          row.language,
+          row.facts.map(_.gitBlobSha),
+          row.facts.map(_.lineCount),
+          row.blobUri,
+          row.sourceUri
+        )
+      }
 
-  val insertDocument
-      : Query[(SnapshotId, String, Option[String], Option[GitBlob], Option[String]), DocumentId] =
+  val insertDocument: Query[DocumentRow, DocumentId] =
     sql"""INSERT INTO document
-            (snapshot_id, relative_path, language, git_blob_sha, line_count, occurrence_blob_uri)
+            (snapshot_id, relative_path, language, git_blob_sha, line_count,
+             occurrence_blob_uri, source_uri)
           VALUES ($documentEncoder)
           RETURNING id""".query(Codecs.documentId)
 

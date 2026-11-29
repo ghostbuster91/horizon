@@ -37,6 +37,9 @@ final case class GcReport(
     branchHeadDropped: Int,
     releaseDropped: Int,
     failedDropped: Int,
+    /** Objects deleted under the dropped snapshots' prefixes: occurrence blobs and, since
+      * ADR 0014, source texts.
+      */
     blobsDeleted: Int,
     uploadsAbandoned: Int,
     oauthAttemptsDeleted: Int,

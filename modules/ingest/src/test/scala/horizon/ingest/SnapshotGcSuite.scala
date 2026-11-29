@@ -61,7 +61,8 @@ object SnapshotGcSuite extends SimpleIOSuite {
       val droppedIds   = List(mainIds(0), mainIds(1), featIds(0))
       expect.all(
         report.branchHeadDropped == 3,
-        report.blobsDeleted == 3 * sampleDocs.size,
+        // Two objects per document: its occurrence blob and its source text (ADR 0014).
+        report.blobsDeleted == 3 * 2 * sampleDocs.size,
         surviving == expectedKept,
         droppedIds.forall(id => !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value)))),
         expectedKept.forall(id => keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value))))
@@ -101,7 +102,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
       keys      <- harness.objects.keys
     } yield expect.all(
       report.failedDropped == 1,
-      report.blobsDeleted == sampleDocs.size,
+      report.blobsDeleted == 2 * sampleDocs.size,
       surviving == List(freshId),
       !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(oldId.value))),
       keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(freshId.value)))

@@ -43,6 +43,8 @@ final case class IngestSummary(
     postings: Int,
     relationships: Int,
     blobs: Int,
+    /** Documents whose source text was stored (ADR 0014). */
+    sources: Int,
     warnings: Int,
     sentinelRatio: Double
 )

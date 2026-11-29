@@ -6,6 +6,7 @@ import skunk.implicits.*
 import weaver.IOSuite
 
 import horizon.db.*
+import horizon.occurrence.SourceText
 import horizon.scip.index.{ScipDocument, ScipOccurrence}
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
@@ -96,20 +97,54 @@ object SnapshotIngestSuite extends IOSuite {
     )
   }
 
-  test("every document becomes a row, with its blob and its git blob sha") { ingested =>
-    val (harness, summary) = (ingested.harness, ingested.summary)
-    for {
-      documents <- harness.count("document")
-      withBlob  <- harness.count("document WHERE occurrence_blob_uri IS NOT NULL")
-      withSha   <- harness.count("document WHERE git_blob_sha IS NOT NULL")
-      blobs     <- harness.objects.keys
-    } yield expect.all(
-      summary.documents == 26,
-      documents == 26L,
-      withBlob == 26L,
-      withSha == 26L,
-      blobs.size == 26
-    )
+  test("every document becomes a row, with its blob, its source text and its git blob sha") {
+    ingested =>
+      val (harness, summary) = (ingested.harness, ingested.summary)
+      for {
+        documents  <- harness.count("document")
+        withBlob   <- harness.count("document WHERE occurrence_blob_uri IS NOT NULL")
+        withSource <- harness.count("document WHERE source_uri IS NOT NULL")
+        withSha    <- harness.count("document WHERE git_blob_sha IS NOT NULL")
+        keys       <- harness.objects.keys
+      } yield expect.all(
+        summary.documents == 26,
+        summary.sources == 26,
+        documents == 26L,
+        withBlob == 26L,
+        withSource == 26L,
+        withSha == 26L,
+        keys.count(_.contains("/occurrences/")) == 26,
+        keys.count(_.contains("/sources/")) == 26,
+        keys.size == 52
+      )
+  }
+
+  test("the stored source is the document's text, and the sha and line count come from it") {
+    ingested =>
+      // ADR 0014: the index's text is the file. The git blob sha and line count are
+      // computed from it, not read from the mirror, which in this suite is a double whose
+      // answers are derived from the path and would not match.
+      val methods = index.documents
+        .find(_.relativePath.endsWith("minimized/Methods.java"))
+        .getOrElse(unexpected("no Methods.java in the fixture"))
+      val source = methods.text.getOrElse(unexpected("the fixture carries text"))
+      for {
+        row <- ingested.harness.one(
+                 sql"""SELECT source_uri, git_blob_sha, line_count FROM document
+                       WHERE relative_path LIKE '%minimized/Methods.java'"""
+                   .query(text.opt *: text.opt *: int4.opt)
+               )
+        (uri, sha, lines) = row
+        stored           <- ingested.harness.objects.sourceAt(uri.getOrElse(unexpected("no source_uri")))
+      } yield {
+        val expected = SourceText.factsOf(source)
+        expect.all(
+          stored == source,
+          sha.contains(expected.gitBlobSha),
+          lines.contains(expected.lineCount),
+          lines.contains(source.count(_ == '\n'))
+        )
+      }
   }
 
   test("a stored blob decodes to the occurrences of its document") { ingested =>
@@ -351,31 +386,63 @@ object SnapshotIngestSuite extends IOSuite {
     }
   }
 
-  test("a path the mirror does not have is a warning, not a failure") {
-    // Spec §4: it usually means the index was built from a dirty tree, and everything
-    // except file contents still works — so the snapshot must still go ready. Its own
-    // database, because it is the one case that changes what ingest writes.
-    val missing = index.documents.head.relativePath
+  test("a document with no text anywhere is a warning, not a failure") {
+    // ADR 0014: the CLI could not find the file, or the upload bypassed it, and everything
+    // except the file's text still works — so the snapshot must still go ready. Its own
+    // database, because it is a case that changes what ingest writes.
+    val missing   = index.documents.head.relativePath
+    val documents =
+      index.documents.map(d => if d.relativePath == missing then d.copy(text = None) else d)
     for {
       harness <- IngestHarness.create("ingest_dirty")
       summary <- harness.ingest(
                    IngestHarness.request(name = "dirty"),
-                   index.documents,
+                   documents,
                    GitMissing(missing)
                  )
       status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
       warnings <- harness.query(sql"SELECT kind, detail FROM snapshot_warning".query(text *: text))
       noSha    <- harness.count("document WHERE git_blob_sha IS NULL")
+      noSource <- harness.count("document WHERE source_uri IS NULL")
     } yield expect.all(
       summary.warnings == 1,
+      summary.sources == 25,
       status == SnapshotStatus.Ready,
-      warnings.map(_._1) == List("missing_git_blob"),
+      warnings.map(_._1) == List("missing_source_text"),
       warnings.head._2.contains(missing),
-      noSha == 1L
+      noSha == 1L,
+      noSource == 1L
     )
   }
 
-  test("a release snapshot writes definitions only: no blobs, no postings, no consumed packages") {
+  test("a document with no text falls back to the mirror, without a warning") {
+    // An upload from a CLI that predates ADR 0014: the mirror still has the file, so the
+    // API can still show it, and the row records the mirror's sha.
+    val stripped  = index.documents.head.relativePath
+    val documents =
+      index.documents.map(d => if d.relativePath == stripped then d.copy(text = None) else d)
+    for {
+      harness <- IngestHarness.create("ingest_mirror_fallback")
+      summary <- harness.ingest(IngestHarness.request(name = "fallback"), documents)
+      rows    <- harness.query(
+                sql"SELECT relative_path, source_uri, git_blob_sha FROM document"
+                  .query(text *: text.opt *: text.opt)
+              )
+      mirror <- GitHasEverything.blob(stripped)
+    } yield {
+      val (_, sourceUri, sha) = rows.find(_._1 == stripped).getOrElse(unexpected("no row"))
+      expect.all(
+        summary.warnings == 0,
+        summary.sources == 25,
+        sourceUri.isEmpty,
+        sha == mirror.map(_.sha)
+      )
+    }
+  }
+
+  test(
+    "a release snapshot writes definitions and text only: no blobs, no postings, no consumed packages"
+  ) {
     for {
       harness <- IngestHarness.create("ingest_release")
       summary <- harness.ingest(
@@ -390,16 +457,21 @@ object SnapshotIngestSuite extends IOSuite {
       postings    <- harness.count("symbol_document")
       consumed    <- harness.count("package_consumed_by")
       withBlob    <- harness.count("document WHERE occurrence_blob_uri IS NOT NULL")
-      blobs       <- harness.objects.keys
+      withSource  <- harness.count("document WHERE source_uri IS NOT NULL")
+      keys        <- harness.objects.keys
     } yield expect.all(
       summary.definitions == globalDefinitions,
       summary.postings == 0,
       summary.blobs == 0,
+      // ADR 0014: a release keeps its text, because an exact jump lands in it.
+      summary.sources == 26,
       definitions == globalDefinitions.toLong,
       postings == 0L,
       consumed == 0L,
       withBlob == 0L,
-      blobs.isEmpty
+      withSource == 26L,
+      keys.size == 26,
+      keys.forall(_.contains("/sources/"))
     )
   }
 }

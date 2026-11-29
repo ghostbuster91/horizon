@@ -58,4 +58,10 @@ object ObjectKeys {
     */
   def occurrenceBlob(snapshotId: Long, relativePath: String): String =
     s"${snapshotPrefix(snapshotId)}occurrences/$relativePath.hzob"
+
+  /** One document's source text, a zstd frame (ADR 0014). Under the snapshot's prefix
+    * like its occurrence blob, so retention deletes both with one prefix delete.
+    */
+  def sourceText(snapshotId: Long, relativePath: String): String =
+    s"${snapshotPrefix(snapshotId)}sources/$relativePath.zst"
 }

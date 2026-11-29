@@ -89,7 +89,19 @@ missing or refused.
   - non-UTF-8 bytes;
   - the uploaded size equals the rewritten file.
 
-## Phase 3: Ingest stores text
+## Phase 3: Ingest stores text (done 2026-11-30)
+
+Differences from the outline below:
+
+- `SourceText` stores a plain zstd frame with no Horizon header. Text has no format to
+  version, and the frame's own magic number and content size are enough to check before
+  decompressing.
+- The facts it derives are `SourceFacts`, in `occurrence-blob`, so the write path no
+  longer needs `GitBlob`.
+- `GcReport.blobsDeleted` now counts source objects too, because they are deleted by the
+  same prefix delete.
+- The worker's progress test now watches source writes instead of `git.blob` calls,
+  which ingest no longer makes when a document has text.
 
 - Migration `V6__document_source.sql`: `ALTER TABLE document ADD COLUMN source_uri
   text`, with a comment pointing at ADR 0014. Rewrite the `git_blob_sha` column comment

@@ -54,8 +54,8 @@ object StorageClaimsSuite extends SimpleIOSuite {
   pureTest("the blob is a fraction of the document it came from") {
     // End to end: what one document costs in object storage versus what the indexer
     // emitted for it. Compared against the SCIP document *without* its embedded source
-    // text, because Horizon never stores that (notes §4) and including it would flatter
-    // the format for free.
+    // text, because the text is stored as its own object (`SourceText`, ADR 0014), not in
+    // the blob, and including it would flatter the format for free.
     val largest = contents.maxBy(_.occurrences.size)
     val blob    = OccurrenceBlob.encode(largest)
     val body    = OccurrenceBlob.body(largest)

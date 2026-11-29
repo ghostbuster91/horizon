@@ -1,13 +1,14 @@
 package horizon.ingest
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import fs2.Stream
 import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.git.GitSnapshot
 import horizon.objects.{ObjectKeys, ObjectStore}
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceFacts, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
 
@@ -89,6 +90,7 @@ final class SnapshotIngest private (
       postings = tally.postings,
       relationships = tally.relationships,
       blobs = tally.blobs,
+      sources = tally.sources,
       warnings = tally.warnings,
       sentinelRatio = tally.sentinelRatio
     )
@@ -96,9 +98,10 @@ final class SnapshotIngest private (
 
   /** One document, in one transaction.
     *
-    * Order matters in one place: the blob is written to object storage *before* the
-    * `document` row that names it. A blob nobody references is garbage the retention pass
-    * can collect; a row pointing at a blob that does not exist is a file that fails to open.
+    * Order matters in one place: the occurrence blob and the source text are written to
+    * object storage *before* the `document` row that names them. An object nobody
+    * references is garbage the retention pass can collect; a row pointing at an object
+    * that does not exist is a file that fails to open.
     */
   private def writeDocument(
       writer: SnapshotWriter,
@@ -117,16 +120,18 @@ final class SnapshotIngest private (
     val parsed = ParsedDocument.of(document, repo)
 
     for {
-      blobUri <- storeBlob(request.kind, snapshot, document)
-      gitBlob <- git.blob(document.relativePath)
-      tally   <- writer.transact {
+      blobUri   <- storeBlob(request.kind, snapshot, document)
+      sourceUri <- document.text.traverse(storeSource(snapshot, document.relativePath, _))
+      facts     <- factsOf(git, document)
+      tally     <- writer.transact {
                  for {
                    documentId <- writer.insertDocument(
                                    snapshot,
                                    document.relativePath,
                                    document.language,
-                                   gitBlob,
-                                   blobUri
+                                   facts,
+                                   blobUri,
+                                   sourceUri
                                  )
                    ids        <- writer.internSymbols(parsed.symbolRows)
                    definitions = parsed.definitionRows(snapshot, documentId, ids)
@@ -144,6 +149,7 @@ final class SnapshotIngest private (
                    postings = postings.size,
                    relationships = relationships.size,
                    blobs = if blobUri.isDefined then 1 else 0,
+                   sources = if sourceUri.isDefined then 1 else 0,
                    warnings = 0,
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
@@ -151,18 +157,38 @@ final class SnapshotIngest private (
                    consumed = parsed.consumed
                  )
                }
-      // A path the mirror does not have is a warning, not a failure (spec §4): it usually
-      // means the index was built from a dirty tree, and everything except file contents
-      // still works.
-      _ <- IO.whenA(gitBlob.isEmpty) {
+      // A file with no contents is a warning, not a failure (ADR 0014): the CLI could not
+      // find it in the checkout, or the upload did not go through the CLI, and everything
+      // except the file's text still works.
+      _ <- IO.whenA(facts.isEmpty) {
              writer.warn(
                snapshot,
-               "missing_git_blob",
-               s"${document.relativePath} is not in the mirror at ${request.commitSha}"
+               "missing_source_text",
+               s"${document.relativePath} has no source text: the index carried none, and the " +
+                 s"mirror does not have it at ${request.commitSha}"
              )
            }
-    } yield if gitBlob.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
+    } yield if facts.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
   }
+
+  /** The text the index carried when it has some; the mirror's blob otherwise, for an
+    * upload from a CLI that predates ADR 0014. The mirror is not even asked when the text
+    * is there, so an index that comes through the current CLI never needs it.
+    */
+  private def factsOf(git: GitSnapshot[IO], document: ScipDocument): IO[Option[SourceFacts]] =
+    document.text match {
+      case Some(text) => IO.pure(Some(SourceText.factsOf(text)))
+      case None       =>
+        git.blob(document.relativePath).map(_.map(blob => SourceFacts(blob.sha, blob.lineCount)))
+    }
+
+  /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
+    * where an exact cross-repo jump lands (spec §2), and the file has to show.
+    */
+  private def storeSource(snapshot: SnapshotId, path: String, text: String): IO[String] =
+    objects
+      .put(ObjectKeys.sourceText(snapshot.value, path), SourceText.encode(text))
+      .map(_.render)
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
     * dropping the bulk is what makes a release cheap enough to keep forever.
@@ -240,6 +266,7 @@ private final case class Tally(
     postings: Int = 0,
     relationships: Int = 0,
     blobs: Int = 0,
+    sources: Int = 0,
     warnings: Int = 0,
     ownDefinitions: Int = 0,
     sentinelDefinitions: Int = 0,
@@ -271,6 +298,7 @@ private object Tally {
         postings = left.postings + right.postings,
         relationships = left.relationships + right.relationships,
         blobs = left.blobs + right.blobs,
+        sources = left.sources + right.sources,
         warnings = left.warnings + right.warnings,
         ownDefinitions = left.ownDefinitions + right.ownDefinitions,
         sentinelDefinitions = left.sentinelDefinitions + right.sentinelDefinitions,

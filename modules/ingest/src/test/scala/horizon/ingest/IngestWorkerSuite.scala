@@ -9,8 +9,8 @@ import skunk.implicits.*
 import weaver.SimpleIOSuite
 
 import horizon.db.*
-import horizon.git.{GitBlob, GitError, GitException, GitMirrors, GitSnapshot, MirrorRepo}
-import horizon.objects.{ObjectKeys, RawUploadRetention}
+import horizon.git.{GitError, GitException, GitMirrors, GitSnapshot, MirrorRepo}
+import horizon.objects.{ObjectKeys, ObjectStore, RawUploadRetention}
 import horizon.scip.index.Fixtures
 
 /** End to end: a worker claiming a real job, over a real database, with the real
@@ -96,25 +96,24 @@ object IngestWorkerSuite extends SimpleIOSuite {
       _              <- enqueue(harness, "4" * 40)
       seenCalls      <- Ref.of[IO, Int](0)
       observedMidRun <- Ref.of[IO, Option[(String, Int)]](None)
-      observingGit    = new GitSnapshot[IO] {
-                       override def blob(path: String): IO[Option[GitBlob]] =
-                         seenCalls.updateAndGet(_ + 1).flatMap { n =>
-                           val probe =
-                             if n == 15 then
-                               harness
-                                 .one(
-                                   sql"SELECT status, documents_ingested FROM ingest_job"
-                                     .query(text *: int4)
-                                 )
-                                 .flatMap(row => observedMidRun.set(Some(row)))
-                             else IO.unit
-                           probe *> GitHasEverything.blob(path)
-                         }
-
-                       override def contents(path: String): IO[Option[ByteVector]] =
-                         GitHasEverything.contents(path)
-                     }
-      claimed <- run(harness, TestGitMirrors.always(observingGit))
+      // One source text is stored per document (ADR 0014), so the 15th is mid-run.
+      observing = ObservingObjectStore(
+                    harness.objects,
+                    key =>
+                      IO.whenA(key.contains("/sources/")) {
+                        seenCalls.updateAndGet(_ + 1).flatMap { n =>
+                          IO.whenA(n == 15) {
+                            harness
+                              .one(
+                                sql"SELECT status, documents_ingested FROM ingest_job"
+                                  .query(text *: int4)
+                              )
+                              .flatMap(row => observedMidRun.set(Some(row)))
+                          }
+                        }
+                      }
+                  )
+      claimed <- run(harness, TestGitMirrors.always(GitHasEverything), Some(observing))
       midRun  <- observedMidRun.get
       finalN  <- harness.one(sql"SELECT documents_ingested FROM ingest_job".query(int4))
     } yield expect.all(
@@ -151,10 +150,18 @@ object IngestWorkerSuite extends SimpleIOSuite {
     } yield expect.all(row._1 == "queued", row._2 == 0, row._3.isEmpty)
   }
 
-  private def run(harness: IngestHarness, git: horizon.git.GitMirrors[IO]): IO[Boolean] =
+  private def run(
+      harness: IngestHarness,
+      git: horizon.git.GitMirrors[IO],
+      objects: Option[ObjectStore[IO]] = None
+  ): IO[Boolean] =
     Sessions
       .pooled(harness.database.config)
-      .use(sessions => IngestWorker.instance(sessions, harness.objects, git, "worker-1").runOnce)
+      .use(sessions =>
+        IngestWorker
+          .instance(sessions, objects.getOrElse(harness.objects), git, "worker-1")
+          .runOnce
+      )
 
   private def enqueue(harness: IngestHarness, commitSha: String): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>

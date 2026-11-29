@@ -31,8 +31,8 @@ final case class ScipDocument(
       * in the rest from the CI checkout with [[ScipTextFill]] (ADR 0014), so an index
       * that came through the CLI has it for every file that was on disk.
       *
-      * Until ingest stores it (ADR 0014, phase 3), contents still come from the git
-      * mirror and this is unused.
+      * Ingest stores it as the document's source object, and computes `git_blob_sha` and
+      * `line_count` from it; the git mirror is only consulted when it is absent.
       *
       * An empty string is indistinguishable from an absent one in proto3, so an empty
       * source file reads as [[None]], the same as a file whose text is missing.
