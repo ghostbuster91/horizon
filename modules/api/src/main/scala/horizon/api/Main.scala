@@ -115,6 +115,8 @@ object Main extends IOApp {
       .useForever
   }
 
+  private val MaxResponseHeaderBytes: Int = 64 * 1024
+
   private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], GitMirrors[IO], Client[IO])
 
   private def resources(config: ApiConfig)(using runtime: IORuntime): Resource[IO, AppResources] =
@@ -137,6 +139,11 @@ object Main extends IOApp {
       pool    <- Sessions.pooled(config.db)
       objects <- S3ObjectStore.instance(config.s3)
       git     <- Resource.eval(GitMirrors.instance(config.mirrorRoot, config.gitCredentials))
-      client  <- EmberClientBuilder.default[IO].build
+      // github.com's OAuth token response carries more than Ember's default 4 KiB of
+      // headers (CSP and friends); at the default, every login failed at the code exchange.
+      client <- EmberClientBuilder
+                  .default[IO]
+                  .withMaxResponseHeaderSize(MaxResponseHeaderBytes)
+                  .build
     } yield (pool, objects, git, client)
 }

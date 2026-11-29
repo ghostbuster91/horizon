@@ -43,7 +43,9 @@ object Main
   }
 
   private def runUpload(options: UploadOptions): IO[ExitCode] =
-    EmberClientBuilder.default[IO].build.use { httpClient =>
+    // GitHub's endpoints (the Actions OIDC token service included) can answer with more
+    // than Ember's default 4 KiB of headers.
+    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
       val uploader = UploadClient.instance(httpClient)
       val endpoint = UploadClient.graphqlEndpoint(options.url)
       for {
