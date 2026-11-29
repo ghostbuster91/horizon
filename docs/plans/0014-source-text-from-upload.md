@@ -55,7 +55,18 @@ gives back identical bytes, and filling from the checkouts gives every document 
     text set;
   - pre-existing text is never overwritten.
 
-## Phase 2: `horizon upload` fills text
+## Phase 2: `horizon upload` fills text (done 2026-11-30)
+
+`CheckoutSources` (the restricted lookup) and `IndexFill` (the temporary filled index),
+used by `Main.runUpload`. Two additions to the original plan:
+
+- When `project_root` does not exist on the uploading machine (the index was built in a
+  container), paths resolve against the source root instead.
+- A source root that does not exist fails the upload, because it is a misconfigured
+  step rather than a missing file.
+
+A real `horizon upload` of the zinc index filled 197 documents and kept 231, with none
+missing or refused.
 
 - In `UploadClient.upload`, before `Files.size`:
   - rewrite `indexPath` into a temporary file (fs2 `Files.tempFile`, a `Resource`);

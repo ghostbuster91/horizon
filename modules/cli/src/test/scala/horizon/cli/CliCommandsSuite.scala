@@ -81,6 +81,35 @@ object CliCommandsSuite extends SimpleIOSuite {
     )
   }
 
+  pureTest("upload fills in source text by default, from --source-root when given") {
+    def parse(extra: String*) =
+      CliCommands.command.parse(
+        List(
+          "upload",
+          "--url",
+          "https://horizon.example.com",
+          "--index",
+          "index.scip",
+          "--repo",
+          "acme/widgets",
+          "--clone-url",
+          "https://ghe.example.com/acme/widgets.git",
+          "--commit",
+          validSha,
+          "--ref",
+          "refs/heads/main"
+        ) ++ extra
+      )
+    def options(parsed: Either[?, CliCommand]) =
+      parsed.toOption.collect { case CliCommand.Upload(opts) => (opts.fillText, opts.sourceRoot) }
+    expect.same(Some((true, None)), options(parse())) and
+      expect.same(
+        Some((true, Some(fs2.io.file.Path("/work/repo")))),
+        options(parse("--source-root", "/work/repo"))
+      ) and
+      expect.same(Some((false, None)), options(parse("--no-fill-text")))
+  }
+
   pureTest("upload command falls back to CI environment variables") {
     val env = Map(
       "HORIZON_URL"          -> "https://horizon.example.com",

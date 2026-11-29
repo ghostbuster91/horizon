@@ -1,9 +1,11 @@
 package horizon.cli
 
 import cats.effect.std.Console
-import cats.effect.{Clock, ExitCode, IO}
+import cats.effect.{Clock, ExitCode, IO, Resource}
+import cats.syntax.all.*
 import com.monovore.decline.Opts
 import com.monovore.decline.effect.CommandIOApp
+import fs2.io.file.Path
 import org.http4s.Uri
 import org.http4s.ember.client.EmberClientBuilder
 
@@ -57,22 +59,24 @@ object Main
       val endpoint = UploadClient.graphqlEndpoint(options.url)
       for {
         token <- resolveUploadToken(options, ActionsOidcClient.instance(httpClient))
-        job   <- uploader.upload(
-                 UploadRequest(
-                   endpoint = endpoint,
-                   bearerToken = token,
-                   indexPath = options.indexPath,
-                   org = options.repo.org,
-                   name = options.repo.name,
-                   cloneUrl = options.cloneUrl,
-                   defaultBranch = options.defaultBranch,
-                   visibility = options.visibility,
-                   commitSha = options.commitSha,
-                   ref = options.ref,
-                   kind = options.kind,
-                   toolName = options.toolName
+        job   <- uploadable(options).use { indexPath =>
+                 uploader.upload(
+                   UploadRequest(
+                     endpoint = endpoint,
+                     bearerToken = token,
+                     indexPath = indexPath,
+                     org = options.repo.org,
+                     name = options.repo.name,
+                     cloneUrl = options.cloneUrl,
+                     defaultBranch = options.defaultBranch,
+                     visibility = options.visibility,
+                     commitSha = options.commitSha,
+                     ref = options.ref,
+                     kind = options.kind,
+                     toolName = options.toolName
+                   )
                  )
-               )
+               }
         _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
         exit <-
           if !options.waitForReady then IO.pure(ExitCode.Success)
@@ -100,6 +104,20 @@ object Main
               }
       } yield exit
     }
+
+  /** The index to send: filled in from the checkout (ADR 0014) unless `--no-fill-text`.
+    * The report goes to stderr, where CI logs keep it next to the upload's own output.
+    */
+  private def uploadable(options: UploadOptions): Resource[IO, Path] =
+    if !options.fillText then Resource.pure(options.indexPath)
+    else
+      for {
+        root           <- Resource.eval(options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure))
+        sources        <- Resource.eval(CheckoutSources.instance(root))
+        filled         <- IndexFill.filled(options.indexPath, sources)
+        (path, summary) = filled
+        _              <- Resource.eval(IndexFill.describe(summary).traverse_(Console[IO].errorln(_)))
+      } yield path
 
   private def resolveUploadToken(
       options: UploadOptions,

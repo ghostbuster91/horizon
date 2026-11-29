@@ -53,7 +53,12 @@ final case class UploadOptions(
     oidcAudience: String,
     waitForReady: Boolean,
     pollInterval: FiniteDuration,
-    waitTimeout: FiniteDuration
+    waitTimeout: FiniteDuration,
+    /** Where `Document.text` is filled in from (ADR 0014); `None` means the git top level
+      * of the working directory.
+      */
+    sourceRoot: Option[Path],
+    fillText: Boolean
 )
 
 final case class RegisterRepoOptions(
@@ -221,6 +226,21 @@ object CliCommands {
             help = "Maximum wait duration when --wait is set."
           )
           .withDefault(15.minutes)
+      val sourceRoot =
+        Opts
+          .option[Path](
+            "source-root",
+            help = "Checkout to fill in missing source text from (default: the git top level " +
+              "of the working directory). Files outside it are never read."
+          )
+          .orNone
+      val noFillText =
+        Opts
+          .flag(
+            "no-fill-text",
+            help = "Upload the index as the indexer wrote it, without filling in source text."
+          )
+          .orFalse
 
       val core =
         (
@@ -236,11 +256,13 @@ object CliCommands {
           toolName
         ).tupled
       val authAndWait = (token, oidcAudience, waitForReady, pollInterval, waitTimeout).tupled
+      val sources     = (sourceRoot, noFillText).tupled
 
-      (core, authAndWait).mapN {
+      (core, authAndWait, sources).mapN {
         case (
               (u, idx, rp, clone, branch, vis, sha, rf, maybeKind, tool),
-              (tok, aud, waitFlag, poll, timeout)
+              (tok, aud, waitFlag, poll, timeout),
+              (root, noFill)
             ) =>
           val resolvedKind =
             maybeKind.getOrElse(
@@ -262,7 +284,9 @@ object CliCommands {
               oidcAudience = aud,
               waitForReady = waitFlag,
               pollInterval = poll,
-              waitTimeout = timeout
+              waitTimeout = timeout,
+              sourceRoot = root,
+              fillText = !noFill
             )
           )
       }
