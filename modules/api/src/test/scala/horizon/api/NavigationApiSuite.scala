@@ -111,6 +111,7 @@ object NavigationApiSuite extends SimpleIOSuite {
             .Client[IO](_ => Resource.eval(IO.raiseError(new UnsupportedOperationException))),
           GheOAuthConfig(
             host = org.http4s.Uri.unsafeFromString("https://ghe.example.com"),
+            apiBase = org.http4s.Uri.unsafeFromString("https://ghe.example.com/api/v3"),
             clientId = "c",
             clientSecret = "s",
             redirectUri = org.http4s.Uri.unsafeFromString("https://horizon.example.com/callback"),

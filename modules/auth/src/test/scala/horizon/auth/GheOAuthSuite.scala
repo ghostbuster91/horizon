@@ -18,6 +18,7 @@ object GheOAuthSuite extends SimpleIOSuite {
 
   private val config = GheOAuthConfig(
     host = Uri.unsafeFromString("https://ghe.example.com"),
+    apiBase = Uri.unsafeFromString("https://ghe.example.com/api/v3"),
     clientId = "client-123",
     clientSecret = "secret-xyz",
     redirectUri = Uri.unsafeFromString("https://horizon.example.com/callback"),
@@ -95,5 +96,36 @@ object GheOAuthSuite extends SimpleIOSuite {
     GheOAuth.instance(Client.fromHttpApp(app), config).fetchViewer("my-secret-token").map { viewer =>
       expect.same("x", viewer.login)
     }
+  }
+
+  test("github.com splits OAuth and the API across hosts: /user goes to apiBase, not host") {
+    val dotCom = config.copy(
+      host = Uri.unsafeFromString("https://github.com"),
+      apiBase = Uri.unsafeFromString("https://api.github.com")
+    )
+    val app = HttpApp[IO] { req =>
+      IO.pure {
+        if req.uri.renderString == "https://api.github.com/user" then
+          Response[IO](Status.Ok).withEntity(Json.obj("id" -> 7L.asJson, "login" -> "dc".asJson))
+        else Response[IO](Status.NotFound)
+      }
+    }
+    val oauth = GheOAuth.instance(Client.fromHttpApp(app), dotCom)
+    oauth.fetchViewer("t").map { viewer =>
+      expect.all(
+        viewer.login == "dc",
+        oauth
+          .authorizeUrl("s", "c")
+          .renderString
+          .startsWith("https://github.com/login/oauth/authorize")
+      )
+    }
+  }
+
+  pureTest("self-hosted GHE serves its API under /api/v3 on the same host") {
+    expect.same(
+      "https://ghe.example.com/api/v3/user",
+      config.copy(apiBase = GheOAuthConfig.selfHostedApiBase(config.host)).userEndpoint.renderString
+    )
   }
 }

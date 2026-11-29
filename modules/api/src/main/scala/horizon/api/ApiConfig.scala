@@ -94,14 +94,24 @@ object ApiConfig {
       env("HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS").as[Int].default(30)
     ).parMapN(S3Config.apply)
 
-  private def gheOAuthConfig: ConfigValue[Effect, GheOAuthConfig] =
+  // HORIZON_GHE_API_BASE defaults to self-hosted GHE's `<host>/api/v3`; github.com needs
+  // it set to `https://api.github.com`, since it serves the API off a different host.
+  private def gheHostAndApiBase: ConfigValue[Effect, (Uri, Uri)] =
     (
       env("HORIZON_GHE_HOST").map(uri),
+      env("HORIZON_GHE_API_BASE").map(uri).option
+    ).parMapN((host, apiBase) => (host, apiBase.getOrElse(GheOAuthConfig.selfHostedApiBase(host))))
+
+  private def gheOAuthConfig: ConfigValue[Effect, GheOAuthConfig] =
+    (
+      gheHostAndApiBase,
       env("HORIZON_GHE_OAUTH_CLIENT_ID"),
       env("HORIZON_GHE_OAUTH_CLIENT_SECRET").secret.map(_.value),
       env("HORIZON_GHE_OAUTH_REDIRECT_URI").map(uri),
       env("HORIZON_GHE_OAUTH_SCOPES").default("read:user,read:org,repo").map(_.split(',').toList)
-    ).parMapN(GheOAuthConfig.apply)
+    ).parMapN { case ((host, apiBase), clientId, clientSecret, redirectUri, scopes) =>
+      GheOAuthConfig(host, apiBase, clientId, clientSecret, redirectUri, scopes)
+    }
 
   private def gheActionsOidcConfig: ConfigValue[Effect, GheActionsOidcConfig] =
     (

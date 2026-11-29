@@ -92,6 +92,7 @@ object ApiHarness {
 
   private val OAuthConfig = GheOAuthConfig(
     host = org.http4s.Uri.unsafeFromString("https://ghe.example.com"),
+    apiBase = org.http4s.Uri.unsafeFromString("https://ghe.example.com/api/v3"),
     clientId = "test-client",
     clientSecret = "test-secret",
     redirectUri = org.http4s.Uri.unsafeFromString("https://horizon.example.com/callback"),

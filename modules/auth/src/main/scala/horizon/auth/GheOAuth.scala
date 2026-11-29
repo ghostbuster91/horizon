@@ -12,12 +12,14 @@ import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request,
 /** Where to find GHE's OAuth endpoints and how to identify as this application (spec §5:
   * "OAuth 2.0 authorization code + PKCE against the GHE instance").
   *
-  * `host` is the GHE instance's own origin, not github.com's — self-hosted GHE serves
-  * both the OAuth flow (`/login/oauth/...`) and the REST API (`/api/v3/...`) off the one
-  * host, unlike github.com, which splits them across `github.com` and `api.github.com`.
+  * `host` serves the OAuth flow (`/login/oauth/...`); `apiBase` serves the REST API. They
+  * are separate because the two deployments disagree on where the API lives: self-hosted
+  * GHE serves it off the same host under `/api/v3` ([[GheOAuthConfig.selfHostedApiBase]]),
+  * while github.com splits it out onto `https://api.github.com`, with no path prefix.
   */
 final case class GheOAuthConfig(
     host: Uri,
+    apiBase: Uri,
     clientId: String,
     clientSecret: String,
     redirectUri: Uri,
@@ -26,7 +28,13 @@ final case class GheOAuthConfig(
 ) {
   def authorizeEndpoint: Uri = host / "login" / "oauth" / "authorize"
   def tokenEndpoint: Uri     = host / "login" / "oauth" / "access_token"
-  def userEndpoint: Uri      = host / "api" / "v3" / "user"
+  def userEndpoint: Uri      = apiBase / "user"
+}
+
+object GheOAuthConfig {
+
+  /** Where a self-hosted GHE instance at `host` serves its REST API. */
+  def selfHostedApiBase(host: Uri): Uri = host / "api" / "v3"
 }
 
 final case class GheTokenResponse(accessToken: String, tokenType: String, scope: String)
