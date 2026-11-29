@@ -2,6 +2,8 @@ package horizon.api
 
 import java.util.regex.Pattern
 
+import scala.util.chaining.*
+
 import cats.effect.{IO, Resource}
 import io.circe.Decoder
 import org.scip_code.scip as wire
@@ -103,10 +105,22 @@ object CrossRepoFixture {
 
     def lineCount: Int = lines.size
 
+    /** Each definition also gets the `SymbolInformation` scip-java emits for it, named
+      * after its token — what symbol search and hover's `displayName` read.
+      */
     private[CrossRepoFixture] def toWire: wire.Document =
       mentions
+        .filter(_.isDefinition)
         .foldLeft(wire.Document.newBuilder.setRelativePath(path).setLanguage("java")) {
           (builder, mention) =>
+            builder.addSymbols(
+              wire.SymbolInformation.newBuilder
+                .setSymbol(mention.symbol)
+                .setDisplayName(mention.token)
+            )
+        }
+        .pipe(withSymbols =>
+          mentions.foldLeft(withSymbols) { (builder, mention) =>
             val range = span(mention)
             builder.addOccurrences(
               wire.Occurrence.newBuilder
@@ -119,7 +133,8 @@ object CrossRepoFixture {
                     .setEndCharacter(range.endCharacter)
                 )
             )
-        }
+          }
+        )
         .build
   }
 

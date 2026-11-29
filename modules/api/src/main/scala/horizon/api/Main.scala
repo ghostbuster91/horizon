@@ -74,8 +74,7 @@ object Main extends IOApp {
                    appResources,
                    env,
                    GraphQLRoutes.DefaultApiPath,
-                   // The editor's queries (ADR 0010) and the agent's (ADR 0011).
-                   persistedQueries = LspQueries.byHash ++ McpQueries.byHash,
+                   persistedQueries = PersistedQueries,
                    adHocRateLimiter = limiter
                  )
                  .flatMap(mounted => serve(config, appResources, mounted))
@@ -83,6 +82,11 @@ object Main extends IOApp {
                Bridge.toIO(server)
            }
     } yield ExitCode.Success
+
+  /** Every query a shipped client sends by hash: the editor's (ADR 0010) and the agent's
+    * (ADR 0011). End-to-end suites mount exactly this, so a query left out fails them.
+    */
+  val PersistedQueries: Map[String, String] = LspQueries.byHash ++ McpQueries.byHash
 
   private def serve(
       config: ApiConfig,

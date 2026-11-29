@@ -1,19 +1,18 @@
 package horizon.api
 
-import java.net.URI
 import java.time.Instant
 
 import caliban.GraphQLRequest
 import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import io.circe.{ACursor, Decoder, Json}
-import zio.{Runtime, Unsafe, ZEnvironment, ZIO}
+import io.circe.{Decoder, Json}
+import zio.{ZEnvironment, ZIO}
 
-import horizon.auth.{AuthenticatedSession, UploadTokens, UserId}
-import horizon.ingest.IngestWorker
+import horizon.auth.{AuthenticatedSession, UserId}
 
 import CrossRepoFixture.*
+import CrossRepoIngest.{Ingested, JobSnapshot, graphql, runZio}
 
 /** Spec §8 items 1 and 2, end to end: real `index.scip` bytes for four repositories go
   * through the CI control plane (`createIndexUpload` → PUT to the presigned key →
@@ -38,30 +37,16 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
 
   private given IORuntime = IORuntime.global
 
-  /** What the shared ingest left behind: how many jobs the worker claimed, and what
-    * `ingestJob` reported for each upload afterwards.
-    */
-  final case class Ingested(harness: ApiHarness, claimed: Int, jobs: List[(RepoFixture, Job)])
-
   override type Res = Ingested
 
   override def sharedResource: Resource[IO, Ingested] =
-    Resource.eval {
-      val harness = ApiHarness.create("api_cross_repo_e2e", CrossRepoFixture.git)
-      harness.withEnv(env => ingestAll(harness, env))
-    }
+    CrossRepoIngest.resource("api_cross_repo_e2e")
 
   private val human = ViewerContext(
     RequestIdentity.Human(AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX))
   )
 
   // ---- response shapes ----
-
-  final case class Job(status: String, documentsIngested: Int, snapshot: Option[JobSnapshot])
-      derives Decoder
-  final case class JobSnapshot(commitSha: String) derives Decoder
-  private final case class Created(uploadId: String, presignedPutUrl: String) derives Decoder
-  private final case class Enqueued(id: String, status: String) derives Decoder
 
   private final case class Package(name: String, version: String) derives Decoder
   private final case class Group(repoName: String, path: String, count: Int) derives Decoder
@@ -81,109 +66,9 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
   private val ReferenceFields: String =
     s"totalCount groups { repoName path count } nodes { $LocFields }"
 
-  // ---- the ingest every test shares ----
-
-  private def ingestAll(harness: ApiHarness, env: Env): IO[Ingested] =
-    for {
-      repoIds <- repos.traverse(repo => IO(harness.repo(Org, repo.name)))
-      // One scoped upload token for all four repos: spec §5's non-Actions fallback, which
-      // the OIDC-less test environment needs, and which `createIndexUpload` checks against
-      // the repository each mutation names.
-      issued <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
-      ci      = ViewerContext(RequestIdentity.Bearer(issued._2))
-      queued <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
-      worker  = IngestWorker.instance(
-                 env.resources.pool,
-                 harness.objects,
-                 CrossRepoFixture.git,
-                 "cross-repo-e2e"
-               )
-      claimed  <- drain(worker, 0)
-      finished <-
-        queued.traverse { (repo, jobId) =>
-          graphql[Job](
-            env,
-            ci,
-            s"""{ ingestJob(id: "$jobId") { status documentsIngested snapshot { commitSha } } }""",
-            "ingestJob"
-          ).tupleLeft(repo)
-        }
-    } yield Ingested(harness, claimed, finished)
-
-  private def upload(
-      harness: ApiHarness,
-      env: Env,
-      ci: ViewerContext,
-      repo: RepoFixture
-  ): IO[String] = {
-    val bytes = repo.indexBytes
-    for {
-      created <- graphql[Created](
-                   env,
-                   ci,
-                   s"""mutation {
-                      |  createIndexUpload(input: {
-                      |    repo: { org: "$Org", name: "${repo.name}", cloneUrl: "${repo.cloneUrl}",
-                      |            defaultBranch: "main", visibility: INTERNAL },
-                      |    commitSha: "${repo.commitSha}", ref: "${repo.ref}", kind: ${repo.kind},
-                      |    sizeBytes: ${bytes.size}, toolName: "scip-java"
-                      |  }) { uploadId presignedPutUrl }
-                      |}""".stripMargin,
-                   "createIndexUpload"
-                 )
-      // What `curl --upload-file` does to the presigned URL, minus the HTTP: the in-memory
-      // store's URL is `memory://<bucket>/<key>`, and the key is all finalize `stat`s.
-      _        <- harness.objects.put(URI(created.presignedPutUrl).getPath.stripPrefix("/"), bytes)
-      enqueued <-
-        graphql[Enqueued](
-          env,
-          ci,
-          s"""mutation { finalizeIndexUpload(uploadId: "${created.uploadId}") { id status } }""",
-          "finalizeIndexUpload"
-        )
-    } yield enqueued.id
-  }
-
-  /** Runs the worker until the queue is empty. A job that fails is requeued with a
-    * backoff measured in seconds, so it is not claimable again within this loop — the
-    * loop terminates either way, and the failure shows up in the job's status.
-    */
-  private def drain(worker: IngestWorker[IO], claimed: Int): IO[Int] =
-    worker.runOnce.flatMap(found => if found then drain(worker, claimed + 1) else IO.pure(claimed))
-
-  // ---- GraphQL ----
-
-  private def graphql[A: Decoder](
-      env: Env,
-      viewer: ViewerContext,
-      query: String,
-      path: String*
-  ): IO[A] =
-    runZio(
-      GraphQLApi.build(env).flatMap { api =>
-        ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
-          interpreter
-            .provideEnvironment(ZEnvironment(viewer))
-            .executeRequest(GraphQLRequest(query = Some(query)))
-        }
-      }
-    ).flatMap { response =>
-      if response.errors.nonEmpty then
-        IO.raiseError(AssertionError(s"GraphQL errors: ${response.errors}\nfor query:\n$query"))
-      else
-        IO.fromEither(
-          io.circe.parser
-            .parse(response.data.toString)
-            .flatMap(json => path.foldLeft[ACursor](json.hcursor)(_.downField(_)).as[A])
-        )
-    }
-
   /** A navigation query as the human viewer, against the shared ingest. */
   private def navigate[A: Decoder](ingested: Ingested, query: String, path: String*): IO[A] =
     ingested.harness.withEnv(env => graphql[A](env, human, query, path*))
-
-  private def runZio[A](task: zio.Task[A]): IO[A] =
-    IO.fromFuture(IO(Unsafe.unsafe(implicit u => Runtime.default.unsafe.runToFuture(task))))
 
   private def documentQuery(repo: RepoFixture, file: SourceFile, fields: String): String =
     s"""{
@@ -548,9 +433,8 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
         expect.same(Nil, doc.occurrences) and
           // … yet the definition the editor jumped to answers like an occurrence would.
           expect.same(3, doc.refs.totalCount) and
-          // `None` would mean nothing was found at the position; the fixture's Java
-          // symbols carry no display name, so the hover itself is what is checked.
-          expect(doc.hover.isDefined)
+          // … and so does hover, with the definition's name.
+          expect.same(Some(Hover(Some("greet"))), doc.hover)
       }
   }
 }

@@ -40,8 +40,14 @@ final class ApiHarness(
     * re-acquired on every borrow.
     */
   def withResources[A](use: AppResources => IO[A])(using IORuntime): IO[A] =
-    Sessions.pooled(database.config).use { pool =>
-      val resources = AppResources(
+    resources.use(use)
+
+  /** [[withResources]] as a `Resource`, for a test that holds them open across a server's
+    * lifetime rather than one callback.
+    */
+  def resources(using IORuntime): Resource[IO, AppResources] =
+    Sessions.pooled(database.config).map { pool =>
+      AppResources(
         pool = pool,
         git = git,
         objects = objects,
@@ -50,7 +56,6 @@ final class ApiHarness(
         gheDeviceAuth = GheDeviceAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7))
       )
-      use(resources)
     }
 
   def withEnv[A](use: Env => IO[A])(using IORuntime): IO[A] =
