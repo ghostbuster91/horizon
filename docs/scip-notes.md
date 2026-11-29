@@ -68,25 +68,62 @@ source, and carry no definition location.
 
 ## 3. There is no syntax highlighting data
 
-`Occurrence.syntax_kind` is never written, and `ScipAggregator.rewriteDocument`
-silently drops it even if a future front-end emits it — along with
-`Document.position_encoding`, `Occurrence.diagnostics`, and
-`Occurrence.override_documentation`. Aggregation is lossy by construction: it rebuilds
-messages field by field.
+`Occurrence.syntax_kind` is never written by any of the three front-ends (javac plugin,
+SemanticDB, TASTy), and neither are `Document.position_encoding`,
+`Occurrence.diagnostics` or `Occurrence.override_documentation`.
+
+Aggregation no longer strips them. `ScipAggregator.rewriteDocument` used to rebuild
+messages field by field. Since scip-java `d782de54` it copies each document and
+occurrence from the shard (`Document.newBuilder(shard)`, `Occurrence.newBuilder(occ)`)
+and rewrites only the symbol strings, so a front-end that starts emitting these fields
+would get them through. That includes `Document.text` (§4).
+
+> `scip-aggregator/src/main/java/org/scip_code/scip_java/aggregator/ScipAggregator.java`
+> (`rewriteDocument`)
+
+**Measured on real bytes** (2026-11-30): across zinc v2.1.0 (428 documents) and
+sbt @ 99470e1 (1,366 documents), no occurrence has a `syntax_kind` or `diagnostics`,
+and no document has a `position_encoding`.
 
 **Design consequence.** The API must not promise `syntaxKind`. Highlighting is the
 frontend's job (tree-sitter in the browser); the backend serves raw text plus semantic
 occurrences.
 
-## 4. `Document.text` is off by default
+## 4. `Document.text` depends on the front-end
 
-Source text is only embedded with `-Xplugin:scip … includeText`.
+Whether a document carries its source text depends on which path indexed it:
 
-> `scip-shared/src/main/java/org/scip_code/scip_java/shared/ScipOptions.java`,
-> `scip-javac/src/main/java/org/scip_code/scip_java/javac/ScipTaskListener.java`
+| Front-end | Text | Switch |
+| --- | --- | --- |
+| javac plugin (Java) | off by default | `-Xplugin:scip … -text:on`, which `scip-java index` never passes: every build-tool integration hard-codes the plugin arguments |
+| SemanticDB (Scala 2) | off by default | `-P:semanticdb:text:on`; the converter copies SemanticDB's own `text` |
+| TASTy (Scala 3) | **always** | none: `TastyToScip` reads the source to index it and passes it on |
 
-**Design consequence.** Bare git mirrors are **not** a convenience, they are required.
-Contents are keyed by `Metadata.project_root` + `Document.relative_path`.
+> `scip-javac/.../ScipJavacOptions.java` (`-text:on`), `ScipTaskListener.java`
+> (`options.includeText ? visitor.getSource() : ""`);
+> `scip-java/src/main/kotlin/.../buildtools/ScipBuildTool.kt`,
+> `scip-javac/.../ScipOptionBuilder.java`, `scip-gradle-plugin/.../ScipGradlePlugin.java`
+> (the hard-coded `-Xplugin:scip -sourceroot:… -targetroot:…`);
+> `scip-semanticdb/.../SemanticdbToScip.java` (`doc.semanticdb.getText()`);
+> `scip-tasty/.../TastyDocumentIndexer.scala` (`builder.build("scala", relativePath, text)`)
+
+The text survives aggregation (§3).
+
+**Measured on real bytes** (2026-11-30):
+
+| Index | Documents | With text | Without text | Index size | Bytes to fill | Sources zstd'd per file |
+| --- | --- | --- | --- | --- | --- | --- |
+| zinc v2.1.0 | 428 | 231 (Scala 3) | 161 Java, 36 Scala 2 (`compiler-bridge`, `resGenerator`) | 16.0 MB | 627 KB (+3.9%) | 0.67 MB (of 2.1 MB raw) |
+| sbt @ 99470e1 | 1,366 | 1,309 (Scala 3) | 57 Java | 55.3 MB | 175 KB (+0.3%) | 1.84 MB (of 5.8 MB raw) |
+
+Every document without text was present on disk in the checkout the index was built
+from, at `project_root` + `relative_path`.
+
+**Design consequence.** Horizon cannot rely on the indexer for text: it is partial
+within one index, and an upstream indexer for another language may never emit it.
+`horizon upload` fills in what is missing from the CI checkout (ADR 0014). Filling in is
+cheap: the index already dominates the upload, and the stored sources are a few percent
+of it.
 
 ## 5. Only two symbol roles exist in practice
 

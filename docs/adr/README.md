@@ -19,6 +19,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0011](0011-mcp-server.md) | An MCP server for coding agents (`horizon mcp`) | Accepted |
 | [0012](0012-lsp-on-lsp-smithy.md) | The LSP on lsp-smithy and jsonrpclib 0.2, not Langoustine | Accepted |
 | [0013](0013-private-repository-access.md) | Private repositories, from GHE grants resolved once per request | Accepted |
+| [0014](0014-source-text-from-upload.md) | Source text is supplied by `horizon upload`, not by a git mirror | Proposed |
 
 ## Conventions
 
