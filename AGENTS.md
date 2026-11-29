@@ -59,7 +59,7 @@ module list is hand-maintained — a new dependency needing another JDK module (
 `munit_3`, which twiddles-core (via Skunk) leaks into the compile scope.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`git`, `objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `api`, `lsp`, `cli` (see `build.sbt`'s
+`git`, `objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -84,9 +84,9 @@ scip  →  scipIndex  →  occurrenceBlob
                        ↓                                      ↓
                       api ←───────────────────────────────────┘
                        ↓
-   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | login | lsp)
+   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | login | lsp | mcp)
         ↓              ↑
-       lsp ────────────┘    (api-queries feeds api too; lsp depends on no server module)
+   api-client → lsp, mcp ┘  (api-queries feeds api too; lsp and mcp depend on no server module)
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -129,14 +129,30 @@ scip  →  scipIndex  →  occurrenceBlob
   hash. Dependency-free; `api` registers them as its persisted queries and a test checks
   each against the schema. Editing a shipped query changes its hash, which breaks installed
   editors, so add a new query instead.
-- **`lsp`** — `horizon lsp` (ADR 0010), on Langoustine. A client of the GraphQL API only.
+- **`lsp`** — `horizon lsp` (ADR 0010, 0012). A client of the GraphQL API only.
   `Navigator` holds the logic: the scope rule, `nearestSnapshot` over `HEAD`'s ancestry, and
   the `LineMap` buffer→snapshot translation. It is tested without the protocol. `LspServer`
-  is the wire adapter. stdout is the protocol, so nothing may print there; scribe is
-  pointed at stderr. jsonrpclib rejects messages without `params` (`shutdown`, `exit`), so
-  the input stream adds `{}`.
+  is the wire adapter, tested over Content-Length frames (`LspServerSuite`). The protocol is
+  `horizon-lsp.smithy`: operations picked from lsp-smithy's LSP model into
+  `HorizonLanguageServer` (served) and `HorizonLanguageClient` (stubbed, for
+  `window/showMessage`), served by jsonrpclib. To answer a new request, add its `lsp#…`
+  operation to the service. Where LSP allows a `null` result the model does not (it has no
+  null), declare Horizon's own operation with a `@required @nullable` payload, as
+  `NullableHover` does. stdout is the protocol, so nothing may print there.
+- **`api-client`** — what `lsp` and `mcp` share: `GraphQLClient` (persisted-query requests
+  by hash, never by text) and `Credentials` (the `hzs_` session `horizon login` stores).
+- **`mcp`** — `horizon mcp` (ADR 0011): the navigation as MCP tools for coding agents, over
+  stdin/stdout. The MCP wire model (`mcp-spec.smithy`, `mcptraits.smithy`) is vendored from
+  polyvariant/smithy4s-mcp; the tools are the operations of `horizon-tools.smithy`, whose
+  doc comments are the descriptions the model reads — edit them as prompts. `McpServer`
+  turns any `@mcpServerDefinition` service into tools (schemas via `JsonSchemas`; a failed
+  call is an `isError` result, not a protocol error); `AgentTools` maps each to one
+  `McpQueries` persisted query and converts Horizon's 0-based, end-exclusive ranges to the
+  tools' 1-based, inclusive ones. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
+  (0.19) on the CLI classpath, so they move together.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
-  the admin/upload commands and the editor commands (`login`/`logout`/`lsp`, `EditorCommands`).
+  the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,
+  `EditorCommands`).
 
 ### Storage model (Postgres + S3, no graph DB)
 

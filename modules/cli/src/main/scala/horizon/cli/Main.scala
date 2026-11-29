@@ -18,6 +18,7 @@ import horizon.db.Sessions
   *   - `horizon token issue|list|revoke` — manages fallback scoped CI upload tokens
   *   - `horizon login|logout` — an editor session via GHE's device flow (ADR 0010)
   *   - `horizon lsp` — the language server, on stdin/stdout (ADR 0010)
+  *   - `horizon mcp` — the MCP server for coding agents, on stdin/stdout (ADR 0011)
   */
 object Main
     extends CommandIOApp(
@@ -45,6 +46,7 @@ object Main
     case CliCommand.Login(url)          => EditorCommands.login(url)
     case CliCommand.Logout(url)         => EditorCommands.logout(url)
     case CliCommand.Lsp(url)            => EditorCommands.lsp(url)
+    case CliCommand.Mcp(url)            => EditorCommands.mcp(url)
   }
 
   private def runUpload(options: UploadOptions): IO[ExitCode] =

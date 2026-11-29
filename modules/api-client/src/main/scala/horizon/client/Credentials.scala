@@ -1,4 +1,4 @@
-package horizon.lsp
+package horizon.client
 
 import cats.effect.IO
 import cats.syntax.all.*

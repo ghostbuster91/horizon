@@ -1,22 +1,13 @@
 package horizon.lsp
 
 import cats.effect.IO
-import cats.syntax.all.*
 import io.circe.syntax.*
 import io.circe.{ACursor, Decoder, Json, JsonObject}
-import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.Uri
 import org.http4s.client.Client
-import org.http4s.headers.{Accept, Authorization}
-import org.http4s.{
-  AuthScheme,
-  Credentials as HttpCredentials,
-  Headers,
-  MediaType,
-  Method,
-  Request,
-  Uri
-}
 
+import horizon.client.GraphQLClient
+import horizon.client.GraphQLClient.{at, decode, decodeAt}
 import horizon.queries.{LspQueries, PersistedQuery}
 
 /** 0-based, end-exclusive, as Horizon (and SCIP) report ranges. */
@@ -46,8 +37,6 @@ final case class SymbolHit(displayName: Option[String], kind: Option[Int], locat
 
 /** A list drained across pages, up to a cap: `truncated` says whether the cap cut it short. */
 final case class Drained(locations: List[RemoteLocation], truncated: Boolean)
-
-final case class HorizonApiError(message: String) extends RuntimeException(message)
 
 /** The part of Horizon's GraphQL API the language server uses, one method per persisted
   * query in [[LspQueries]]. `None`/empty answers mean "Horizon has nothing there" (an
@@ -82,50 +71,13 @@ object HorizonApi {
     */
   private val PageSize: Int = 200
 
-  def graphqlEndpoint(base: Uri): Uri = base.withPath(Uri.Path.unsafeFromString("/api/graphql"))
-
   def instance(client: Client[IO], base: Uri, token: Option[String]): HorizonApi[IO] =
     new HorizonApi[IO] {
 
-      private val endpoint = graphqlEndpoint(base)
+      private val graphql = GraphQLClient.instance(client, base, token)
 
-      /** Apollo's persisted-query request: the hash, never the text, so the request is
-        * answered from the api's allowlist and is not counted as an ad-hoc query.
-        */
-      private def run(query: PersistedQuery, variables: JsonObject): IO[ACursor] = {
-        val body = Json.obj(
-          "operationName" -> query.operationName.asJson,
-          "variables"     -> Json.fromJsonObject(variables),
-          "extensions"    -> Json.obj(
-            "persistedQuery" -> Json.obj("version" -> 1.asJson, "sha256Hash" -> query.hash.asJson)
-          )
-        )
-        val auth    = token.map(t => Authorization(HttpCredentials.Token(AuthScheme.Bearer, t)))
-        val request = Request[IO](Method.POST, endpoint)
-          .withHeaders(Headers(Accept(MediaType.application.json)) ++ Headers(auth.toList))
-          .withEntity(body)
-        client.run(request).use { response =>
-          if !response.status.isSuccess then
-            response.bodyText.compile.string.flatMap(text =>
-              IO.raiseError(
-                HorizonApiError(s"Horizon answered ${response.status.code}: ${text.take(300)}")
-              )
-            )
-          else
-            response.as[Json].flatMap { json =>
-              val errors = json.hcursor.downField("errors").as[List[Json]].getOrElse(Nil)
-              if errors.isEmpty then IO.pure(json.hcursor.downField("data"))
-              else
-                IO.raiseError(
-                  HorizonApiError(
-                    errors
-                      .map(_.hcursor.get[String]("message").getOrElse("unknown error"))
-                      .mkString("; ")
-                  )
-                )
-            }
-        }
-      }
+      private def run(query: PersistedQuery, variables: JsonObject): IO[ACursor] =
+        graphql.run(query, variables)
 
       private def docVars(doc: DocumentRef, line: Int, character: Int): JsonObject =
         JsonObject(
@@ -137,24 +89,8 @@ object HorizonApi {
           "character" -> character.asJson
         )
 
-      /** Follows `fields` down from `data`, stopping at the first `null` — the API's way of
-        * saying "no such repository/snapshot/document", which is an empty answer here.
-        */
-      private def at(data: ACursor, fields: String*): Option[ACursor] =
-        fields.foldLeft(Option(data)) { (cursor, field) =>
-          cursor.map(_.downField(field)).filter(_.focus.exists(!_.isNull))
-        }
-
       private def document(data: ACursor): Option[ACursor] =
         at(data, "repository", "snapshot", "document")
-
-      private def decode[A: Decoder](cursor: ACursor): IO[A] =
-        IO.fromEither(
-          cursor.as[A].leftMap(e => HorizonApiError(s"unexpected response: ${e.getMessage}"))
-        )
-
-      private def decodeAt[A: Decoder](cursor: Option[ACursor]): IO[Option[A]] =
-        cursor.traverse(decode[A])
 
       def viewer: IO[String] =
         run(LspQueries.Viewer, JsonObject.empty).flatMap(d =>

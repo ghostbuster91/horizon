@@ -71,8 +71,10 @@ lazy val root = (project in file("."))
     resolution,
     auth,
     apiQueries,
+    apiClient,
     api,
     lsp,
+    mcp,
     cli
   )
   .settings(
@@ -285,9 +287,7 @@ lazy val resolution = (project in file("modules/resolution"))
 // JWKS fetch). Pinned to the 0.23 series, not a 1.0 milestone: CLAUDE.md forbids unstable
 // dependency versions, and 0.23 is the maintained stable line.
 lazy val http4sVersion = "0.23.30"
-// 0.14.15: what Langoustine (modules/lsp) is built against, so the CLI's classpath holds one
-// circe and the LSP is not run against an older one than it was compiled for.
-lazy val circeVersion = "0.14.15"
+lazy val circeVersion  = "0.14.15"
 
 // Auth: spec §5 — GHE OAuth + server-side sessions for humans, GHE Actions OIDC (plus a
 // scoped-token fallback) for CI uploads. Pure logic and SQL over its own tables, like
@@ -397,23 +397,77 @@ lazy val api = (project in file("modules/api"))
 lazy val apiQueries = (project in file("modules/api-queries"))
   .settings(name := "horizon-api-queries")
 
-// The language server (ADR 0010): an LSP over stdin/stdout that answers cross-repository
-// navigation from the GraphQL API. A client of the API only — it depends on no server
-// module, so it cannot reach storage around the API's ACL. Langoustine for the protocol
-// (typed LSP 3.17 over cats-effect/fs2 JSON-RPC); JGit to read the workspace's own
-// checkout (its `origin`, its `HEAD` ancestry, its files at a commit).
-lazy val lsp = (project in file("modules/lsp"))
+// The client side of the GraphQL API that `lsp` and `mcp` share: persisted-query requests
+// over ember, and the `hzs_` session bearer `horizon login` stores (ADR 0010). No server
+// module, so neither client can reach storage around the API's ACL.
+lazy val apiClient = (project in file("modules/api-client"))
   .dependsOn(apiQueries)
   .settings(
-    name := "horizon-lsp",
+    name := "horizon-api-client",
     libraryDependencies ++= Seq(
-      "tech.neander"    %% "langoustine-app"     % "0.1.0",
-      "org.http4s"      %% "http4s-ember-client" % http4sVersion,
-      "org.http4s"      %% "http4s-circe"        % http4sVersion,
-      "io.circe"        %% "circe-parser"        % circeVersion,
-      "org.eclipse.jgit" % "org.eclipse.jgit"    % "7.8.1.202611041320-r",
-      "co.fs2"          %% "fs2-io"              % fs2Version,
-      "org.typelevel"   %% "cats-effect"         % catsEffectVersion,
+      "org.http4s"    %% "http4s-ember-client" % http4sVersion,
+      "org.http4s"    %% "http4s-circe"        % http4sVersion,
+      "io.circe"      %% "circe-parser"        % circeVersion,
+      "co.fs2"        %% "fs2-io"              % fs2Version,
+      "org.typelevel" %% "cats-effect"         % catsEffectVersion,
+      weaver
+    )
+  )
+
+// jsonrpclib for both stdio servers (`lsp`, `mcp`): JSON-RPC over fs2, with smithy4s
+// interop that serves a Smithy `@jsonRpc` service and stubs the one on the other side.
+lazy val jsonrpclibVersion = "0.2.0"
+
+// The language server (ADR 0010, 0012): an LSP over stdin/stdout that answers
+// cross-repository navigation from the GraphQL API. A client of the API only — it depends
+// on no server module, so it cannot reach storage around the API's ACL. The protocol is
+// lsp-smithy's LSP 3.18 model, from which `src/main/smithy` picks the operations Horizon
+// answers and the ones it calls on the editor; jsonrpclib serves them. JGit reads the
+// workspace's own checkout (its `origin`, its `HEAD` ancestry, its files at a commit).
+lazy val lsp = (project in file("modules/lsp"))
+  .enablePlugins(Smithy4sCodegenPlugin)
+  .dependsOn(apiClient)
+  .settings(
+    name := "horizon-lsp",
+    // Generated code is not held to the hand-written code's warnings.
+    Compile / scalacOptions += "-Wconf:src=.*src_managed.*:s",
+    libraryDependencies ++= Seq(
+      "io.github.simple-scala-tooling" % "lsp-smithy-definitions" % "0.3.0"           % Smithy4s,
+      "tech.neander"                   % "jsonrpclib-smithy"      % jsonrpclibVersion % Smithy4s,
+      "com.disneystreaming.smithy4s"  %% "smithy4s-core"          % smithy4sVersion.value,
+      "tech.neander"                  %% "jsonrpclib-fs2"         % jsonrpclibVersion,
+      "tech.neander"                  %% "jsonrpclib-smithy4s"    % jsonrpclibVersion,
+      "org.http4s"                    %% "http4s-ember-client"    % http4sVersion,
+      "org.http4s"                    %% "http4s-circe"           % http4sVersion,
+      "io.circe"                      %% "circe-parser"           % circeVersion,
+      "org.eclipse.jgit"               % "org.eclipse.jgit"       % "7.8.1.202611041320-r",
+      "co.fs2"                        %% "fs2-io"                 % fs2Version,
+      "org.typelevel"                 %% "cats-effect"            % catsEffectVersion,
+      weaver
+    )
+  )
+
+// The MCP server (ADR 0011): Horizon's navigation as tools for coding agents, over
+// stdin/stdout. Like `lsp`, a client of the GraphQL API only. The MCP wire model and the
+// tools are Smithy shapes (src/main/smithy, the MCP model vendored from
+// polyvariant/smithy4s-mcp); `McpServer` derives each tool's JSON Schema from its
+// operation's smithy4s schema and serves the result through jsonrpclib.
+lazy val mcp = (project in file("modules/mcp"))
+  .enablePlugins(Smithy4sCodegenPlugin)
+  .dependsOn(apiClient)
+  .settings(
+    name := "horizon-mcp",
+    // Generated code is not held to the hand-written code's warnings.
+    Compile / scalacOptions += "-Wconf:src=.*src_managed.*:s",
+    libraryDependencies ++= Seq(
+      "com.disneystreaming.smithy4s" %% "smithy4s-core"       % smithy4sVersion.value,
+      "com.disneystreaming.smithy4s" %% "smithy4s-json"       % smithy4sVersion.value,
+      "tech.neander"                 %% "jsonrpclib-fs2"      % jsonrpclibVersion,
+      "tech.neander"                 %% "jsonrpclib-smithy4s" % jsonrpclibVersion,
+      "tech.neander"                  % "jsonrpclib-smithy"   % jsonrpclibVersion % Smithy4s,
+      "org.http4s"                   %% "http4s-ember-client" % http4sVersion,
+      "co.fs2"                       %% "fs2-io"              % fs2Version,
+      "org.typelevel"                %% "cats-effect"         % catsEffectVersion,
       weaver
     )
   )
@@ -431,6 +485,7 @@ lazy val cli = (project in file("modules/cli"))
     db          % "compile->compile;test->test",
     objectStore % "compile->compile;test->test",
     lsp,
+    mcp,
     scip
   )
   .settings(

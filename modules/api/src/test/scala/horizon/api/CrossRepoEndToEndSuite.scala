@@ -463,12 +463,12 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       expect.same(None, foreign.nearestSnapshot)
   }
 
-  test("every LSP query is valid against the schema") { ingested =>
+  test("every LSP and MCP query is valid against the schema") { ingested =>
     ingested.harness.withEnv { env =>
       runZio(
         GraphQLApi.build(env).flatMap(api => ZIO.fromEither(api.interpreterEither)).flatMap {
           interpreter =>
-            ZIO.foreach(horizon.queries.LspQueries.all)(q =>
+            ZIO.foreach(horizon.queries.LspQueries.all ++ horizon.queries.McpQueries.all)(q =>
               interpreter.check(q.text).either.map(q.operationName -> _)
             )
         }

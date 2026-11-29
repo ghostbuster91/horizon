@@ -35,6 +35,7 @@ enum CliCommand {
   case Login(url: Uri)
   case Logout(url: Uri)
   case Lsp(url: Option[Uri])
+  case Mcp(url: Option[Uri])
 }
 
 final case class UploadOptions(
@@ -339,6 +340,12 @@ object CliCommands {
       "Run the language server on stdin/stdout (cross-repository navigation, ADR 0010)."
     )(horizonUrl.orNone.map(CliCommand.Lsp(_)))
 
+  private val mcpCmd: Opts[CliCommand] =
+    Opts.subcommand(
+      "mcp",
+      "Run the MCP server for coding agents on stdin/stdout (cross-repository code search, ADR 0011)."
+    )(horizonUrl.orNone.map(CliCommand.Mcp(_)))
+
   val opts: Opts[CliCommand] =
     apiCmd
       .orElse(workerCmd)
@@ -348,6 +355,7 @@ object CliCommands {
       .orElse(loginCmd)
       .orElse(logoutCmd)
       .orElse(lspCmd)
+      .orElse(mcpCmd)
 
   val command: Command[CliCommand] =
     Command(

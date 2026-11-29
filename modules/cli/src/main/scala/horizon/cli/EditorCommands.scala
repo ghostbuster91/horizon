@@ -13,11 +13,14 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials as HttpCredentials, Method, Request, Uri}
 
-import horizon.lsp.{Credentials, HorizonApi, LspServer}
+import horizon.client.{Credentials, GraphQLClient}
+import horizon.lsp.{HorizonApi, LspServer}
+import horizon.mcp.AgentServer
 
-/** The editor-facing commands of ADR 0010: `horizon login` and `logout` manage the `hzs_`
-  * session bearer kept in [[Credentials]], and `horizon lsp` runs the language server with
-  * it. Everything prints to stderr except `lsp`'s protocol on stdout.
+/** The editor- and agent-facing commands: `horizon login` and `logout` manage the `hzs_`
+  * session bearer kept in [[Credentials]] (ADR 0010); `horizon lsp` runs the language
+  * server with it and `horizon mcp` the agent's MCP server (ADR 0011). Everything prints to
+  * stderr except the protocol of `lsp` and `mcp` on stdout.
   */
 object EditorCommands {
 
@@ -109,6 +112,27 @@ object EditorCommands {
     * starts but tells the editor why it answers nothing.
     */
   def lsp(url: Option[Uri]): IO[ExitCode] =
+    connect("lsp", url)((http, base, token) =>
+      LspServer.run(HorizonApi.instance(http, base, token))
+    )
+
+  /** The agent's MCP server (ADR 0011), chosen and authenticated exactly as `lsp` is. */
+  def mcp(url: Option[Uri]): IO[ExitCode] =
+    connect("mcp", url) { (http, base, token) =>
+      AgentServer.run(GraphQLClient.instance(http, base, token), version).as(ExitCode.Success)
+    }
+
+  /** The build's version, from the jar manifest sbt writes; `dev` when run from classes. */
+  private def version: String =
+    Option(getClass.getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("dev")
+
+  /** The Horizon to talk to and the saved session for it: `--url` when given, otherwise the
+    * one Horizon logged in to. Without a session the server answers as anonymous, and says
+    * so on stderr (stdout is the protocol for both commands).
+    */
+  private def connect(command: String, url: Option[Uri])(
+      serve: (Client[IO], Uri, Option[String]) => IO[ExitCode]
+  ): IO[ExitCode] =
     Credentials.default.flatMap(_.all).flatMap { saved =>
       val chosen: Either[String, Uri] = url match {
         case Some(u) => Right(u)
@@ -120,13 +144,15 @@ object EditorCommands {
           }
       }
       chosen match {
-        case Left(reason) => Console[IO].errorln(s"horizon lsp: $reason").as(ExitCode.Error)
+        case Left(reason) => Console[IO].errorln(s"horizon $command: $reason").as(ExitCode.Error)
         case Right(base)  =>
           val token = saved.get(Credentials.normalize(base.renderString))
           Console[IO]
-            .errorln(s"horizon lsp: not logged in to ${base.renderString}; answering as anonymous.")
+            .errorln(
+              s"horizon $command: not logged in to ${base.renderString}; answering as anonymous."
+            )
             .whenA(token.isEmpty) *>
-            client.use(http => LspServer.run(HorizonApi.instance(http, base, token)))
+            client.use(http => serve(http, base, token))
       }
     }
 }

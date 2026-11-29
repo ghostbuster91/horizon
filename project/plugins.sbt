@@ -8,3 +8,8 @@ addSbtPlugin("ch.epfl.scala" % "sbt-scalafix" % "0.14.10")
 // Dockerfile copies into the runtime image. Only JavaAppPackaging is used — the image
 // itself is a checked-in Dockerfile, not the plugin's DockerPlugin.
 addSbtPlugin("com.github.sbt" % "sbt-native-packager" % "1.13.0")
+
+// Code generation for `modules/lsp` and `modules/mcp`: the LSP and MCP wire models and
+// Horizon's own operations are Smithy shapes, and jsonrpclib's smithy4s interop serves
+// them. The 0.19 line, which jsonrpclib 0.2 is compiled against.
+addSbtPlugin("com.disneystreaming.smithy4s" % "smithy4s-sbt-codegen" % "0.19.13")

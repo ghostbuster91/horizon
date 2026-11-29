@@ -1,4 +1,4 @@
-package horizon.lsp
+package horizon.client
 
 import java.nio.file.Files as JFiles
 import java.nio.file.attribute.PosixFilePermission.{OWNER_READ, OWNER_WRITE}

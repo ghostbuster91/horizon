@@ -34,10 +34,12 @@ the join.
 | `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
 | `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
 | `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, Argon2id scoped upload tokens, and per-user ACL checks *(spec §5)* |
-| `modules/api-queries` | The GraphQL documents `horizon lsp` sends by hash, shared by the api (which registers and schema-checks them) and the LSP *(ADR 0010)* |
+| `modules/api-queries` | The GraphQL documents `horizon lsp` and `horizon mcp` send by hash, shared by the api (which registers and schema-checks them) and the clients *(ADR 0010, 0011)* |
+| `modules/api-client` | The clients' side of the API: persisted-query requests and the stored `hzs_` session *(ADR 0010, 0011)* |
 | `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
-| `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server *(ADR 0010)* |
-| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`) *(spec §4, §5, §6)* |
+| `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server; LSP model from lsp-smithy *(ADR 0010, 0012)* |
+| `modules/mcp` | The MCP server: the same navigation as tools for coding agents, served from Smithy-defined tools *(ADR 0011)* |
+| `modules/cli` | Unified CLI binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
 
 ## Building & Testing
 
@@ -93,6 +95,32 @@ horizon logout --url https://horizon.example.com  # revokes the session
 the GHE token itself stays on the server. The GHE OAuth app needs **Enable Device Flow**
 ticked. Neovim: see [editors/nvim](editors/nvim/README.md). Other editors need their own
 small handler for the `horizon:` scheme (the custom `horizon/readFile` request).
+
+## For coding agents
+
+`horizon mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
+gives an agent (Claude Code, or any MCP client) the same cross-repository index as tools
+([ADR 0011](docs/adr/0011-mcp-server.md)). It uses the session `horizon login` stores, the
+same way `horizon lsp` does.
+
+| Tool | What it answers |
+| --- | --- |
+| `search_symbols` | Symbols whose name contains a query, in every repository you can see |
+| `describe_symbol` | A symbol's signature, documentation, package and definitions |
+| `find_references` | Who references a symbol, per file and by location (optionally not in one repository) |
+| `find_implementations` | Implementations and overrides, at any depth |
+| `symbols_at` | The symbols on a line of an indexed file: how to go from code to a symbol |
+| `read_file`, `list_files` | Files of other repositories at an indexed commit |
+| `list_repositories` | What is indexed |
+
+```sh
+horizon login --url https://horizon.example.com
+claude mcp add horizon -- horizon mcp             # Claude Code; other clients: run `horizon mcp`
+```
+
+Symbols are SCIP symbol strings, lines and columns are 1-based. The tools are defined in
+[`horizon-tools.smithy`](modules/mcp/src/main/smithy/horizon-tools.smithy); their
+documentation there is the description the model reads.
 
 ## Container image
 

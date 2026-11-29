@@ -23,7 +23,7 @@ import horizon.auth.{GheActionsOidc, GheDeviceAuth, GheOAuth, JwksSource, TokenC
 import horizon.db.{Migrations, Sessions}
 import horizon.git.GitMirrors
 import horizon.objects.{ObjectStore, S3ObjectStore}
-import horizon.queries.LspQueries
+import horizon.queries.{LspQueries, McpQueries}
 
 /** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
   * other). Loads [[ApiConfig]] from the environment, builds the resources spec §6's
@@ -74,8 +74,8 @@ object Main extends IOApp {
                    appResources,
                    env,
                    GraphQLRoutes.DefaultApiPath,
-                   // The editor's queries (ADR 0010), the one persisted set there is so far.
-                   persistedQueries = LspQueries.byHash,
+                   // The editor's queries (ADR 0010) and the agent's (ADR 0011).
+                   persistedQueries = LspQueries.byHash ++ McpQueries.byHash,
                    adHocRateLimiter = limiter
                  )
                  .flatMap(mounted => serve(config, appResources, mounted))
