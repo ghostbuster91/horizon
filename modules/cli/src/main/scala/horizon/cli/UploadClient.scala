@@ -21,7 +21,7 @@ final case class UploadRequest(
     indexPath: Path,
     org: String,
     name: String,
-    cloneUrl: String,
+    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility,
     commitSha: String,
@@ -132,7 +132,7 @@ object UploadClient {
     s"""mutation CreateIndexUpload(
        |  $$org: String!,
        |  $$name: String!,
-       |  $$cloneUrl: String!,
+       |  $$cloneUrl: String,
        |  $$defaultBranch: String!,
        |  $$commitSha: String!,
        |  $$ref: String!,

@@ -42,7 +42,7 @@ final case class UploadOptions(
     url: Uri,
     indexPath: Path,
     repo: RepoSlug,
-    cloneUrl: String,
+    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility,
     commitSha: String,
@@ -63,7 +63,7 @@ final case class UploadOptions(
 
 final case class RegisterRepoOptions(
     repo: RepoSlug,
-    cloneUrl: String,
+    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility
 )
@@ -173,8 +173,12 @@ object CliCommands {
           .orElse(Opts.env[RepoSlug]("GITHUB_REPOSITORY", help = "Repository in org/name format."))
       val cloneUrl =
         Opts
-          .option[String]("clone-url", help = "Git clone URL for the repository.")
+          .option[String](
+            "clone-url",
+            help = "Git clone URL, recorded as repository metadata (optional)."
+          )
           .mapValidated(validateCloneUrl)
+          .orNone
       val defaultBranch =
         Opts
           .option[String]("default-branch", help = "Repository default branch.")
@@ -298,8 +302,12 @@ object CliCommands {
         (
           Opts.option[RepoSlug]("repo", short = "r", help = "Repository in org/name format."),
           Opts
-            .option[String]("clone-url", help = "Git clone URL for the repository.")
-            .mapValidated(validateCloneUrl),
+            .option[String](
+              "clone-url",
+              help = "Git clone URL, recorded as repository metadata (optional)."
+            )
+            .mapValidated(validateCloneUrl)
+            .orNone,
           Opts
             .option[String]("default-branch", help = "Repository default branch.")
             .withDefault("main"),

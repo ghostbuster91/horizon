@@ -70,8 +70,7 @@ horizon api      # GraphQL on :8080 (/api/graphql, /graphiql), /login, /healthz,
 ```
 
 You need a GHE OAuth app with **Enable Device Flow** ticked, since editors log in through
-the device flow. You also need a git token that can clone the repositories. The settings
-are the [environment variables](#configuration) below. See [Container image](#container-image)
+the device flow. The settings are the [environment variables](#configuration) below. See [Container image](#container-image)
 for deploying with podman or docker.
 
 ### 2. Index repositories in CI
@@ -107,7 +106,6 @@ jobs:
       - run: >
           horizon upload --url https://horizon.example.com
           --index index.scip
-          --clone-url https://ghe.example.com/${{ github.repository }}.git
           --wait
 ```
 
@@ -119,7 +117,7 @@ On other CI systems, an operator registers the repository and issues a scoped up
 token, which CI passes as `HORIZON_UPLOAD_TOKEN`:
 
 ```sh
-horizon repo register --repo acme/widgets --clone-url https://ghe.example.com/acme/widgets.git --visibility internal
+horizon repo register --repo acme/widgets --visibility internal
 horizon token issue --name jenkins --repo acme/widgets --expires-in 90d
 horizon token list
 horizon token revoke --id 1
@@ -275,9 +273,9 @@ To run Horizon locally, start Postgres and Garage with [compose.yaml](compose.ya
 ```sh
 sbt "cli/run worker"
 sbt "cli/run api"
-sbt "cli/run repo register --repo org/name --clone-url ... --visibility public"
+sbt "cli/run repo register --repo org/name --visibility public"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
-sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --clone-url ... --commit $SHA --ref refs/heads/main --wait"
+sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --wait"
 ```
 
 ### How it is built

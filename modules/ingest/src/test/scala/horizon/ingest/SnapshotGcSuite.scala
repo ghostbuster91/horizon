@@ -210,7 +210,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
     val repo    = RepoCoordinates(
       org = "acme",
       name = "housekeeping",
-      cloneUrl = "git@ghe.example.com:acme/housekeeping.git",
+      cloneUrl = Some("git@ghe.example.com:acme/housekeeping.git"),
       defaultBranch = "main",
       visibility = Visibility.Internal
     )

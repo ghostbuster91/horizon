@@ -42,7 +42,7 @@ final class AdminSql private (session: Session[IO]) {
   def registerRepo(
       org: String,
       name: String,
-      cloneUrl: String,
+      cloneUrl: Option[String],
       defaultBranch: String,
       visibility: Visibility
   ): IO[RepoId] =
@@ -101,14 +101,14 @@ object AdminSql {
 
 private object AdminStatements {
 
-  private val upsertEncoder: Encoder[(String, String, String, String, Visibility)] =
-    text *: text *: text *: text *: Codecs.visibility
+  private val upsertEncoder: Encoder[(String, String, Option[String], String, Visibility)] =
+    text *: text *: text.opt *: text *: Codecs.visibility
 
-  val upsertRepo: Query[(String, String, String, String, Visibility), RepoId] =
+  val upsertRepo: Query[(String, String, Option[String], String, Visibility), RepoId] =
     sql"""INSERT INTO repo (ghe_org, ghe_name, clone_url, default_branch, visibility)
           VALUES ($upsertEncoder)
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET clone_url = EXCLUDED.clone_url,
+            SET clone_url = COALESCE(EXCLUDED.clone_url, repo.clone_url),
                 default_branch = EXCLUDED.default_branch,
                 visibility = EXCLUDED.visibility
           RETURNING id""".query(Codecs.repoId)

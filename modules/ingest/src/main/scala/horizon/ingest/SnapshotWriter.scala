@@ -287,7 +287,7 @@ final case class DocumentRow(
 private object SnapshotWriterStatements {
 
   private val repoEncoder: Encoder[RepoCoordinates] =
-    (text *: text *: text *: text *: Codecs.visibility).contramap { repo =>
+    (text *: text *: text.opt *: text *: Codecs.visibility).contramap { repo =>
       (repo.org, repo.name, repo.cloneUrl, repo.defaultBranch, repo.visibility)
     }
 
@@ -299,7 +299,7 @@ private object SnapshotWriterStatements {
     sql"""INSERT INTO repo (ghe_org, ghe_name, clone_url, default_branch, visibility)
           VALUES ($repoEncoder)
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET clone_url = EXCLUDED.clone_url,
+            SET clone_url = COALESCE(EXCLUDED.clone_url, repo.clone_url),
                 default_branch = EXCLUDED.default_branch,
                 visibility = EXCLUDED.visibility
           RETURNING id""".query(Codecs.repoId)

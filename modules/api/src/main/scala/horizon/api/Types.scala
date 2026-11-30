@@ -167,7 +167,8 @@ final case class IngestJobArgs(id: String)
 final case class RepoInput(
     org: String,
     name: String,
-    cloneUrl: String,
+    /** Recorded as repository metadata; Horizon clones nothing (ADR 0014). */
+    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: GqlVisibility
 )

@@ -32,6 +32,6 @@ object SessionsSuite extends SimpleIOSuite {
             .query(varchar(50).opt)
         )
       }
-      .map(expect.same(Some("6"), _))
+      .map(expect.same(Some("7"), _))
   }
 }

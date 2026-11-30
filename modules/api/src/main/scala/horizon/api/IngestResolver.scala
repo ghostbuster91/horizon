@@ -113,12 +113,12 @@ object IngestResolver {
   }
 
   private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] = {
-    val cloneUrl = input.repo.cloneUrl
-    val validUrl =
+    val validUrl = input.repo.cloneUrl.forall(cloneUrl =>
       cloneUrl.startsWith("https://") ||
         cloneUrl.startsWith("http://") ||
         cloneUrl.startsWith("ssh://") ||
         cloneUrl.startsWith("git@")
+    )
     if input.sizeBytes <= 0 then IO.raiseError(GraphQLError("sizeBytes must be positive"))
     else if !validUrl then
       IO.raiseError(GraphQLError("cloneUrl must use an https, http, or ssh git URL"))

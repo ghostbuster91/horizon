@@ -22,7 +22,6 @@ private final case class RepoRow(
     id: RepoId,
     org: String,
     name: String,
-    cloneUrl: String,
     defaultBranch: String,
     visibility: Visibility
 )
@@ -215,13 +214,13 @@ object RepositoryResolver {
 
   private object Statements {
     private val repoRowDecoder: skunk.Decoder[RepoRow] =
-      (Codecs.repoId *: text *: text *: text *: text *: Codecs.visibility).map {
-        case (id, org, name, cloneUrl, defaultBranch, visibility) =>
-          RepoRow(id, org, name, cloneUrl, defaultBranch, visibility)
+      (Codecs.repoId *: text *: text *: text *: Codecs.visibility).map {
+        case (id, org, name, defaultBranch, visibility) =>
+          RepoRow(id, org, name, defaultBranch, visibility)
       }
 
     val byOwnerAndName: skunk.Query[(String, String), RepoRow] =
-      sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
+      sql"""SELECT id, ghe_org, ghe_name, default_branch, visibility FROM repo
              WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""
         .query(repoRowDecoder)
 
@@ -229,7 +228,7 @@ object RepositoryResolver {
     // `ILIKE` — because each `$hole` in the interpolator is its own parameter slot; skunk
     // has no way to know two of them are "the same value" without being told twice.
     val page: skunk.Query[(RepoAccess, Long, Option[String], Option[String], Int), RepoRow] =
-      sql"""SELECT id, ghe_org, ghe_name, clone_url, default_branch, visibility FROM repo
+      sql"""SELECT id, ghe_org, ghe_name, default_branch, visibility FROM repo
              WHERE ${RepoAccess.visible("repo")}
                AND id > $int8
                AND (${text.opt} IS NULL

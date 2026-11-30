@@ -197,7 +197,7 @@ private object IndexUploadsStatements {
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
-    (Codecs.repoId *: text *: text *: text *: text *: Codecs.visibility *:
+    (Codecs.repoId *: text *: text *: text.opt *: text *: Codecs.visibility *:
       text *: text *: Codecs.snapshotKind *: text).map {
       case (
             repoId,

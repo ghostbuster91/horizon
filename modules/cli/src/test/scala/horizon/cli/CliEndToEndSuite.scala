@@ -47,18 +47,20 @@ object CliEndToEndSuite extends SimpleIOSuite {
         repoId  <- admin.registerRepo(
                     "acme",
                     "widgets",
-                    "https://ghe.example.com/acme/widgets.git",
+                    Some("https://ghe.example.com/acme/widgets.git"),
                     "main",
                     Visibility.Private
                   )
-        // Re-registering with different casing updates the existing row instead of duplicating.
+        // Re-registering with different casing updates the existing row instead of
+        // duplicating; with no clone URL, it keeps the one already recorded.
         sameId <- admin.registerRepo(
                     "Acme",
                     "Widgets",
-                    "https://ghe.example.com/acme/widgets.git",
+                    None,
                     "main",
                     Visibility.Internal
                   )
+        cloneUrl          <- session.unique(sql"SELECT clone_url FROM repo".query(text.opt))
         (tokenId, secret) <-
           admin.issueToken("jenkins", List(RepoSlug("acme", "widgets")), Some(7.days))
         listedBefore <- admin.listTokens()
@@ -68,6 +70,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
       } yield expect.all(
         missing.isLeft,
         repoId == sameId,
+        cloneUrl.contains("https://ghe.example.com/acme/widgets.git"),
         secret.nonEmpty,
         listedBefore.map(_.id) == List(tokenId),
         listedBefore.head.repos == List("acme/widgets"),
@@ -95,7 +98,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
                               admin.registerRepo(
                                 "acme",
                                 "common",
-                                "https://ghe.example.com/acme/common.git",
+                                Some("https://ghe.example.com/acme/common.git"),
                                 "main",
                                 Visibility.Private
                               ) *> admin.issueToken(
@@ -122,7 +125,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         indexPath = indexFile,
                                         org = "acme",
                                         name = "common",
-                                        cloneUrl = "https://ghe.example.com/acme/common.git",
+                                        cloneUrl = Some("https://ghe.example.com/acme/common.git"),
                                         defaultBranch = "main",
                                         visibility = Visibility.Private,
                                         commitSha = commitSha,
@@ -132,22 +135,23 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                       )
                                     )
                                     .attempt
-                      enqueued <- uploader.upload(
-                                    UploadRequest(
-                                      endpoint = endpoint,
-                                      bearerToken = bearerToken,
-                                      indexPath = indexFile,
-                                      org = "acme",
-                                      name = "common",
-                                      cloneUrl = "https://ghe.example.com/acme/common.git",
-                                      defaultBranch = "main",
-                                      visibility = Visibility.Private,
-                                      commitSha = commitSha,
-                                      ref = "refs/heads/main",
-                                      kind = SnapshotKind.BranchHead,
-                                      toolName = "scip-java"
-                                    )
-                                  )
+                      enqueued <-
+                        uploader.upload(
+                          UploadRequest(
+                            endpoint = endpoint,
+                            bearerToken = bearerToken,
+                            indexPath = indexFile,
+                            org = "acme",
+                            name = "common",
+                            cloneUrl = None, // optional since ADR 0014
+                            defaultBranch = "main",
+                            visibility = Visibility.Private,
+                            commitSha = commitSha,
+                            ref = "refs/heads/main",
+                            kind = SnapshotKind.BranchHead,
+                            toolName = "scip-java"
+                          )
+                        )
                       worker = IngestWorker.instance(
                                  resources.pool,
                                  harness.objects,

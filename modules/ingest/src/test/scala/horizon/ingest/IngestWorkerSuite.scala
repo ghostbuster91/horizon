@@ -25,7 +25,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
   private val repo = RepoCoordinates(
     org = "acme",
     name = "common",
-    cloneUrl = "git@ghe.example.com:acme/common.git",
+    cloneUrl = Some("git@ghe.example.com:acme/common.git"),
     defaultBranch = "main",
     visibility = Visibility.Internal
   )
