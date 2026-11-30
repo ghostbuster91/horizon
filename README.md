@@ -271,11 +271,45 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_S3_PROVISION_BUCKET` | `worker` | `true`: create the bucket and its lifecycle rule at startup |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
 | `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
-| `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_GHE_OIDC_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
+| `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
+| `HORIZON_GHE_OIDC_ISSUER`, `HORIZON_GHE_OIDC_JWKS_URI` | `api` | required; see [Actions OIDC](#actions-oidc) |
+| `HORIZON_GHE_OIDC_AUDIENCE` | `api` | `horizon`, what `horizon upload --oidc-audience` asks for by default |
 | `HORIZON_GHE_API_BASE` | `api` | `$HORIZON_GHE_HOST/api/v3`; set `https://api.github.com` for github.com |
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
+
+### Actions OIDC
+
+An Actions upload's token must have been issued by `HORIZON_GHE_OIDC_ISSUER`, exactly, and
+signed by a key from `HORIZON_GHE_OIDC_JWKS_URI`:
+
+| GHE | `HORIZON_GHE_OIDC_ISSUER` | `HORIZON_GHE_OIDC_JWKS_URI` |
+|---|---|---|
+| GHE Server | `https://<ghe-host>/_services/token` | `https://<ghe-host>/_services/token/.well-known/jwks` |
+| github.com | `https://token.actions.githubusercontent.com` | `https://token.actions.githubusercontent.com/.well-known/jwks` |
+
+The issuer's `/.well-known/openid-configuration` names its `jwks_uri`. To see what your GHE
+actually puts in a token, run this once from any repository; `iss` is the issuer to set,
+and `repository_visibility` must be present, since Horizon records it as the repository's
+visibility and refuses a token without it:
+
+```yaml
+on: workflow_dispatch
+permissions: { id-token: write, contents: read }
+jobs:
+  claims:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=horizon" | jq -r .value)
+          payload=$(echo "$token" | cut -d. -f2 | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_visibility}'
+```
+
+It prints the token's claims, not the token.
 
 ### On AWS
 
