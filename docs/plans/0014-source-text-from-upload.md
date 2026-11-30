@@ -157,6 +157,25 @@ carrying a second source of text for.
 - **Docs.** ADR 0014 is *Accepted* and ADR 0003 *Superseded by 0014*. `docs/spec.md`,
   `README.md` and `AGENTS.md` describe the upload-supplied text.
 
+## Real check (done 2026-11-30)
+
+Run on the staged `horizon` binary, with no mirror anywhere, against a throwaway
+Postgres and Garage:
+
+- **Startup.** `/healthz` and `/readyz` answered 200.
+- **Uploads.** zinc v2.1.0 went in as a release and sbt @ 99470e1 as a branch head,
+  through `horizon upload` from their checkouts, using the default source root. zinc
+  filled 197 documents and kept 231 embedded ones. Both reached `READY` (428 and 1,366
+  documents) with no warnings.
+- **Stored text.** All 1,794 stored `git_blob_sha` values match `git hash-object` on
+  the checkout's files.
+- **Served text.** Read anonymously through the `McpFileText` persisted query, a Java
+  file filled by the CLI and a Scala 3 file embedded by the indexer are byte-identical
+  to disk.
+- **Positions.** `McpSymbolAt` on an sbt reference to `xsbti.HashedVirtualFileRef`
+  resolves EXACT into zinc v2.1.0, and the definition range in the served text is
+  exactly `HashedVirtualFileRef`.
+
 ## Decisions taken (see ADR 0014)
 
 - Per-snapshot source objects, no deduplication across snapshots.
