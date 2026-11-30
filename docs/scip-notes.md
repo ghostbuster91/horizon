@@ -54,7 +54,7 @@ and drops the ones a sibling project defines.
 > `scip-shared/.../ScipShardWriter.java`, `scip-aggregator/.../ScipAggregator.java`;
 > `ExternalSymbolsAggregationTest.java`
 
-**Measured on real bytes** (2026-11-27): zinc v2.1.0 carries 2,128 external symbols and
+**Measured on real bytes**: zinc v2.1.0 carries 2,128 external symbols and
 sbt @ 99470e1 carries 4,906. Horizon's reader currently counts and skips them.
 
 **Design consequence, and the product thesis.** For Java consumers, hover and metadata
@@ -81,7 +81,7 @@ would get them through. That includes `Document.text` (§4).
 > `scip-aggregator/src/main/java/org/scip_code/scip_java/aggregator/ScipAggregator.java`
 > (`rewriteDocument`)
 
-**Measured on real bytes** (2026-11-30): across zinc v2.1.0 (428 documents) and
+**Measured on real bytes**: across zinc v2.1.0 (428 documents) and
 sbt @ 99470e1 (1,366 documents), no occurrence has a `syntax_kind` or `diagnostics`,
 and no document has a `position_encoding`.
 
@@ -109,7 +109,7 @@ Whether a document carries its source text depends on which path indexed it:
 
 The text survives aggregation (§3).
 
-**Measured on real bytes** (2026-11-30):
+**Measured on real bytes**:
 
 | Index | Documents | With text | Without text | Index size | Bytes to fill | Sources zstd'd per file |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -288,7 +288,7 @@ targetroot, so it is not even stable across machines.
 > (`discoverDependenciesFromFiles`), `scip-aggregator/.../PackageTable.java`
 > (`indexJarFile`, `indexDirectoryPackage`)
 
-**Measured on real bytes** (2026-11-27), zinc v2.1.0 as a release and sbt @ 99470e1 —
+**Measured on real bytes**, zinc v2.1.0 as a release and sbt @ 99470e1 —
 which pins `zinc 2.1.0` — as its consumer, both indexed with the local scip-java:
 
 - Where attribution happened to be right, the join is **byte-identical**: 177 of the
@@ -309,7 +309,7 @@ which pins `zinc 2.1.0` — as its consumer, both indexed with the local scip-ja
 - The one unmatched symbol, `xsbti/compile/ConsoleInterface1#class.`, refers to a
   `class` member nothing defines — apparently how a class literal is encoded.
 
-**Mitigated in the indexer** (local scip-java, 2026-11-27): a contested classfile now goes
+**Mitigated in the indexer** (local scip-java): a contested classfile now goes
 to, in order, a directory entry (a project's own output) over any jar, then the
 package more projects list, then the first listed, with dependency files read in name
 order (`PackageTable.Candidate.isPreferredOver`, covered by `PackageTableTest`).
@@ -358,7 +358,7 @@ project is on it. The rest follow newest Scala version first, and every later pr
 skips a source an earlier one wrote (`SbtBuildTool.rankProjects`, ranking in
 `projects.txt`).
 
-**Measured** by fully re-indexing the same pair (2026-11-27): every document has an
+**Measured** by fully re-indexing the same pair: every document has an
 owner. zinc has 267 recorded and 161 by class directory; sbt has 1,309 recorded and 57
 by class directory; neither has any left to the majority rule. zinc's default is 3.9.0,
 which no bridge is on, so the bridges' shared sources go to the newest, 2.13: 1,046

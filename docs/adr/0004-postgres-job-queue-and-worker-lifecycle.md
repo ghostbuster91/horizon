@@ -1,7 +1,6 @@
 # 0004: Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping
 
 - **Status**: Accepted
-- **Date**: 2026-11-26
 
 ## Context
 

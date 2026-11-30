@@ -1,7 +1,6 @@
 # 0014: Source text is supplied by `horizon upload`, not by a git mirror
 
 - **Status**: Accepted
-- **Date**: 2026-11-30
 - **Supersedes**: [0003](0003-bare-git-mirrors-via-jgit.md)
 
 ## Context

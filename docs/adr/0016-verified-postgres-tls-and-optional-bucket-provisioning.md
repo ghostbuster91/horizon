@@ -1,7 +1,6 @@
 # 0016: Verified TLS to Postgres, and bucket provisioning that is optional and non-destructive
 
 - **Status**: Accepted
-- **Date**: 2026-11-30
 
 ## Context
 

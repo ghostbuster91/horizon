@@ -1,7 +1,6 @@
 # 0012: The LSP on lsp-smithy and jsonrpclib 0.2, not Langoustine
 
 - **Status**: Accepted (supersedes ADR 0010's choice of Langoustine)
-- **Date**: 2026-11-28
 
 ## Context
 

@@ -1,7 +1,6 @@
 # 0006: `text` + `CHECK` enumerations and startup Flyway migrations
 
 - **Status**: Accepted
-- **Date**: 2026-11-26
 
 ## Context
 

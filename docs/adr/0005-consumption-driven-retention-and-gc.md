@@ -1,7 +1,6 @@
 # 0005: Retention policy and consumption-driven release GC (`SnapshotGc`)
 
 - **Status**: Accepted
-- **Date**: 2026-11-26
 
 ## Context
 

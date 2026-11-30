@@ -1,7 +1,6 @@
 # 0002: Streaming SCIP ingest with per-document commits and atomic visibility flip
 
 - **Status**: Accepted
-- **Date**: 2026-11-24
 
 ## Context
 

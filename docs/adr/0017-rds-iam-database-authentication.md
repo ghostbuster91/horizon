@@ -1,7 +1,6 @@
 # 0017: RDS IAM authentication, with a password made per connection
 
 - **Status**: Accepted
-- **Date**: 2026-11-30
 
 ## Context
 

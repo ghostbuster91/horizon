@@ -1,7 +1,6 @@
 # 0018: A repository's visibility comes from GHE, never from the uploader
 
 - **Status**: Accepted
-- **Date**: 2026-11-30
 - **Supersedes**: [0007](0007-auth-and-acl-model.md) item 2's upload authorization, as far
   as the visibility an upload records; [0008](0008-unified-cli-and-ci-upload-flow.md)
   item 3's `repo register` visibility

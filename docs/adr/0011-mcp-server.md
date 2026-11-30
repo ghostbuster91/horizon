@@ -1,7 +1,6 @@
 # 0011: An MCP server for coding agents (`horizon mcp`)
 
 - **Status**: Accepted
-- **Date**: 2026-11-28
 
 ## Context
 

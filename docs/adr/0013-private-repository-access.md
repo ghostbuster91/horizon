@@ -1,7 +1,6 @@
 # 0013: Private repositories, from GHE grants resolved once per request
 
 - **Status**: Accepted (replaces ADR 0007 item 3's Caffeine cache and per-repository check)
-- **Date**: 2026-11-28
 
 ## Context
 

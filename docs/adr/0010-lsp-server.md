@@ -2,7 +2,6 @@
 
 - **Status**: Accepted; the protocol library (Langoustine) is superseded by
   [0012](0012-lsp-on-lsp-smithy.md)
-- **Date**: 2026-11-28
 
 ## Context
 

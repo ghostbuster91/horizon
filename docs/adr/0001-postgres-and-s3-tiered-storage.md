@@ -1,7 +1,6 @@
 # 0001: Postgres + S3 two-tier storage instead of a graph database
 
 - **Status**: Accepted
-- **Date**: 2026-11-24
 
 ## Context
 

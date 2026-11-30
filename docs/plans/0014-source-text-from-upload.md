@@ -4,7 +4,7 @@ Implementation plan for [ADR 0014](../adr/0014-source-text-from-upload.md), kept
 record of how it was done. Each phase left `sbt test` green and was committed on its
 own; phases 4–6 were done together, without a transition.
 
-## Phase 0: Measure and correct the notes (done 2026-11-30)
+## Phase 0: Measure and correct the notes (done)
 
 Results are in `docs/scip-notes.md` §3 and §4:
 
@@ -29,7 +29,7 @@ fields"), to fix in the phase that touches each one:
   `GitSnapshot.scala` (deleted).
 - Phase 6: `docs/spec.md:307` and `:456`, `README.md:299`, `AGENTS.md:107`.
 
-## Phase 1: Index rewriting in `scip-index` (done 2026-11-30)
+## Phase 1: Index rewriting in `scip-index` (done)
 
 `ScipTextFill` and `ScipTextFillSuite`. On the real zinc and sbt indexes: nothing found
 gives back identical bytes, and filling from the checkouts gives every document text
@@ -55,7 +55,7 @@ gives back identical bytes, and filling from the checkouts gives every document 
     text set;
   - pre-existing text is never overwritten.
 
-## Phase 2: `horizon upload` fills text (done 2026-11-30)
+## Phase 2: `horizon upload` fills text (done)
 
 `CheckoutSources` (the restricted lookup) and `IndexFill` (the temporary filled index),
 used by `Main.runUpload`. Two additions to the original plan:
@@ -89,7 +89,7 @@ missing or refused.
   - non-UTF-8 bytes;
   - the uploaded size equals the rewritten file.
 
-## Phase 3: Ingest stores text (done 2026-11-30)
+## Phase 3: Ingest stores text (done)
 
 Differences from the outline below:
 
@@ -127,7 +127,7 @@ Differences from the outline below:
     `git hash-object` output for a known string);
   - a release snapshot gets sources and no occurrence blobs.
 
-## Phases 4–6: API reads text from S3; mirror removed; docs (done 2026-11-30)
+## Phases 4–6: API reads text from S3; mirror removed; docs (done)
 
 Done as one step, without the planned transition: older snapshots were not worth
 carrying a second source of text for.
@@ -157,7 +157,7 @@ carrying a second source of text for.
 - **Docs.** ADR 0014 is *Accepted* and ADR 0003 *Superseded by 0014*. `docs/spec.md`,
   `README.md` and `AGENTS.md` describe the upload-supplied text.
 
-## Real check (done 2026-11-30)
+## Real check (done)
 
 Run on the staged `horizon` binary, with no mirror anywhere, against a throwaway
 Postgres and Garage:

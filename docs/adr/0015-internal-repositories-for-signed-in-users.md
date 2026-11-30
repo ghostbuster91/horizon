@@ -1,7 +1,6 @@
 # 0015: Internal repositories are visible to signed-in humans only
 
 - **Status**: Accepted
-- **Date**: 2026-11-30
 - **Supersedes**: [0007](0007-auth-and-acl-model.md) item 3's `internal` short-circuit, and
   the open gap [0013](0013-private-repository-access.md) records under Consequences
 

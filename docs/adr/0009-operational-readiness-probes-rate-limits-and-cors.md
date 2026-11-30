@@ -1,7 +1,6 @@
 # 0009: Operational readiness — health probes, ad-hoc rate limiting, CORS, and SLF4J logging
 
 - **Status**: Accepted
-- **Date**: 2026-11-26
 
 ## Context
 
