@@ -11,7 +11,7 @@ import skunk.implicits.*
 import zio.ZIO
 import zio.query.ZQuery
 
-import horizon.auth.UploadTokens
+import horizon.auth.{AuthenticatedSession, GheRepository, UploadTokens}
 import horizon.db.*
 import horizon.ingest.{IndexUploads, RepoCoordinates}
 import horizon.scip.RepoId
@@ -31,17 +31,24 @@ final case class IngestJob(
   * `IndexUploads`/`IngestJobs`, plus the one query that module does not own
   * (`ingestJob(id)` is a read spec §6 asks for; `IngestJobs` only ever claims and updates).
   *
-  * `createIndexUpload` and `finalizeIndexUpload` are CI-only (spec §5's "CI uploads, GHE
-  * Actions OIDC, no shared secrets" — this module does not also invent a human-upload
-  * permission model spec §5 never describes). The bearer credential is checked twice in
-  * order: the primary path (GHE Actions OIDC, matched against the repository *this
-  * mutation names*, not just any repo the token happens to claim) and the fallback
-  * (`UploadTokens`, spec §5's "non-Actions runners" path) — exactly spec §5's two
-  * mechanisms, in the priority order it states them.
+  * Three kinds of uploader may call `createIndexUpload` and `finalizeIndexUpload`, and each
+  * brings both its authorization and the repository's visibility from a source it cannot
+  * forge (ADR 0018):
+  *
+  *   - a bearer that is a GHE Actions OIDC token for the repository *this mutation names*:
+  *     the visibility is the token's signed `repository_visibility` claim;
+  *   - any other bearer, as a scoped `UploadTokens` secret (spec §5's "non-Actions runners"
+  *     path): the visibility is what GHE answers for `gheToken`, a GHE token the upload
+  *     brings along, used once and never stored;
+  *   - a signed-in human (`horizon login`), whom GHE lets push to the repository: the
+  *     visibility is GHE's answer to the same question, asked with their session's token.
   */
 object IngestResolver {
 
   private val PresignTtl: FiniteDuration = 15.minutes
+
+  /** How long an upload waits on GHE for a repository's visibility before it is refused. */
+  private val GheTimeout: FiniteDuration = 10.seconds
 
   def createIndexUpload(
       args: CreateIndexUploadArgs,
@@ -72,30 +79,23 @@ object IngestResolver {
       args: CreateIndexUploadArgs,
       env: Env
   ): IO[IndexUpload] = {
-    val input       = args.input
-    val coordinates = RepoCoordinates(
-      org = input.repo.org,
-      name = input.repo.name,
-      defaultBranch = input.repo.defaultBranch,
-      visibility = Mappings.visibility(input.repo.visibility)
-    )
+    val input = args.input
     for {
       _       <- validateCreateInput(input)
       created <- env.resources.pool.use { session =>
                    val uploads = IndexUploads.sql(session, env.resources.objects)
                    // Authorize *before* touching the `repo` table: `upsertRepo` updates
                    // visibility on conflict, so running it beforehand would let an
-                   // unauthorized caller declassify a private repo even when
+                   // unauthorized caller rewrite a repo's visibility even when
                    // authorization rejects the request.
-                   authorizeCiForRepo(
-                     env,
-                     session,
-                     viewer.identity,
-                     input.repo.org,
-                     input.repo.name
-                   ) *>
+                   authorizeUpload(env, session, viewer.identity, input).flatMap { visibility =>
                      uploads.create(
-                       coordinates,
+                       RepoCoordinates(
+                         org = input.repo.org,
+                         name = input.repo.name,
+                         defaultBranch = input.repo.defaultBranch,
+                         visibility = visibility
+                       ),
                        input.commitSha,
                        input.ref,
                        Mappings.snapshotKind(input.kind),
@@ -103,6 +103,7 @@ object IngestResolver {
                        input.sizeBytes,
                        PresignTtl
                      )
+                   }
                  }
     } yield IndexUpload(
       created.id.value.toString,
@@ -132,7 +133,7 @@ object IngestResolver {
                             )
                         }
                  expected = s"${row.repo.org}/${row.repo.name}"
-                 _       <- authorizeCi(env, session, viewer.identity, Some(row.repoId), expected)
+                 _       <- authorizeUploader(env, session, viewer.identity, row.repoId, expected)
                  result  <- uploads.finalize(uploadId)
                  jobId   <- result match {
                             case Right(id)     => IO.pure(id)
@@ -148,59 +149,64 @@ object IngestResolver {
                 }
     } yield result
 
-  private def authorizeCiForRepo(
+  /** Who may upload for the repository `input` names, and how visible that repository is:
+    * each uploader's answer to both comes from GHE, never from the mutation (ADR 0018).
+    */
+  private def authorizeUpload(
       env: Env,
       session: skunk.Session[IO],
       identity: RequestIdentity,
-      org: String,
-      name: String
-  ): IO[Unit] = {
+      input: CreateIndexUploadInput
+  ): IO[Visibility] = {
+    val org          = input.repo.org
+    val name         = input.repo.name
     val expectedRepo = s"$org/$name"
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
-          case Right(_)   => IO.unit
-          case Left(oidc) =>
+          case Right(claims) => IO.pure(claims.repositoryVisibility)
+          case Left(oidc)    =>
             session.option(Statements.findRepoId)((org, name)).flatMap {
-              case Some(repoId) => verifyUploadToken(session, token, repoId, expectedRepo, oidc)
-              case None         =>
+              case Some(repoId) =>
+                verifyUploadToken(session, token, repoId, expectedRepo, oidc) *>
+                  visibilityFromGhe(env, input.gheToken, org, name)
+              case None =>
                 IO.raiseError(
                   GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
                 )
             }
         }
-      case _ =>
-        IO.raiseError(
-          GraphQLError("CI uploads require a CI credential (OIDC token or upload token)")
-        )
+      case RequestIdentity.Human(human) => pushable(env, human, org, name).map(_.visibility)
+      case RequestIdentity.Anonymous    => IO.raiseError(NoCredential)
     }
   }
 
-  private def authorizeCi(
+  /** [[authorizeUpload]]'s authorization alone, for an upload that already has its repo. */
+  private def authorizeUploader(
       env: Env,
       session: skunk.Session[IO],
       identity: RequestIdentity,
-      repoId: Option[RepoId],
+      repoId: RepoId,
       expectedRepo: String
   ): IO[Unit] =
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
           case Right(_)   => IO.unit
-          case Left(oidc) =>
-            repoId match {
-              case Some(id) => verifyUploadToken(session, token, id, expectedRepo, oidc)
-              case None     =>
-                IO.raiseError(
-                  GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
-                )
-            }
+          case Left(oidc) => verifyUploadToken(session, token, repoId, expectedRepo, oidc)
         }
-      case _ =>
-        IO.raiseError(
-          GraphQLError("CI uploads require a CI credential (OIDC token or upload token)")
-        )
+      case RequestIdentity.Human(human) =>
+        expectedRepo.split('/') match {
+          case Array(org, name) => pushable(env, human, org, name).void
+          case _                => IO.raiseError(GraphQLError(s"not a repository: $expectedRepo"))
+        }
+      case RequestIdentity.Anonymous => IO.raiseError(NoCredential)
     }
+
+  private val NoCredential: GraphQLError =
+    GraphQLError(
+      "uploads need a credential: a GHE Actions OIDC token, an upload token, or a `horizon login` session"
+    )
 
   private def verifyUploadToken(
       session: skunk.Session[IO],
@@ -216,6 +222,73 @@ object IngestResolver {
           GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidcError)")
         )
     }
+
+  /** The repository as GHE describes it to a signed-in human, who may upload for it only
+    * if GHE lets them push to it: reading it is not enough, or anyone who can read a
+    * repository could replace its index.
+    */
+  private def pushable(
+      env: Env,
+      human: AuthenticatedSession,
+      org: String,
+      name: String
+  ): IO[GheRepository] =
+    described(env, human.accessToken, org, name).flatMap { repository =>
+      IO.raiseUnless(repository.canPush)(
+        GraphQLError(s"not authorized to upload for $org/$name: GHE does not let you push to it")
+      ).as(repository)
+    }
+
+  /** An upload token's visibility, from GHE as `gheToken` sees the repository. The token
+    * goes in GHE's `Authorization` header and nowhere else: not stored, not logged, not in
+    * an error.
+    */
+  private def visibilityFromGhe(
+      env: Env,
+      gheToken: Option[String],
+      org: String,
+      name: String
+  ): IO[Visibility] =
+    gheToken match {
+      case Some(token) => described(env, token, org, name).map(_.visibility)
+      case None        =>
+        IO.raiseError(
+          GraphQLError(
+            s"an upload token needs a GHE token that can read $org/$name, for GHE to say how " +
+              "visible it is (`horizon upload --ghe-token` or HORIZON_GHE_TOKEN)"
+          )
+        )
+    }
+
+  /** GHE's description of `org/name`, failing the upload when GHE has none to give: a
+    * repository the token cannot see, a different repository (a rename GHE redirected), or
+    * GHE unreachable. Every failure denies; none falls back to a guessed visibility.
+    */
+  private def described(
+      env: Env,
+      accessToken: String,
+      org: String,
+      name: String
+  ): IO[GheRepository] = {
+    val expectedRepo = s"$org/$name"
+    env.resources.gheRepositories
+      .describe(accessToken, org, name)
+      .timeout(GheTimeout)
+      .adaptError {
+        case failure if !failure.isInstanceOf[GraphQLError] =>
+          GraphQLError(s"could not ask GHE about $expectedRepo: ${failure.getMessage}")
+      }
+      .flatMap {
+        case Some(repository) if repository.fullName.equalsIgnoreCase(expectedRepo) =>
+          IO.pure(repository)
+        case Some(repository) =>
+          IO.raiseError(
+            GraphQLError(s"GHE describes $expectedRepo as ${repository.fullName}; upload for that")
+          )
+        case None =>
+          IO.raiseError(GraphQLError(s"GHE does not show $expectedRepo to this token"))
+      }
+  }
 
   private def parseUploadId(raw: String): IO[UploadId] =
     IO(UploadId(UUID.fromString(raw))).adaptError { case _: IllegalArgumentException =>
@@ -265,7 +338,7 @@ object IngestResolver {
                   )
                 case bearer: RequestIdentity.Bearer =>
                   val expected = s"${row.repoOrg}/${row.repoName}"
-                  authorizeCi(env, session, bearer, Some(row.repoId), expected).attempt.map {
+                  authorizeUploader(env, session, bearer, row.repoId, expected).attempt.map {
                     case Right(_) => Some(toJob(row, env))
                     case Left(_)  => None
                   }

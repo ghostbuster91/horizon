@@ -1,6 +1,7 @@
 package horizon.auth
 
 import cats.effect.{IO, Ref}
+import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -64,5 +65,65 @@ object GheRepositoriesSuite extends SimpleIOSuite {
       result <-
         GheRepositories.instance(serving(5, seen), apiBase).readablePrivate("revoked").attempt
     } yield expect(result.isLeft)
+  }
+
+  /** Serves `GET /repos/{owner}/{name}` for the one repository `acme/widgets`, to
+    * `ghu_token` only, answering `body`.
+    */
+  private def describing(body: Json): Client[IO] =
+    Client.fromHttpApp(HttpApp[IO] { request =>
+      val visible = request.headers.get[Authorization].exists {
+        case Authorization(Credentials.Token(AuthScheme.Bearer, "ghu_token")) => true
+        case _                                                                => false
+      }
+      if request.uri.path.renderString != "/api/v3/repos/acme/widgets" then
+        IO.pure(Response[IO](Status.NotFound))
+      else if !visible then IO.pure(Response[IO](Status.NotFound))
+      else IO.pure(Response[IO](Status.Ok).withEntity(body))
+    })
+
+  private def describe(body: Json, token: String = "ghu_token", name: String = "widgets") =
+    GheRepositoryLookup.instance(describing(body), apiBase).describe(token, "acme", name)
+
+  test("describe reads GHE's visibility and whether the token's owner may push") {
+    val body = Json.obj(
+      "full_name"   -> "acme/widgets".asJson,
+      "private"     -> true.asJson,
+      "visibility"  -> "internal".asJson,
+      "permissions" -> Json.obj("pull" -> true.asJson, "push" -> true.asJson)
+    )
+    describe(body).map(found =>
+      expect(found == Some(GheRepository("acme/widgets", horizon.db.Visibility.Internal, true)))
+    )
+  }
+
+  test("describe of a repository without permissions (an installation token) cannot push") {
+    val body = Json.obj(
+      "full_name"  -> "acme/widgets".asJson,
+      "private"    -> false.asJson,
+      "visibility" -> "public".asJson
+    )
+    describe(body).map(found =>
+      expect(found == Some(GheRepository("acme/widgets", horizon.db.Visibility.Public, false)))
+    )
+  }
+
+  test("describe falls back to `private` when GHE does not report a visibility") {
+    val body = Json.obj("full_name" -> "acme/widgets".asJson, "private" -> true.asJson)
+    describe(body).map(found =>
+      expect(found.map(_.visibility) == Some(horizon.db.Visibility.Private))
+    )
+  }
+
+  test("describe of a repository the token cannot see is None, not an error") {
+    val body = Json.obj("full_name" -> "acme/widgets".asJson, "visibility" -> "public".asJson)
+    (describe(body, token = "other"), describe(body, name = "missing")).tupled.map {
+      (hidden, missing) => expect(hidden.isEmpty && missing.isEmpty)
+    }
+  }
+
+  test("describe of a visibility Horizon does not know is an error") {
+    val body = Json.obj("full_name" -> "acme/widgets".asJson, "visibility" -> "secret".asJson)
+    describe(body).attempt.map(result => expect(result.isLeft))
   }
 }

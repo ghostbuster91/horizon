@@ -117,11 +117,20 @@ On other CI systems, an operator registers the repository and issues a scoped up
 token, which CI passes as `HORIZON_UPLOAD_TOKEN`:
 
 ```sh
-horizon repo register --repo acme/widgets --visibility internal
+horizon repo register --repo acme/widgets
 horizon token issue --name jenkins --repo acme/widgets --expires-in 90d
 horizon token list
 horizon token revoke --id 1
 ```
+
+CI also passes a GHE token that can read the repository, as `HORIZON_GHE_TOKEN` (or
+`--ghe-token`); the token the job clones with will do. Horizon asks GHE with it how
+visible the repository is, and does not store it. It does not authorize the upload; the
+upload token does.
+
+To upload by hand, run `horizon login --url https://horizon.example.com` first: with no
+other credential, `horizon upload` uses that session, and Horizon accepts it for
+repositories GHE lets you push to.
 
 Before uploading, the CLI fills in each indexed file's source text from the checkout it
 runs in, so run it after the indexer, in the same checkout. It reads only files under
@@ -211,7 +220,10 @@ Horizon asks GHE (`/user/repos`) as that user and caches the answer for 5 minute
 revoked grant can stay visible that long. If GHE can't be reached, private repositories
 are hidden. CI tokens see only the jobs of the repository they upload for.
 
-To index a private repository, upload it with `--visibility private`.
+Horizon records a repository's visibility as GHE reports it, on every upload: from the
+Actions OIDC token's `repository_visibility` claim, or by asking GHE with the uploader's
+GHE token or login session. The uploader cannot set it (ADR 0018). `horizon repo register`
+creates a repository as `private` until its first upload.
 
 ## Deployment
 
@@ -318,9 +330,9 @@ plain HTTP):
 ```sh
 sbt "cli/run worker"
 sbt "cli/run api"
-sbt "cli/run repo register --repo org/name --visibility public"
+sbt "cli/run repo register --repo org/name"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
-sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --wait"
+sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"
 ```
 
 ### How it is built

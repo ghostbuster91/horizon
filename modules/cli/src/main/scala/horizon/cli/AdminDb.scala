@@ -10,7 +10,7 @@ import skunk.codec.all.*
 import skunk.implicits.*
 
 import horizon.auth.{UploadTokenId, UploadTokenSummary, UploadTokens}
-import horizon.db.{Codecs, DbConfig, Visibility}
+import horizon.db.{Codecs, DbConfig}
 import horizon.scip.RepoId
 
 /** Database configuration for CLI admin commands (`repo register`, `token issue|list|revoke`),
@@ -28,17 +28,18 @@ object AdminDbConfig {
   * `registerRepo` exists because `createIndexUpload` intentionally checks upload-token
   * authorization *before* touching `repo` (preventing unauthorized callers from
   * modifying an existing repo's visibility), so a non-Actions repository must be
-  * registered once before an operator issues a scoped token for it.
+  * registered once before an operator issues a scoped token for it. It does not say how
+  * visible the repository is: a new row is `private` until its first upload records what
+  * GHE reports, and an existing row keeps its visibility (ADR 0018).
   */
 final class AdminSql private (session: Session[IO]) {
 
   def registerRepo(
       org: String,
       name: String,
-      defaultBranch: String,
-      visibility: Visibility
+      defaultBranch: String
   ): IO[RepoId] =
-    session.unique(AdminStatements.upsertRepo)((org, name, defaultBranch, visibility))
+    session.unique(AdminStatements.upsertRepo)((org, name, defaultBranch))
 
   def findRepoId(org: String, name: String): IO[Option[RepoId]] =
     session.option(AdminStatements.findRepoId)((org, name))
@@ -93,15 +94,11 @@ object AdminSql {
 
 private object AdminStatements {
 
-  private val upsertEncoder: Encoder[(String, String, String, Visibility)] =
-    text *: text *: text *: Codecs.visibility
-
-  val upsertRepo: Query[(String, String, String, Visibility), RepoId] =
+  val upsertRepo: Query[(String, String, String), RepoId] =
     sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
-          VALUES ($upsertEncoder)
+          VALUES ($text, $text, $text, 'private')
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET default_branch = EXCLUDED.default_branch,
-                visibility = EXCLUDED.visibility
+            SET default_branch = EXCLUDED.default_branch
           RETURNING id""".query(Codecs.repoId)
 
   val findRepoId: Query[(String, String), RepoId] =

@@ -9,7 +9,7 @@ import fs2.io.file.Path
 import org.http4s.Uri
 
 import horizon.auth.UploadTokenId
-import horizon.db.{SnapshotKind, Visibility}
+import horizon.db.SnapshotKind
 
 final case class RepoSlug(org: String, name: String) {
   def render: String = s"$org/$name"
@@ -43,12 +43,15 @@ final case class UploadOptions(
     indexPath: Path,
     repo: RepoSlug,
     defaultBranch: String,
-    visibility: Visibility,
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
     toolName: String,
     token: Option[String],
+    /** A GHE token that can read the repository, for an upload-token upload: Horizon asks
+      * GHE with it how visible the repository is (ADR 0018).
+      */
+    gheToken: Option[String],
     oidcAudience: String,
     waitForReady: Boolean,
     pollInterval: FiniteDuration,
@@ -62,8 +65,7 @@ final case class UploadOptions(
 
 final case class RegisterRepoOptions(
     repo: RepoSlug,
-    defaultBranch: String,
-    visibility: Visibility
+    defaultBranch: String
 )
 
 final case class IssueTokenOptions(
@@ -96,16 +98,6 @@ object CliCommands {
       RepoSlug.parse(string).toValidatedNel
 
     override def defaultMetavar: String = "org/name"
-  }
-
-  private given Argument[Visibility] = new Argument[Visibility] {
-    override def read(string: String): ValidatedNel[String, Visibility] =
-      Visibility
-        .fromWireName(string.toLowerCase)
-        .leftMap(_ => s"Visibility must be public, internal, or private, got: '$string'")
-        .toValidatedNel
-
-    override def defaultMetavar: String = "public|internal|private"
   }
 
   private given Argument[SnapshotKind] = new Argument[SnapshotKind] {
@@ -166,13 +158,6 @@ object CliCommands {
         Opts
           .option[String]("default-branch", help = "Repository default branch.")
           .withDefault("main")
-      val visibility =
-        Opts
-          .option[Visibility](
-            "visibility",
-            help = "Repository visibility (public|internal|private)."
-          )
-          .withDefault(Visibility.Internal)
       val commitSha =
         Opts
           .option[String]("commit", short = "c", help = "Full git commit SHA (40 or 64 hex chars).")
@@ -193,8 +178,21 @@ object CliCommands {
         Opts.option[String]("tool", help = "Indexer tool name.").withDefault("scip-java")
       val token =
         Opts
-          .option[String]("token", help = "CI bearer token (upload token or OIDC JWT).")
+          .option[String](
+            "token",
+            help = "Upload token or OIDC JWT. Without one: the GitHub Actions OIDC token, " +
+              "then the session `horizon login` stored for --url."
+          )
           .orElse(Opts.env[String]("HORIZON_UPLOAD_TOKEN", help = "Fallback CI upload token."))
+          .orNone
+      val gheToken =
+        Opts
+          .option[String](
+            "ghe-token",
+            help = "GHE token that can read the repository; an upload token needs one, for GHE " +
+              "to say how visible the repository is. Sent to Horizon, which uses it once."
+          )
+          .orElse(Opts.env[String]("HORIZON_GHE_TOKEN", help = "GHE token for --ghe-token."))
           .orNone
       val oidcAudience =
         Opts
@@ -235,19 +233,19 @@ object CliCommands {
           indexPath,
           repo,
           defaultBranch,
-          visibility,
           commitSha,
           ref,
           kind,
           toolName
         ).tupled
-      val authAndWait = (token, oidcAudience, waitForReady, pollInterval, waitTimeout).tupled
-      val sources     = (sourceRoot, noFillText).tupled
+      val authAndWait =
+        (token, gheToken, oidcAudience, waitForReady, pollInterval, waitTimeout).tupled
+      val sources = (sourceRoot, noFillText).tupled
 
       (core, authAndWait, sources).mapN {
         case (
-              (u, idx, rp, branch, vis, sha, rf, maybeKind, tool),
-              (tok, aud, waitFlag, poll, timeout),
+              (u, idx, rp, branch, sha, rf, maybeKind, tool),
+              (tok, ghe, aud, waitFlag, poll, timeout),
               (root, noFill)
             ) =>
           val resolvedKind =
@@ -260,12 +258,12 @@ object CliCommands {
               indexPath = idx,
               repo = rp,
               defaultBranch = branch,
-              visibility = vis,
               commitSha = sha,
               ref = rf,
               kind = resolvedKind,
               toolName = tool,
               token = tok,
+              gheToken = ghe,
               oidcAudience = aud,
               waitForReady = waitFlag,
               pollInterval = poll,
@@ -279,20 +277,18 @@ object CliCommands {
 
   private val registerRepoCmd: Opts[CliCommand] =
     Opts.subcommand("repo", "Repository administration commands.") {
-      Opts.subcommand("register", "Register or update a repository row in Postgres.") {
+      Opts.subcommand(
+        "register",
+        "Register a repository, so an upload token can be issued for it. It stays private " +
+          "until its first upload, which records the visibility GHE reports."
+      ) {
         (
           Opts.option[RepoSlug]("repo", short = "r", help = "Repository in org/name format."),
           Opts
             .option[String]("default-branch", help = "Repository default branch.")
-            .withDefault("main"),
-          Opts
-            .option[Visibility](
-              "visibility",
-              help = "Repository visibility (public|internal|private)."
-            )
-            .withDefault(Visibility.Internal)
-        ).mapN((repo, defaultBranch, visibility) =>
-          CliCommand.RegisterRepo(RegisterRepoOptions(repo, defaultBranch, visibility))
+            .withDefault("main")
+        ).mapN((repo, defaultBranch) =>
+          CliCommand.RegisterRepo(RegisterRepoOptions(repo, defaultBranch))
         )
       }
     }

@@ -164,11 +164,13 @@ final case class SearchSymbolsArgs(query: String, first: Option[Int])
 final case class UnprovidedPackagesArgs(first: Option[Int], after: Option[String])
 final case class IngestJobArgs(id: String)
 
+/** No `visibility`: the uploader does not say how visible a repository is, GHE does
+  * (ADR 0018).
+  */
 final case class RepoInput(
     org: String,
     name: String,
-    defaultBranch: String,
-    visibility: GqlVisibility
+    defaultBranch: String
 )
 
 final case class CreateIndexUploadInput(
@@ -177,7 +179,12 @@ final case class CreateIndexUploadInput(
     ref: String,
     kind: GqlSnapshotKind,
     sizeBytes: Long,
-    toolName: String
+    toolName: String,
+    /** A GHE token that can read the repository, for an upload-token upload: GHE is asked
+      * with it how visible the repository is, and it is neither stored nor used for
+      * anything else. OIDC and human uploads carry their own answer and ignore it.
+      */
+    gheToken: Option[String] = None
 )
 
 final case class CreateIndexUploadArgs(input: CreateIndexUploadInput)

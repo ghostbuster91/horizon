@@ -107,7 +107,8 @@ object NavigationApiSuite extends SimpleIOSuite {
         gheOAuth = GheOAuth.instance(noClient, oauthConfig),
         gheDeviceAuth = horizon.auth.GheDeviceAuth.instance(noClient, oauthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
-        repoGrants = ApiHarness.NoGrants
+        repoGrants = ApiHarness.NoGrants,
+        gheRepositories = ApiHarness.NoGheRepositories
       )
       use(Env.live(resources))
     }

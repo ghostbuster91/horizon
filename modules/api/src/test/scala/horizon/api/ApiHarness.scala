@@ -12,12 +12,14 @@ import horizon.auth.{
   GheDeviceAuth,
   GheOAuth,
   GheOAuthConfig,
+  GheRepository,
+  GheRepositoryLookup,
   JwksSource,
   RepoGrants,
   TokenCipher,
   UserId
 }
-import horizon.db.{Rows, Sessions, TestPostgres}
+import horizon.db.{Rows, Sessions, TestPostgres, Visibility}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.RepoId
 
@@ -26,12 +28,14 @@ import horizon.scip.RepoId
   * for everything else [[AppResources]] needs. Nothing in this suite exercises GHE OAuth,
   * GHE Actions OIDC or GHE repository grants for real, so those are doubles that fail
   * loudly if a test ever does reach them, rather than fakes with behaviour of their own. A
-  * suite about private repositories passes its own `grants`.
+  * suite about private repositories passes its own `grants`; one that uploads passes the
+  * `gheRepositories` an upload asks for the repository's visibility (ADR 0018).
   */
 final class ApiHarness(
     val database: TestPostgres.Database,
     val objects: InMemoryObjectStore,
-    val grants: RepoGrants[IO] = ApiHarness.NoGrants
+    val grants: RepoGrants[IO] = ApiHarness.NoGrants,
+    val gheRepositories: GheRepositoryLookup[IO] = ApiHarness.NoGheRepositories
 ) {
 
   /** Acquires the session pool once and builds [[Env]] around it for the duration of
@@ -54,7 +58,8 @@ final class ApiHarness(
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         gheDeviceAuth = GheDeviceAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
-        repoGrants = grants
+        repoGrants = grants,
+        gheRepositories = gheRepositories
       )
     }
 
@@ -67,11 +72,37 @@ final class ApiHarness(
 
 object ApiHarness {
 
-  def create(name: String): ApiHarness =
+  def create(
+      name: String,
+      gheRepositories: GheRepositoryLookup[IO] = NoGheRepositories
+  ): ApiHarness =
     new ApiHarness(
       TestPostgres.migrated(name),
-      InMemoryObjectStore.create.unsafeRunSync()(using IORuntime.global)
+      InMemoryObjectStore.create.unsafeRunSync()(using IORuntime.global),
+      gheRepositories = gheRepositories
     )
+
+  private[api] object NoGheRepositories extends GheRepositoryLookup[IO] {
+    override def describe(
+        accessToken: String,
+        owner: String,
+        name: String
+    ): IO[Option[GheRepository]] =
+      IO.raiseError(new UnsupportedOperationException("ApiHarness does not reach GHE"))
+  }
+
+  /** GHE as an uploader sees it: every repository exists, with `visibility`, and the token's
+    * owner may push to it, whatever the token.
+    */
+  def gheSaying(visibility: Visibility): GheRepositoryLookup[IO] =
+    new GheRepositoryLookup[IO] {
+      override def describe(
+          accessToken: String,
+          owner: String,
+          name: String
+      ): IO[Option[GheRepository]] =
+        IO.pure(Some(GheRepository(s"$owner/$name", visibility, canPush = true)))
+    }
 
   private[api] object NoGrants extends RepoGrants[IO] {
     override def readablePrivate(user: UserId, accessToken: String): IO[Set[String]] =

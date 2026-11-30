@@ -43,20 +43,16 @@ object CliEndToEndSuite extends SimpleIOSuite {
     Sessions.single(harness.database.config).use { session =>
       val admin = AdminSql.sql(session)
       for {
-        missing <- admin.issueToken("ci", List(RepoSlug("acme", "missing")), None).attempt
-        repoId  <- admin.registerRepo(
-                    "acme",
-                    "widgets",
-                    "main",
-                    Visibility.Private
-                  )
+        missing    <- admin.issueToken("ci", List(RepoSlug("acme", "missing")), None).attempt
+        repoId     <- admin.registerRepo("acme", "widgets", "main")
+        registered <- visibilityOf(session, repoId)
+        // An upload records GHE's answer; re-registering must not undo it.
+        _ <- session.execute(
+               sql"UPDATE repo SET visibility = 'public' WHERE id = ${horizon.db.Codecs.repoId}".command
+             )(repoId)
         // Re-registering with different casing updates the existing row instead of duplicating.
-        sameId <- admin.registerRepo(
-                    "Acme",
-                    "Widgets",
-                    "main",
-                    Visibility.Internal
-                  )
+        sameId            <- admin.registerRepo("Acme", "Widgets", "develop")
+        reRegistered      <- visibilityOf(session, repoId)
         (tokenId, secret) <-
           admin.issueToken("jenkins", List(RepoSlug("acme", "widgets")), Some(7.days))
         listedBefore <- admin.listTokens()
@@ -66,6 +62,8 @@ object CliEndToEndSuite extends SimpleIOSuite {
       } yield expect.all(
         missing.isLeft,
         repoId == sameId,
+        registered == "private",
+        reRegistered == "public",
         secret.nonEmpty,
         listedBefore.map(_.id) == List(tokenId),
         listedBefore.head.repos == List("acme/widgets"),
@@ -80,7 +78,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
   test(
     "UploadClient uploads a real SCIP index end-to-end through GraphQL, S3 PUT, worker, and poll"
   ) {
-    val harness   = ApiHarness.create("cli_e2e_upload")
+    val harness   = ApiHarness.create("cli_e2e_upload", ApiHarness.gheSaying(Visibility.Internal))
     val commitSha = "c" * 40
 
     harness.withResources { resources =>
@@ -90,12 +88,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
         // Bootstrap repo and scoped upload token via AdminSql, the same flow an operator runs.
         (_, bearerToken) <- resources.pool.use { session =>
                               val admin = AdminSql.sql(session)
-                              admin.registerRepo(
-                                "acme",
-                                "common",
-                                "main",
-                                Visibility.Private
-                              ) *> admin.issueToken(
+                              admin.registerRepo("acme", "common", "main") *> admin.issueToken(
                                 "ci-runner",
                                 List(RepoSlug("acme", "common")),
                                 None
@@ -120,11 +113,11 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         org = "acme",
                                         name = "common",
                                         defaultBranch = "main",
-                                        visibility = Visibility.Private,
                                         commitSha = commitSha,
                                         ref = "refs/heads/main",
                                         kind = SnapshotKind.BranchHead,
-                                        toolName = "scip-java"
+                                        toolName = "scip-java",
+                                        gheToken = Some("ghp_ci")
                                       )
                                     )
                                     .attempt
@@ -137,11 +130,11 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             org = "acme",
                             name = "common",
                             defaultBranch = "main",
-                            visibility = Visibility.Private,
                             commitSha = commitSha,
                             ref = "refs/heads/main",
                             kind = SnapshotKind.BranchHead,
-                            toolName = "scip-java"
+                            toolName = "scip-java",
+                            gheToken = Some("ghp_ci")
                           )
                         )
                       worker = IngestWorker.instance(
@@ -161,10 +154,16 @@ object CliEndToEndSuite extends SimpleIOSuite {
                       docCount <- resources.pool.use(
                                     _.unique(sql"SELECT count(*) FROM document".query(int8))
                                   )
-                    } yield (rejected, enqueued, claimed, polled, docCount)
+                      recorded <- resources.pool.use(
+                                    _.unique(
+                                      sql"SELECT visibility FROM repo WHERE ghe_name = 'common'"
+                                        .query(text)
+                                    )
+                                  )
+                    } yield (rejected, enqueued, claimed, polled, docCount, recorded)
                   }
       } yield {
-        val (rejected, enqueued, claimed, polled, docCount) = result
+        val (rejected, enqueued, claimed, polled, docCount, recorded) = result
         expect.all(
           rejected.isLeft,
           enqueued.status == "QUEUED",
@@ -172,11 +171,84 @@ object CliEndToEndSuite extends SimpleIOSuite {
           polled.id == enqueued.id,
           polled.isReady,
           polled.documentsIngested == 26,
-          docCount == 26L
+          docCount == 26L,
+          // Registered private; the upload recorded what GHE says, through `--ghe-token`.
+          recorded == "internal"
         )
       }
     }
   }
+
+  test(
+    "a signed-in human GHE lets push uploads with their `horizon login` session, finalize and poll included"
+  ) {
+    val harness   = ApiHarness.create("cli_e2e_human_upload", ApiHarness.gheSaying(Visibility.Public))
+    val commitSha = "d" * 40
+
+    harness.withResources { resources =>
+      val env = Env.live(resources)
+      for {
+        mounted <- runZio(GraphQLRoutes.build(resources, env, GraphQLRoutes.DefaultApiPath))
+        bearer  <- resources.pool
+                    .use { session =>
+                      horizon.auth.AppUsers.sql(session).upsert(7L, "alice").flatMap { userId =>
+                        horizon.auth.UserSessions
+                          .sql(session, resources.sessionCipher)
+                          .create(userId, "ghu_alice", Nil, 1.day)
+                      }
+                    }
+                    .map(_.bearerValue)
+        uploader = UploadClient.instance(localClient(mounted, harness.objects))
+        endpoint = UploadClient.graphqlEndpoint(Uri.unsafeFromString("https://horizon.local"))
+        polled  <- Files[IO].tempFile.use { indexFile =>
+                    fs2.Stream
+                      .chunk(Chunk.byteVector(rawIndex))
+                      .through(Files[IO].writeAll(indexFile))
+                      .compile
+                      .drain *>
+                      uploader
+                        .upload(
+                          UploadRequest(
+                            endpoint = endpoint,
+                            bearerToken = bearer,
+                            indexPath = indexFile,
+                            org = "acme",
+                            name = "manual",
+                            defaultBranch = "main",
+                            commitSha = commitSha,
+                            ref = "refs/heads/main",
+                            kind = SnapshotKind.BranchHead,
+                            toolName = "scip-java"
+                          )
+                        )
+                        .flatTap(_ =>
+                          IngestWorker
+                            .instance(resources.pool, harness.objects, "cli-human")
+                            .runOnce
+                        )
+                        .flatMap(enqueued =>
+                          uploader.pollUntilDone(
+                            endpoint,
+                            bearer,
+                            enqueued.id,
+                            10.millis,
+                            5.seconds,
+                            _ => IO.unit
+                          )
+                        )
+                  }
+        recorded <-
+          resources.pool.use(
+            _.unique(sql"SELECT visibility FROM repo WHERE ghe_name = 'manual'".query(text))
+          )
+      } yield expect.all(polled.isReady, recorded == "public")
+    }
+  }
+
+  private def visibilityOf(session: skunk.Session[IO], repoId: horizon.scip.RepoId): IO[String] =
+    session.unique(
+      sql"SELECT visibility FROM repo WHERE id = ${horizon.db.Codecs.repoId}".query(text)
+    )(repoId)
 
   /** Bridges `UploadClient`'s http4s `Client[IO]` directly to the real Caliban
     * `GraphQLRoutes` (`POST /api/graphql`) and to `InMemoryObjectStore` (`PUT memory://...`).

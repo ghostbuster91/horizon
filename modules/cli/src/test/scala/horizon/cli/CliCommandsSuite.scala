@@ -8,7 +8,7 @@ import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, Response, Status, Uri}
 import weaver.SimpleIOSuite
 
-import horizon.db.{SnapshotKind, Visibility}
+import horizon.db.SnapshotKind
 
 object CliCommandsSuite extends SimpleIOSuite {
 
@@ -61,7 +61,7 @@ object CliCommandsSuite extends SimpleIOSuite {
         case CliCommand.Upload(opts) =>
           opts.repo == RepoSlug("acme", "widgets") &&
           opts.kind == SnapshotKind.BranchHead &&
-          opts.visibility == Visibility.Internal &&
+          opts.gheToken.isEmpty &&
           opts.toolName == "scip-java" &&
           !opts.waitForReady
         case _ => false
@@ -102,6 +102,52 @@ object CliCommandsSuite extends SimpleIOSuite {
         options(parse("--source-root", "/work/repo"))
       ) and
       expect.same(Some((false, None)), options(parse("--no-fill-text")))
+  }
+
+  pureTest("upload takes a GHE token, and no visibility: GHE says that (ADR 0018)") {
+    def parse(extra: String*) =
+      CliCommands.command.parse(
+        List(
+          "upload",
+          "--url",
+          "https://horizon.example.com",
+          "--index",
+          "index.scip",
+          "--repo",
+          "acme/widgets",
+          "--commit",
+          validSha,
+          "--ref",
+          "refs/heads/main"
+        ) ++ extra
+      )
+    val withGhe = parse("--ghe-token", "ghp_jenkins").toOption.collect {
+      case CliCommand.Upload(opts) => opts.gheToken
+    }
+    val fromEnv = CliCommands.command
+      .parse(
+        List(
+          "upload",
+          "--url",
+          "https://horizon.example.com",
+          "--index",
+          "index.scip",
+          "--repo",
+          "acme/widgets",
+          "--commit",
+          validSha,
+          "--ref",
+          "refs/heads/main"
+        ),
+        Map("HORIZON_GHE_TOKEN" -> "ghp_env")
+      )
+      .toOption
+      .collect { case CliCommand.Upload(opts) => opts.gheToken }
+    expect.all(
+      withGhe == Some(Some("ghp_jenkins")),
+      fromEnv == Some(Some("ghp_env")),
+      parse("--visibility", "public").isLeft
+    )
   }
 
   pureTest("upload command falls back to CI environment variables") {
@@ -175,10 +221,11 @@ object CliCommandsSuite extends SimpleIOSuite {
         "--repo",
         "acme/core",
         "--default-branch",
-        "master",
-        "--visibility",
-        "private"
+        "master"
       )
+    )
+    val registerWithVisibility = CliCommands.command.parse(
+      List("repo", "register", "--repo", "acme/core", "--visibility", "public")
     )
     val issue = CliCommands.command.parse(
       List(
@@ -201,10 +248,10 @@ object CliCommandsSuite extends SimpleIOSuite {
       register.exists {
         case CliCommand.RegisterRepo(opts) =>
           opts.repo == RepoSlug("acme", "core") &&
-          opts.defaultBranch == "master" &&
-          opts.visibility == Visibility.Private
+          opts.defaultBranch == "master"
         case _ => false
       },
+      registerWithVisibility.isLeft,
       issue.exists {
         case CliCommand.IssueToken(opts) =>
           opts.name == "jenkins" &&

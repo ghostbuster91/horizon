@@ -12,8 +12,8 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0004](0004-postgres-job-queue-and-worker-lifecycle.md) | Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping | Accepted |
 | [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted |
 | [0006](0006-text-check-enums-and-flyway-migrations.md) | `text` + `CHECK` enumerations and startup Flyway migrations | Accepted |
-| [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted (item 3 superseded by 0013 and 0015) |
-| [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted |
+| [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted (item 3 superseded by 0013 and 0015, upload visibility by 0018) |
+| [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted (`repo register` visibility superseded by 0018) |
 | [0009](0009-operational-readiness-probes-rate-limits-and-cors.md) | Operational readiness — health probes, ad-hoc rate limiting, CORS, and SLF4J logging | Accepted |
 | [0010](0010-lsp-server.md) | An LSP server over the Horizon API (`horizon lsp`) | Accepted (library superseded by 0012) |
 | [0011](0011-mcp-server.md) | An MCP server for coding agents (`horizon mcp`) | Accepted |
@@ -23,6 +23,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0015](0015-internal-repositories-for-signed-in-users.md) | Internal repositories are visible to signed-in humans only | Accepted |
 | [0016](0016-verified-postgres-tls-and-optional-bucket-provisioning.md) | Verified TLS to Postgres, and bucket provisioning that is optional and non-destructive | Accepted |
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
+| [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted |
 
 ## Conventions
 

@@ -1,6 +1,6 @@
 # 0008: Unified CLI binary, CI uploader, and non-Actions token bootstrap
 
-- **Status**: Accepted
+- **Status**: Accepted (`repo register`'s visibility superseded by [0018](0018-repository-visibility-from-ghe.md))
 - **Date**: 2026-11-26
 
 ## Context

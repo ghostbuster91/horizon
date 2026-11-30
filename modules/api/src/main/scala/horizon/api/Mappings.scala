@@ -38,12 +38,6 @@ object Mappings {
     case Visibility.Private  => GqlVisibility.PRIVATE
   }
 
-  def visibility(gql: GqlVisibility): Visibility = gql match {
-    case GqlVisibility.PUBLIC   => Visibility.Public
-    case GqlVisibility.INTERNAL => Visibility.Internal
-    case GqlVisibility.PRIVATE  => Visibility.Private
-  }
-
   def snapshotKind(gql: GqlSnapshotKind): SnapshotKind = gql match {
     case GqlSnapshotKind.BRANCH_HEAD => SnapshotKind.BranchHead
     case GqlSnapshotKind.RELEASE     => SnapshotKind.Release

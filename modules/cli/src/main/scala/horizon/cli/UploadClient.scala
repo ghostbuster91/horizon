@@ -13,7 +13,7 @@ import org.http4s.client.Client
 import org.http4s.headers.{Accept, Authorization, `Content-Length`}
 import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
 
-import horizon.db.{SnapshotKind, Visibility}
+import horizon.db.SnapshotKind
 
 final case class UploadRequest(
     endpoint: Uri,
@@ -22,11 +22,14 @@ final case class UploadRequest(
     org: String,
     name: String,
     defaultBranch: String,
-    visibility: Visibility,
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    toolName: String
+    toolName: String,
+    /** Sent only when set: an upload token's way for Horizon to ask GHE how visible the
+      * repository is (ADR 0018).
+      */
+    gheToken: Option[String] = None
 )
 
 final case class CreatedUploadResponse(
@@ -118,12 +121,7 @@ object UploadClient {
       |  }
       |}""".stripMargin
 
-  private def createMutation(visibility: Visibility, kind: SnapshotKind): String = {
-    val visEnum = visibility match {
-      case Visibility.Public   => "PUBLIC"
-      case Visibility.Internal => "INTERNAL"
-      case Visibility.Private  => "PRIVATE"
-    }
+  private def createMutation(kind: SnapshotKind): String = {
     val kindEnum = kind match {
       case SnapshotKind.BranchHead => "BRANCH_HEAD"
       case SnapshotKind.Release    => "RELEASE"
@@ -135,20 +133,21 @@ object UploadClient {
        |  $$commitSha: String!,
        |  $$ref: String!,
        |  $$sizeBytes: Long!,
-       |  $$toolName: String!
+       |  $$toolName: String!,
+       |  $$gheToken: String
        |) {
        |  createIndexUpload(input: {
        |    repo: {
        |      org: $$org,
        |      name: $$name,
-       |      defaultBranch: $$defaultBranch,
-       |      visibility: $visEnum
+       |      defaultBranch: $$defaultBranch
        |    },
        |    commitSha: $$commitSha,
        |    ref: $$ref,
        |    kind: $kindEnum,
        |    sizeBytes: $$sizeBytes,
-       |    toolName: $$toolName
+       |    toolName: $$toolName,
+       |    gheToken: $$gheToken
        |  }) {
        |    uploadId
        |    presignedPutUrl
@@ -222,12 +221,13 @@ object UploadClient {
         "commitSha"     -> request.commitSha.asJson,
         "ref"           -> request.ref.asJson,
         "sizeBytes"     -> sizeBytes.asJson,
-        "toolName"      -> request.toolName.asJson
+        "toolName"      -> request.toolName.asJson,
+        "gheToken"      -> request.gheToken.asJson
       )
       postGraphQL[CreatedUploadResponse](
         request.endpoint,
         request.bearerToken,
-        createMutation(request.visibility, request.kind),
+        createMutation(request.kind),
         variables,
         "createIndexUpload"
       )

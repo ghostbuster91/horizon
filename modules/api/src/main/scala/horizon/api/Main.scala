@@ -24,6 +24,7 @@ import horizon.auth.{
   GheDeviceAuth,
   GheOAuth,
   GheRepositories,
+  GheRepositoryLookup,
   JwksSource,
   RepoGrants,
   TokenCipher
@@ -155,7 +156,8 @@ object Main extends IOApp {
       GheOAuth.instance(client, config.gheOAuth),
       GheDeviceAuth.instance(client, config.gheOAuth),
       TokenCipher.instance(config.sessionCipherKey),
-      grants
+      grants,
+      GheRepositoryLookup.instance(client, config.gheOAuth.apiBase)
     )(using runtime)
 
   private def bundled(config: ApiConfig): Resource[IO, Resources] =

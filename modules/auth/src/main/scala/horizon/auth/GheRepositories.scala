@@ -50,14 +50,8 @@ object GheRepositories {
           .withQueryParam("visibility", "private")
           .withQueryParam("per_page", PageSize)
           .withQueryParam("page", page)
-        val request = Request[IO](Method.GET, uri).withHeaders(
-          Headers(
-            Authorization(Credentials.Token(AuthScheme.Bearer, accessToken)),
-            Accept(MediaType.application.json)
-          )
-        )
         client
-          .expect[Json](request)
+          .expect[Json](authorized(accessToken, uri))
           .flatMap(json =>
             IO.fromEither(
               json
@@ -68,6 +62,15 @@ object GheRepositories {
           )
       }
     }
+
+  /** A `GET` to GHE's REST API as the owner of `accessToken`. */
+  private[auth] def authorized(accessToken: String, uri: Uri): Request[IO] =
+    Request[IO](Method.GET, uri).withHeaders(
+      Headers(
+        Authorization(Credentials.Token(AuthScheme.Bearer, accessToken)),
+        Accept(MediaType.application.json)
+      )
+    )
 
   private val fullNames: Decoder[List[String]] =
     Decoder.decodeList(using Decoder.decodeString.at("full_name").map(_.toLowerCase))

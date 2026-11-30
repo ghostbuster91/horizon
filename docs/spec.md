@@ -387,6 +387,10 @@ only poison its own repo's index.
 Fallback for non-Actions runners: Horizon-issued scoped tokens, stored as Argon2
 hashes, bound to an explicit repo set, with an expiry.
 
+A repository's visibility is never the uploader's word: the OIDC token's
+`repository_visibility` claim, or GHE asked with a GHE token the upload brings (upload
+tokens) or with the session of the human uploading, who must have push access (ADR 0018).
+
 ### Authorization — per-user, cached, fail-closed
 
 - **`repo.visibility` short-circuits the common case.** `public` repos need no check.
@@ -529,7 +533,8 @@ because we have no highlighting data at all and never will from this indexer
 mutation createIndexUpload(
   input: { repo: RepoInput!, commitSha: String!, ref: String!,
            kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives the storage profile (§3)
-           sizeBytes: Int!, toolName: String! }
+           sizeBytes: Int!, toolName: String!,
+           gheToken: String }      # upload tokens only: GHE says the visibility (ADR 0018)
 ): IndexUpload!                    # → { uploadId, presignedPutUrl, expiresAt }
 
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!

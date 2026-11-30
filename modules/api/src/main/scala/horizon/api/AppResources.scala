@@ -4,7 +4,14 @@ import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import skunk.Session
 
-import horizon.auth.{GheActionsOidc, GheDeviceAuth, GheOAuth, RepoGrants, TokenCipher}
+import horizon.auth.{
+  GheActionsOidc,
+  GheDeviceAuth,
+  GheOAuth,
+  GheRepositoryLookup,
+  RepoGrants,
+  TokenCipher
+}
 import horizon.objects.ObjectStore
 
 /** Everything a resolver needs that does **not** vary per request: the session pool (one
@@ -15,6 +22,8 @@ import horizon.objects.ObjectStore
   * the cipher that opens a session cookie's encrypted GHE token — needed by the HTTP layer
   * to turn a cookie into a [[ViewerContext]], not by any resolver directly — as are
   * `repoGrants`, the cached GHE answer to which private repositories that viewer may read.
+  * `gheRepositories` asks GHE, with an uploader's own token, how visible a repository is
+  * and whether they may push to it (ADR 0018).
   *
   * Built once at startup and closed over by the root resolvers; the only thing that varies
   * per request is [[ViewerContext]], which is why that and not this is the schema's `R`.
@@ -26,5 +35,6 @@ final case class AppResources(
     gheOAuth: GheOAuth[IO],
     gheDeviceAuth: GheDeviceAuth[IO],
     sessionCipher: TokenCipher,
-    repoGrants: RepoGrants[IO]
+    repoGrants: RepoGrants[IO],
+    gheRepositories: GheRepositoryLookup[IO]
 )(using val ioRuntime: IORuntime)

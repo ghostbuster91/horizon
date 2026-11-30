@@ -177,9 +177,9 @@ object GraphQLApiSuite extends SimpleIOSuite {
          |    repo: {
          |      org: "secret-org",
          |      name: "locked-repo",
-         |      defaultBranch: "main",
-         |      visibility: PUBLIC
+         |      defaultBranch: "main"
          |    },
+         |    gheToken: "ghe-token-for-a-public-answer",
          |    commitSha: "${Rows.sha(99)}",
          |    ref: "refs/heads/main",
          |    kind: BRANCH_HEAD,

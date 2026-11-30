@@ -10,6 +10,7 @@ import io.circe.{ACursor, Decoder}
 import zio.{Runtime, Unsafe, ZEnvironment, ZIO}
 
 import horizon.auth.UploadTokens
+import horizon.db.Visibility
 import horizon.ingest.IngestWorker
 
 import CrossRepoFixture.*
@@ -37,7 +38,7 @@ object CrossRepoIngest {
   /** Each caller names its own database, so suites never share one. */
   def resource(database: String): Resource[IO, Ingested] =
     Resource.eval {
-      val harness = ApiHarness.create(database)
+      val harness = ApiHarness.create(database, ApiHarness.gheSaying(Visibility.Internal))
       harness.withEnv(env => ingestAll(harness, env))
     }
 
@@ -77,9 +78,9 @@ object CrossRepoIngest {
                    s"""mutation {
                       |  createIndexUpload(input: {
                       |    repo: { org: "$Org", name: "${repo.name}",
-                      |            defaultBranch: "main", visibility: INTERNAL },
+                      |            defaultBranch: "main" },
                       |    commitSha: "${repo.commitSha}", ref: "${repo.ref}", kind: ${repo.kind},
-                      |    sizeBytes: ${bytes.size}, toolName: "scip-java"
+                      |    sizeBytes: ${bytes.size}, toolName: "scip-java", gheToken: "ghe-token"
                       |  }) { uploadId presignedPutUrl }
                       |}""".stripMargin,
                    "createIndexUpload"

@@ -11,6 +11,8 @@ import com.nimbusds.jose.{JOSEException, JWSVerifier}
 import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
 import org.http4s.Uri
 
+import horizon.db.Visibility
+
 /** GHE's own OIDC issuer and audience, and where its JWKS lives — the GHE Actions
   * equivalent of a standard OIDC discovery document's `issuer` and `jwks_uri`, pinned
   * explicitly rather than fetched from `/.well-known/openid-configuration` because there
@@ -19,9 +21,11 @@ import org.http4s.Uri
 final case class GheActionsOidcConfig(issuer: String, audience: String, jwksUri: Uri)
 
 /** The claims spec §5's upload authorization actually needs, out of everything a GHE
-  * Actions OIDC token carries.
+  * Actions OIDC token carries. `repositoryVisibility` is GHE's own, signed answer to how
+  * visible the repository is, which is what Horizon records for it (ADR 0018) — never the
+  * uploader's word.
   */
-final case class OidcClaims(repository: String, subject: String)
+final case class OidcClaims(repository: String, subject: String, repositoryVisibility: Visibility)
 
 /** Why a token failed to authorize an upload — spec §5: "Horizon validates it against the
   * GHE OIDC JWKS and authorizes an upload for *exactly* the repository named in the
@@ -39,6 +43,8 @@ enum OidcError {
   case MissingRepositoryClaim
   case RepositoryMismatch(claimed: String, expected: String)
   case MissingSubjectClaim
+  case MissingRepositoryVisibilityClaim
+  case UnknownRepositoryVisibility(claimed: String)
 }
 
 /** Spec §5's primary CI authentication path: "CI presents the OIDC token minted by GHE
@@ -151,8 +157,18 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
                  (),
                  OidcError.RepositoryMismatch(repository, expectedRepo)
                )
-          subject <- Option(claims.getSubject).toRight(OidcError.MissingSubjectClaim)
-        } yield OidcClaims(repository = repository, subject = subject)
+          subject         <- Option(claims.getSubject).toRight(OidcError.MissingSubjectClaim)
+          visibilityClaim <- stringClaim(claims, "repository_visibility")
+          claimed         <- visibilityClaim.toRight(OidcError.MissingRepositoryVisibilityClaim)
+          visibility      <- Visibility
+                          .fromWireName(claimed)
+                          .left
+                          .map(_ => OidcError.UnknownRepositoryVisibility(claimed))
+        } yield OidcClaims(
+          repository = repository,
+          subject = subject,
+          repositoryVisibility = visibility
+        )
       }
 
   /** [[JWTClaimsSet.getStringClaim]] throws a checked `ParseException` when the named

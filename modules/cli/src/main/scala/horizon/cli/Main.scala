@@ -9,6 +9,8 @@ import fs2.io.file.Path
 import org.http4s.Uri
 import org.http4s.ember.client.EmberClientBuilder
 
+import horizon.api.http.GraphQLRoutes
+import horizon.client.Credentials
 import horizon.db.Sessions
 
 /** Unified binary entrypoint (spec §4, §5, §6):
@@ -68,11 +70,11 @@ object Main
                      org = options.repo.org,
                      name = options.repo.name,
                      defaultBranch = options.defaultBranch,
-                     visibility = options.visibility,
                      commitSha = options.commitSha,
                      ref = options.ref,
                      kind = options.kind,
-                     toolName = options.toolName
+                     toolName = options.toolName,
+                     gheToken = options.gheToken
                    )
                  )
                }
@@ -140,15 +142,31 @@ object Main
                        ).flatMap(uri =>
                          oidcClient.fetchToken(uri, requestToken, options.oidcAudience)
                        )
-                     case _ =>
-                       IO.raiseError(
-                         CliException(
-                           "No upload credentials found. Pass --token / HORIZON_UPLOAD_TOKEN or run inside GitHub Actions with `id-token: write`."
-                         )
-                       )
+                     case _ => loginSession(options.url)
                    }
         } yield token
     }
+
+  /** A manual upload's credential: the session `horizon login` stored for this Horizon,
+    * under its base URL even when `--url` names the GraphQL endpoint. Horizon lets it
+    * upload only for repositories GHE lets its owner push to (ADR 0018).
+    */
+  private def loginSession(url: Uri): IO[String] = {
+    val asGiven  = Credentials.normalize(url.renderString)
+    val baseUrls = List(asGiven, asGiven.stripSuffix(s"/${GraphQLRoutes.DefaultApiPath}")).distinct
+    Credentials.default.flatMap(_.all).flatMap { saved =>
+      baseUrls.collectFirstSome(saved.get) match {
+        case Some(session) => IO.pure(session)
+        case None          =>
+          IO.raiseError(
+            CliException(
+              "No upload credentials found. Pass --token / HORIZON_UPLOAD_TOKEN, run inside " +
+                s"GitHub Actions with `id-token: write`, or run `horizon login --url ${baseUrls.last}`."
+            )
+          )
+      }
+    }
+  }
 
   private def runRegisterRepo(options: RegisterRepoOptions): IO[ExitCode] =
     for {
@@ -159,8 +177,7 @@ object Main
                     .registerRepo(
                       options.repo.org,
                       options.repo.name,
-                      options.defaultBranch,
-                      options.visibility
+                      options.defaultBranch
                     )
                 }
       _ <- Console[IO].println(s"Registered ${options.repo.render} (repo_id=${repoId.value})")

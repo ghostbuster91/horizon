@@ -4,6 +4,7 @@ import java.time.Instant
 import java.util.Date
 
 import cats.effect.IO
+import cats.syntax.all.*
 import com.nimbusds.jose.crypto.RSASSASigner
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jose.jwk.{JWKSet, RSAKey}
@@ -46,6 +47,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       issuer: String = issuer,
       audience: String = audience,
       repository: Option[String] = Some(expectedRepo),
+      repositoryVisibility: Option[String] = Some("private"),
       expiresAt: Instant = Instant.now().plusSeconds(300)
   ): String = {
     val builder = JWTClaimsSet
@@ -55,6 +57,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       .subject("repo:acme/widgets:ref:refs/heads/main")
       .expirationTime(Date.from(expiresAt))
     repository.foreach(builder.claim("repository", _))
+    repositoryVisibility.foreach(builder.claim("repository_visibility", _))
     val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID).build()
     val signed = SignedJWT(header, builder.build())
     signed.sign(RSASSASigner(key))
@@ -66,6 +69,30 @@ object GheActionsOidcSuite extends SimpleIOSuite {
 
   test("a correctly signed token for the expected repository validates") {
     validate(token()).map(result => expect.same(Right(expectedRepo), result.map(_.repository)))
+  }
+
+  test("the repository's visibility is GHE's signed claim") {
+    (
+      validate(token(repositoryVisibility = Some("internal"))),
+      validate(token(repositoryVisibility = Some("public")))
+    ).tupled.map { (internal, public) =>
+      expect.all(
+        internal.map(_.repositoryVisibility) == Right(horizon.db.Visibility.Internal),
+        public.map(_.repositoryVisibility) == Right(horizon.db.Visibility.Public)
+      )
+    }
+  }
+
+  test("a token without a repository_visibility claim is rejected, not taken as some default") {
+    validate(token(repositoryVisibility = None)).map(result =>
+      expect(result == Left(OidcError.MissingRepositoryVisibilityClaim))
+    )
+  }
+
+  test("a repository_visibility Horizon does not know is rejected") {
+    validate(token(repositoryVisibility = Some("secret"))).map(result =>
+      expect(result == Left(OidcError.UnknownRepositoryVisibility("secret")))
+    )
   }
 
   test("a token naming a different repository is rejected, not silently resolved to ours") {
