@@ -4,7 +4,6 @@ import java.io.File
 import java.net.{ServerSocket, URI}
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
-import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 
 import scala.jdk.CollectionConverters.*
@@ -98,12 +97,11 @@ private object Garage {
     val root = targetDirectory()
     sweepAbandoned(root)
 
-    val instanceDir = Files.createTempDirectory(root, "garage-")
+    val instanceDir = claimInstanceDirectory(root)
     val rpcPort     = freePort()
     val s3Port      = freePort()
     val log         = instanceDir.resolve("server.log")
     val config      = writeConfig(instanceDir, rpcPort, s3Port)
-    write(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
 
     val process = ProcessBuilder(binary("garage"), "-c", config.toString, "server")
       .redirectErrorStream(true)
@@ -225,6 +223,7 @@ private object Garage {
     Using.resource(Files.list(root)) { entries =>
       entries.iterator.asScala
         .filter(Files.isDirectory(_))
+        .filter(_.getFileName.toString.startsWith(InstancePrefix))
         .filter(instance => !isAlive(instance, OwnerMarker))
         .foreach { abandoned =>
           pidIn(abandoned, ServerMarker)
@@ -235,6 +234,26 @@ private object Garage {
           deleteRecursively(abandoned)
         }
     }
+
+  /** A new instance directory, already carrying its owner marker when it appears.
+    *
+    * sbt forks a JVM per suite and runs them in parallel, and each sweeps on startup. A
+    * directory created first and marked after would, in between (or while the marker is
+    * half written), look abandoned to another JVM's sweep, which deletes it. So it is
+    * prepared under a name the sweep ignores and renamed into place in one atomic step.
+    */
+  private def claimInstanceDirectory(root: Path): Path = {
+    val staging = Files.createTempDirectory(root, StagingPrefix)
+    write(staging.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
+    Files.move(
+      staging,
+      root.resolve(InstancePrefix + staging.getFileName.toString.stripPrefix(StagingPrefix)),
+      java.nio.file.StandardCopyOption.ATOMIC_MOVE
+    )
+  }
+
+  private val InstancePrefix = "garage-"
+  private val StagingPrefix  = "staging-"
 
   private def isAlive(instance: Path, marker: String): Boolean =
     pidIn(instance, marker).exists(pid => ProcessHandle.of(pid).isPresent)
@@ -282,15 +301,41 @@ private object Garage {
     val _ = Files.writeString(path, contents)
   }
 
-  def deleteRecursively(path: Path): Unit =
-    if (Files.exists(path))
-      Using.resource(Files.walk(path)) { walk =>
-        walk
-          .sorted(Comparator.reverseOrder())
-          .iterator
-          .asScala
-          .foreach { entry =>
-            val _ = Files.deleteIfExists(entry)
+  /** Tolerates entries vanishing mid-walk: a tree being torn down by its own server, or
+    * by another test JVM's sweep, loses files while this walks it.
+    */
+  def deleteRecursively(path: Path): Unit = {
+    val _ = Files.walkFileTree(
+      path,
+      new java.nio.file.SimpleFileVisitor[Path] {
+        override def visitFile(
+            file: Path,
+            attributes: java.nio.file.attribute.BasicFileAttributes
+        ): java.nio.file.FileVisitResult = {
+          val _ = Files.deleteIfExists(file)
+          java.nio.file.FileVisitResult.CONTINUE
+        }
+
+        override def visitFileFailed(
+            file: Path,
+            failure: java.io.IOException
+        ): java.nio.file.FileVisitResult =
+          failure match {
+            case _: java.nio.file.NoSuchFileException => java.nio.file.FileVisitResult.CONTINUE
+            case other                                => throw other
+          }
+
+        override def postVisitDirectory(
+            directory: Path,
+            failure: java.io.IOException
+        ): java.nio.file.FileVisitResult =
+          Option(failure) match {
+            case None | Some(_: java.nio.file.NoSuchFileException) =>
+              val _ = Files.deleteIfExists(directory)
+              java.nio.file.FileVisitResult.CONTINUE
+            case Some(other) => throw other
           }
       }
+    )
+  }
 }

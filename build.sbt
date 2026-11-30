@@ -147,6 +147,9 @@ lazy val db = (project in file("modules/db"))
       // driver above: Flyway needs JDBC, runtime queries use Skunk. Two ways into the same
       // database, each where it is the only option.
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      // RDS IAM authentication (`DbPasswords`): `RdsUtilities` signs a connection token
+      // locally. The rest of the RDS client is unused.
+      "software.amazon.awssdk" % "rds" % "2.59.8",
       // `DbConfig.fromEnv`: the three roles that reach Postgres (api, worker, the admin
       // commands) read the same `HORIZON_DB_*` variables, so they are read in one place.
       ciris,

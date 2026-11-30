@@ -3,7 +3,6 @@ package horizon.db
 import java.net.ServerSocket
 import java.nio.file.{Files, Path}
 import java.sql.{Connection, SQLException}
-import java.util.Comparator
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 
@@ -83,7 +82,7 @@ object TestPostgres {
         database = database,
         user = Cluster.Role,
         // The cluster runs with `trust` authentication, so there is no password to send.
-        password = None,
+        auth = DbAuth.Trust,
         tls = DbTls.Disabled,
         maxSessions = 4
       ),
@@ -101,7 +100,27 @@ object TestPostgres {
   final class TlsServer(val port: Int, val database: String, val rootCert: Path) {
 
     def config(host: String, tls: DbTls): DbConfig =
-      DbConfig(host, port, database, Cluster.Role, password = None, tls = tls, maxSessions = 2)
+      DbConfig(host, port, database, Cluster.Role, DbAuth.Trust, tls, maxSessions = 2)
+
+    /** As [[TlsServer.PasswordUser]], which the server checks a password for, unlike the
+      * `trust` superuser above. RDS IAM authentication reaches Postgres the same way: the
+      * token is the password.
+      */
+    def withPassword(auth: DbAuth): DbConfig =
+      DbConfig(
+        "localhost",
+        port,
+        database,
+        TlsServer.PasswordUser,
+        auth,
+        DbTls.VerifyFull(Some(rootCert)),
+        maxSessions = 2
+      )
+  }
+
+  object TlsServer {
+    val PasswordUser: String = "horizon_password"
+    val Password: String     = "correct-horse"
   }
 
   /** One per JVM, like the plain cluster; a fresh database on it per call. */
@@ -131,7 +150,8 @@ object TestPostgres {
       val hba   = instanceDir.toAbsolutePath.resolve("pg_hba.conf")
       val _     = Files.writeString(
         hba,
-        """hostssl   all all 127.0.0.1/32 trust
+        s"""hostssl   all ${TlsServer.PasswordUser} 127.0.0.1/32 scram-sha-256
+          |hostssl   all all 127.0.0.1/32 trust
           |hostssl   all all ::1/128      trust
           |hostnossl all all 0.0.0.0/0    reject
           |hostnossl all all ::/0         reject
@@ -142,6 +162,14 @@ object TestPostgres {
           s"-c hba_file=$hba",
         files.rootCert
       )
+    }
+    Using.resource(started.adminDataSource(tls = true).getConnection()) { connection =>
+      Using.resource(connection.createStatement()) { statement =>
+        // A superuser, so that migrations run as it too; what is under test is how it signs in.
+        val _ = statement.execute(
+          s"CREATE ROLE ${TlsServer.PasswordUser} SUPERUSER LOGIN PASSWORD '${TlsServer.Password}'"
+        )
+      }
     }
     StartedTls(started, rootCert)
   }
@@ -248,12 +276,10 @@ private object Cluster {
     val root = targetDirectory()
     sweepAbandoned(root)
 
-    val instanceDir = Files.createTempDirectory(root, "postgres-")
+    val instanceDir = claimInstanceDirectory(root)
     val dataDir     = instanceDir.resolve("data")
     val log         = instanceDir.resolve("server.log")
     val port        = freePort()
-    val _           =
-      Files.writeString(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
 
     val (extraOptions, configured) = configure(instanceDir)
 
@@ -313,6 +339,27 @@ private object Cluster {
   def stopCommand(instanceDir: Path): Seq[String] =
     Seq(binary("pg_ctl"), "-D", instanceDir.resolve("data").toString, "-m", "immediate", "stop")
 
+  /** A new instance directory, already carrying its owner marker when it appears.
+    *
+    * sbt forks a JVM per suite and runs them in parallel, and each sweeps on startup. A
+    * directory created first and marked after would, in between (or while the marker is
+    * half written), look abandoned to another JVM's sweep, which deletes it. So it is
+    * prepared under a name the sweep ignores and renamed into place in one atomic step.
+    */
+  private def claimInstanceDirectory(root: Path): Path = {
+    val staging = Files.createTempDirectory(root, StagingPrefix)
+    val _       =
+      Files.writeString(staging.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
+    Files.move(
+      staging,
+      root.resolve(InstancePrefix + staging.getFileName.toString.stripPrefix(StagingPrefix)),
+      java.nio.file.StandardCopyOption.ATOMIC_MOVE
+    )
+  }
+
+  private val InstancePrefix = "postgres-"
+  private val StagingPrefix  = "staging-"
+
   /** Stops and removes instances whose owning JVM is gone.
     *
     * `pg_ctl start` daemonizes, so a hard-killed test JVM leaves a server running with
@@ -323,6 +370,7 @@ private object Cluster {
     Using.resource(Files.list(root)) { entries =>
       entries.iterator.asScala
         .filter(Files.isDirectory(_))
+        .filter(_.getFileName.toString.startsWith(InstancePrefix))
         .filter(instance => !isOwnerAlive(instance))
         .foreach { abandoned =>
           quietly(stopCommand(abandoned))
@@ -382,17 +430,43 @@ private object Cluster {
     try execute(command)
     catch case _: IllegalStateException => ()
 
-  def deleteRecursively(path: Path): Unit =
-    if Files.exists(path) then
-      Using.resource(Files.walk(path)) { walk =>
-        walk
-          .sorted(Comparator.reverseOrder())
-          .iterator
-          .asScala
-          .foreach { entry =>
-            val _ = Files.deleteIfExists(entry)
+  /** Tolerates entries vanishing mid-walk: a tree being torn down by its own server, or
+    * by another test JVM's sweep, loses files while this walks it.
+    */
+  def deleteRecursively(path: Path): Unit = {
+    val _ = Files.walkFileTree(
+      path,
+      new java.nio.file.SimpleFileVisitor[Path] {
+        override def visitFile(
+            file: Path,
+            attributes: java.nio.file.attribute.BasicFileAttributes
+        ): java.nio.file.FileVisitResult = {
+          val _ = Files.deleteIfExists(file)
+          java.nio.file.FileVisitResult.CONTINUE
+        }
+
+        override def visitFileFailed(
+            file: Path,
+            failure: java.io.IOException
+        ): java.nio.file.FileVisitResult =
+          failure match {
+            case _: java.nio.file.NoSuchFileException => java.nio.file.FileVisitResult.CONTINUE
+            case other                                => throw other
+          }
+
+        override def postVisitDirectory(
+            directory: Path,
+            failure: java.io.IOException
+        ): java.nio.file.FileVisitResult =
+          Option(failure) match {
+            case None | Some(_: java.nio.file.NoSuchFileException) =>
+              val _ = Files.deleteIfExists(directory)
+              java.nio.file.FileVisitResult.CONTINUE
+            case Some(other) => throw other
           }
       }
+    )
+  }
 }
 
 /** SQLSTATE codes the schema tests assert on.

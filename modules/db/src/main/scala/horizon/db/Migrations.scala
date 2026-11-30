@@ -42,9 +42,17 @@ object Migrations {
   def run(jdbcUrl: String, user: String, password: String): Summary =
     migrate(Flyway.configure().dataSource(jdbcUrl, user, password))
 
-  /** Migrates a database described by [[DbConfig]] on the blocking pool. */
+  /** Migrates a database described by [[DbConfig]] on the blocking pool.
+    *
+    * One password for the whole run, made just before it. With IAM authentication that is
+    * a token Flyway's connections must all open within 15 minutes of, which a migration run
+    * at startup does.
+    */
   def run(config: DbConfig): IO[Summary] =
-    IO.blocking(run(config.jdbcUrl, config.user, config.password.getOrElse("")))
+    DbPasswords
+      .instance(config)
+      .use(_.next)
+      .flatMap(password => IO.blocking(run(config.jdbcUrl, config.user, password.getOrElse(""))))
 
   private def migrate(
       configuration: org.flywaydb.core.api.configuration.FluentConfiguration

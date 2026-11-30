@@ -22,6 +22,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0014](0014-source-text-from-upload.md) | Source text is supplied by `horizon upload`, not by a git mirror | Accepted |
 | [0015](0015-internal-repositories-for-signed-in-users.md) | Internal repositories are visible to signed-in humans only | Accepted |
 | [0016](0016-verified-postgres-tls-and-optional-bucket-provisioning.md) | Verified TLS to Postgres, and bucket provisioning that is optional and non-destructive | Accepted |
+| [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
 
 ## Conventions
 

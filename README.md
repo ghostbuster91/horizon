@@ -249,6 +249,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | Variable | Role | Default |
 |---|---|---|
 | `HORIZON_DB_HOST`, `HORIZON_DB_PORT`, `HORIZON_DB_NAME`, `HORIZON_DB_USER`, `HORIZON_DB_PASSWORD` | `api`, `worker`, admin | `localhost:5432` / `horizon` |
+| `HORIZON_DB_AUTH`, `HORIZON_DB_IAM_REGION` | `api`, `worker`, admin | `password` (`HORIZON_DB_PASSWORD`); `iam` for RDS IAM authentication, in the database's region |
 | `HORIZON_DB_SSL_MODE` | `api`, `worker`, admin | `verify-full` (TLS, certificate and hostname checked); `disable` for plain TCP |
 | `HORIZON_DB_SSL_ROOT_CERT` | `api`, `worker`, admin | unset: the JVM trust store. A PEM file of authorities, e.g. the RDS bundle |
 | `HORIZON_DB_MAX_SESSIONS` | `api`, `worker`, admin | `20` api, `4` worker, `1` admin |
@@ -270,6 +271,16 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
   Mount AWS's CA bundle (`global-bundle.pem`) and point `HORIZON_DB_SSL_ROOT_CERT` at
   it, and use the instance's DNS endpoint as `HORIZON_DB_HOST`: the certificate names
   the endpoint, so an IP address or a CNAME of your own fails the hostname check.
+- **No database password: RDS IAM authentication.** Set `HORIZON_DB_AUTH=iam` and
+  `HORIZON_DB_IAM_REGION`, and leave `HORIZON_DB_PASSWORD` unset. Each new connection
+  then signs in with a 15-minute token made from the instance profile's credentials.
+  Once, on the AWS side:
+  1. Turn on IAM database authentication for the instance or cluster.
+  2. Create the database user and let it sign in with IAM, as the master user:
+     `CREATE ROLE horizon LOGIN; GRANT rds_iam TO horizon;`, and make it the owner of
+     the `horizon` database, since the worker runs the migrations.
+  3. Allow the instance profile's role `rds-db:connect` on
+     `arn:aws:rds-db:<region>:<account>:dbuser:<DbiResourceId or cluster resource id>/horizon`.
 - **S3.** Set `HORIZON_S3_REGION` to the bucket's region and `HORIZON_S3_PATH_STYLE=false`,
   and leave `HORIZON_S3_ENDPOINT` and the keys unset. Credentials then come from the
   instance profile of the EC2 instance Horizon runs on (or an ECS task role).

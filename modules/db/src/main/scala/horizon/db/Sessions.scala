@@ -24,21 +24,35 @@ object Sessions {
     * owns the connections, the inner one is a lease. Ingest takes one lease per job.
     */
   def pooled(config: DbConfig): Resource[IO, Resource[IO, Session[IO]]] =
-    Resource.eval(builder(config)).flatMap(_.pooled(config.maxSessions))
+    DbPasswords.instance(config).flatMap(pooled(config, _))
 
   /** A single session, for one-shot work such as a test or a CLI command. */
   def single(config: DbConfig): Resource[IO, Session[IO]] =
-    Resource.eval(builder(config)).flatMap(_.single)
+    DbPasswords
+      .instance(config)
+      .flatMap(passwords => Resource.eval(builder(config, passwords)))
+      .flatMap(_.single)
 
-  /** In `IO` because verifying TLS may read the root certificate file. */
-  private def builder(config: DbConfig): IO[Session.Builder[IO]] =
+  /** With the passwords given, rather than the ones [[DbConfig.auth]] names: for a test that
+    * needs to see when a connection asks.
+    */
+  private[db] def pooled(
+      config: DbConfig,
+      passwords: DbPasswords[IO]
+  ): Resource[IO, Resource[IO, Session[IO]]] =
+    Resource.eval(builder(config, passwords)).flatMap(_.pooled(config.maxSessions))
+
+  /** In `IO` because verifying TLS may read the root certificate file. Skunk evaluates the
+    * credentials once per new connection, which is what an expiring token needs.
+    */
+  private def builder(config: DbConfig, passwords: DbPasswords[IO]): IO[Session.Builder[IO]] =
     DbTlsContext.ssl(config).map { ssl =>
-      val base = Session
+      Session
         .Builder[IO]
         .withHost(config.host)
         .withPort(config.port)
         .withDatabase(config.database)
         .withSSL(ssl)
-      config.password.fold(base.withUser(config.user))(base.withUserAndPassword(config.user, _))
+        .withCredentials(passwords.next.map(Session.Credentials(config.user, _)))
     }
 }

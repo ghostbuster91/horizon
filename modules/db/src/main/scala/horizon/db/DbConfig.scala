@@ -28,6 +28,23 @@ enum DbTls {
   case VerifyFull(rootCert: Option[Path])
 }
 
+/** How Horizon proves who it is to Postgres. */
+enum DbAuth {
+
+  /** No password: `trust` authentication, which is how the test clusters run. */
+  case Trust
+
+  /** A fixed password, read once at startup. */
+  case Password(value: String)
+
+  /** RDS IAM authentication: each new connection presents a token signed with the AWS
+    * credentials of the instance Horizon runs on, so no database password exists anywhere.
+    * A token is valid for 15 minutes, which is why it is made per connection (see
+    * [[DbPasswords]]). `region` is the database's, which the signature covers.
+    */
+  case Iam(region: String)
+}
+
 /** How to reach Postgres.
   *
   * Skunk speaks the Postgres wire protocol directly, so it wants the parts rather than a
@@ -39,10 +56,7 @@ final case class DbConfig(
     port: Int,
     database: String,
     user: String,
-    /** Absent for `trust` authentication, which is how the test cluster runs. A deployed
-      * Horizon always has one.
-      */
-    password: Option[String],
+    auth: DbAuth,
     tls: DbTls,
     /** Size of the session pool.
       *
@@ -75,8 +89,13 @@ object DbConfig {
     *
     * TLS is on unless switched off: `HORIZON_DB_SSL_MODE` is `verify-full` (the default) or
     * `disable`, and `HORIZON_DB_SSL_ROOT_CERT` names a PEM file of authorities to trust.
-    * Setting a root certificate with TLS off is refused rather than ignored, because
-    * whoever set it expected it to be used.
+    *
+    * `HORIZON_DB_AUTH` is `password` (the default: `HORIZON_DB_PASSWORD`, or none) or `iam`
+    * (RDS IAM authentication, in `HORIZON_DB_IAM_REGION`). IAM authentication needs TLS,
+    * since RDS refuses it without, and a token is a credential.
+    *
+    * A setting that would be ignored is refused instead (a root certificate with TLS off, a
+    * password with IAM authentication), because whoever set it expected it to be used.
     */
   def fromEnv(defaultMaxSessions: Int): ConfigValue[Effect, DbConfig] =
     (
@@ -84,11 +103,44 @@ object DbConfig {
       env("HORIZON_DB_PORT").as[Int].default(5432),
       env("HORIZON_DB_NAME").default("horizon"),
       env("HORIZON_DB_USER").default("horizon"),
-      // `.secret` redacts the password from any error ciris reports while loading it.
-      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
+      authFromEnv,
       tlsFromEnv,
       env("HORIZON_DB_MAX_SESSIONS").as[Int].default(defaultMaxSessions)
-    ).parMapN(DbConfig.apply)
+    ).parTupled.flatMap { case (host, port, database, user, auth, tls, maxSessions) =>
+      (auth, tls) match {
+        case (DbAuth.Iam(_), DbTls.Disabled) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_DB_AUTH is iam, which needs TLS, but HORIZON_DB_SSL_MODE is disable"
+            )
+          )
+        case _ => ConfigValue.default(DbConfig(host, port, database, user, auth, tls, maxSessions))
+      }
+    }
+
+  private def authFromEnv: ConfigValue[Effect, DbAuth] =
+    (
+      env("HORIZON_DB_AUTH").default("password"),
+      // `.secret` redacts the password from any error ciris reports while loading it.
+      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
+      env("HORIZON_DB_IAM_REGION").option
+    ).parTupled.flatMap {
+      case ("password", password, None) =>
+        ConfigValue.default(password.fold(DbAuth.Trust)(DbAuth.Password(_)))
+      case ("password", _, Some(_)) =>
+        ConfigValue.failed(
+          ConfigError("HORIZON_DB_IAM_REGION is set, but HORIZON_DB_AUTH is password")
+        )
+      case ("iam", None, Some(region)) => ConfigValue.default(DbAuth.Iam(region))
+      case ("iam", None, None)         =>
+        ConfigValue.failed(
+          ConfigError("HORIZON_DB_AUTH is iam, so HORIZON_DB_IAM_REGION must be set")
+        )
+      case ("iam", Some(_), _) =>
+        ConfigValue.failed(ConfigError("HORIZON_DB_PASSWORD is set, but HORIZON_DB_AUTH is iam"))
+      case (other, _, _) =>
+        ConfigValue.failed(ConfigError(s"HORIZON_DB_AUTH must be password or iam, got $other"))
+    }
 
   private def tlsFromEnv: ConfigValue[Effect, DbTls] =
     (
