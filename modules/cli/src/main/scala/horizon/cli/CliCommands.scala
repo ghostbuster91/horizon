@@ -42,7 +42,6 @@ final case class UploadOptions(
     url: Uri,
     indexPath: Path,
     repo: RepoSlug,
-    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility,
     commitSha: String,
@@ -63,7 +62,6 @@ final case class UploadOptions(
 
 final case class RegisterRepoOptions(
     repo: RepoSlug,
-    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility
 )
@@ -144,13 +142,6 @@ object CliCommands {
       )
   }
 
-  private def validateCloneUrl(url: String): ValidatedNel[String, String] =
-    if url.startsWith("https://") || url.startsWith("http://") || url.startsWith("ssh://") ||
-      url.startsWith("git@")
-    then Validated.validNel(url)
-    else
-      Validated.invalidNel(s"clone-url must start with https://, http://, ssh://, or git@: '$url'")
-
   private val apiCmd: Opts[CliCommand] =
     Opts.subcommand("api", "Run the Horizon GraphQL API server role.")(Opts(CliCommand.Api))
 
@@ -171,14 +162,6 @@ object CliCommands {
         Opts
           .option[RepoSlug]("repo", short = "r", help = "Repository in org/name format.")
           .orElse(Opts.env[RepoSlug]("GITHUB_REPOSITORY", help = "Repository in org/name format."))
-      val cloneUrl =
-        Opts
-          .option[String](
-            "clone-url",
-            help = "Git clone URL, recorded as repository metadata (optional)."
-          )
-          .mapValidated(validateCloneUrl)
-          .orNone
       val defaultBranch =
         Opts
           .option[String]("default-branch", help = "Repository default branch.")
@@ -251,7 +234,6 @@ object CliCommands {
           url,
           indexPath,
           repo,
-          cloneUrl,
           defaultBranch,
           visibility,
           commitSha,
@@ -264,7 +246,7 @@ object CliCommands {
 
       (core, authAndWait, sources).mapN {
         case (
-              (u, idx, rp, clone, branch, vis, sha, rf, maybeKind, tool),
+              (u, idx, rp, branch, vis, sha, rf, maybeKind, tool),
               (tok, aud, waitFlag, poll, timeout),
               (root, noFill)
             ) =>
@@ -277,7 +259,6 @@ object CliCommands {
               url = u,
               indexPath = idx,
               repo = rp,
-              cloneUrl = clone,
               defaultBranch = branch,
               visibility = vis,
               commitSha = sha,
@@ -302,13 +283,6 @@ object CliCommands {
         (
           Opts.option[RepoSlug]("repo", short = "r", help = "Repository in org/name format."),
           Opts
-            .option[String](
-              "clone-url",
-              help = "Git clone URL, recorded as repository metadata (optional)."
-            )
-            .mapValidated(validateCloneUrl)
-            .orNone,
-          Opts
             .option[String]("default-branch", help = "Repository default branch.")
             .withDefault("main"),
           Opts
@@ -317,8 +291,8 @@ object CliCommands {
               help = "Repository visibility (public|internal|private)."
             )
             .withDefault(Visibility.Internal)
-        ).mapN((repo, cloneUrl, defaultBranch, visibility) =>
-          CliCommand.RegisterRepo(RegisterRepoOptions(repo, cloneUrl, defaultBranch, visibility))
+        ).mapN((repo, defaultBranch, visibility) =>
+          CliCommand.RegisterRepo(RegisterRepoOptions(repo, defaultBranch, visibility))
         )
       }
     }

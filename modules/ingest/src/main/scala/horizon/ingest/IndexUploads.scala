@@ -197,13 +197,12 @@ private object IndexUploadsStatements {
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
-    (Codecs.repoId *: text *: text *: text.opt *: text *: Codecs.visibility *:
+    (Codecs.repoId *: text *: text *: text *: Codecs.visibility *:
       text *: text *: Codecs.snapshotKind *: text).map {
       case (
             repoId,
             org,
             name,
-            cloneUrl,
             defaultBranch,
             visibility,
             commitSha,
@@ -213,7 +212,7 @@ private object IndexUploadsStatements {
           ) =>
         UploadRow(
           repoId = repoId,
-          repo = RepoCoordinates(org, name, cloneUrl, defaultBranch, visibility),
+          repo = RepoCoordinates(org, name, defaultBranch, visibility),
           commitSha = commitSha,
           ref = ref,
           kind = kind,
@@ -222,7 +221,7 @@ private object IndexUploadsStatements {
     }
 
   val loadForWorker: Query[UploadId, UploadRow] =
-    sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.clone_url, r.default_branch, r.visibility,
+    sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch, r.visibility,
                  iu.commit_sha, iu.ref, iu.kind, iu.object_key
             FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
            WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)

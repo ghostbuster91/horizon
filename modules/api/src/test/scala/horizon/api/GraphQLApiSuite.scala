@@ -177,7 +177,6 @@ object GraphQLApiSuite extends SimpleIOSuite {
          |    repo: {
          |      org: "secret-org",
          |      name: "locked-repo",
-         |      cloneUrl: "https://ghe.example.com/secret-org/locked-repo.git",
          |      defaultBranch: "main",
          |      visibility: PUBLIC
          |    },

@@ -62,7 +62,6 @@ object IngestHarness {
       repo = RepoCoordinates(
         org = org,
         name = name,
-        cloneUrl = Some(s"git@ghe.example.com:$org/$name.git"),
         defaultBranch = "main",
         visibility = visibility
       ),

@@ -30,8 +30,6 @@ object CliCommandsSuite extends SimpleIOSuite {
         "index.scip",
         "--repo",
         "acme/widgets",
-        "--clone-url",
-        "https://ghe.example.com/acme/widgets.git",
         "--commit",
         validSha,
         "--ref",
@@ -47,8 +45,6 @@ object CliCommandsSuite extends SimpleIOSuite {
         "index.scip",
         "--repo",
         "acme/widgets",
-        "--clone-url",
-        "https://ghe.example.com/acme/widgets.git",
         "--commit",
         validSha,
         "--ref",
@@ -92,8 +88,6 @@ object CliCommandsSuite extends SimpleIOSuite {
           "index.scip",
           "--repo",
           "acme/widgets",
-          "--clone-url",
-          "https://ghe.example.com/acme/widgets.git",
           "--commit",
           validSha,
           "--ref",
@@ -110,32 +104,6 @@ object CliCommandsSuite extends SimpleIOSuite {
       expect.same(Some((false, None)), options(parse("--no-fill-text")))
   }
 
-  pureTest("--clone-url is optional for upload and repo register") {
-    val upload = CliCommands.command.parse(
-      List(
-        "upload",
-        "--url",
-        "https://horizon.example.com",
-        "--index",
-        "index.scip",
-        "--repo",
-        "acme/widgets",
-        "--commit",
-        validSha,
-        "--ref",
-        "refs/heads/main"
-      )
-    )
-    val register = CliCommands.command.parse(List("repo", "register", "--repo", "acme/widgets"))
-    expect(upload.exists {
-      case CliCommand.Upload(opts) => opts.cloneUrl.isEmpty
-      case _                       => false
-    }) and expect(register.exists {
-      case CliCommand.RegisterRepo(opts) => opts.cloneUrl.isEmpty
-      case _                             => false
-    })
-  }
-
   pureTest("upload command falls back to CI environment variables") {
     val env = Map(
       "HORIZON_URL"          -> "https://horizon.example.com",
@@ -148,9 +116,7 @@ object CliCommandsSuite extends SimpleIOSuite {
       List(
         "upload",
         "--index",
-        "build/index.scip",
-        "--clone-url",
-        "https://ghe.example.com/acme/service.git"
+        "build/index.scip"
       ),
       env
     )
@@ -163,15 +129,13 @@ object CliCommandsSuite extends SimpleIOSuite {
     })
   }
 
-  pureTest("rejects malformed repo slugs, abbreviated SHAs, and invalid clone URLs") {
+  pureTest("rejects malformed repo slugs, abbreviated SHAs, and the removed --clone-url") {
     val badRepo = CliCommands.command.parse(
       List(
         "repo",
         "register",
         "--repo",
-        "not-a-slug",
-        "--clone-url",
-        "https://ghe.example.com/a/b.git"
+        "not-a-slug"
       )
     )
     val badSha = CliCommands.command.parse(
@@ -183,14 +147,13 @@ object CliCommandsSuite extends SimpleIOSuite {
         "index.scip",
         "--repo",
         "acme/widgets",
-        "--clone-url",
-        "https://ghe.example.com/acme/widgets.git",
         "--commit",
         "deadbeef",
         "--ref",
         "refs/heads/main"
       )
     )
+    // Horizon clones nothing (ADR 0014), so the flag is gone rather than ignored.
     val badClone = CliCommands.command.parse(
       List(
         "repo",
@@ -198,7 +161,7 @@ object CliCommandsSuite extends SimpleIOSuite {
         "--repo",
         "acme/widgets",
         "--clone-url",
-        "file:///etc/passwd"
+        "https://ghe.example.com/acme/widgets.git"
       )
     )
     expect.all(badRepo.isLeft, badSha.isLeft, badClone.isLeft)
@@ -211,8 +174,6 @@ object CliCommandsSuite extends SimpleIOSuite {
         "register",
         "--repo",
         "acme/core",
-        "--clone-url",
-        "https://ghe.example.com/acme/core.git",
         "--default-branch",
         "master",
         "--visibility",

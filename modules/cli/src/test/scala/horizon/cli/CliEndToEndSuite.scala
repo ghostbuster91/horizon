@@ -47,20 +47,16 @@ object CliEndToEndSuite extends SimpleIOSuite {
         repoId  <- admin.registerRepo(
                     "acme",
                     "widgets",
-                    Some("https://ghe.example.com/acme/widgets.git"),
                     "main",
                     Visibility.Private
                   )
-        // Re-registering with different casing updates the existing row instead of
-        // duplicating; with no clone URL, it keeps the one already recorded.
+        // Re-registering with different casing updates the existing row instead of duplicating.
         sameId <- admin.registerRepo(
                     "Acme",
                     "Widgets",
-                    None,
                     "main",
                     Visibility.Internal
                   )
-        cloneUrl          <- session.unique(sql"SELECT clone_url FROM repo".query(text.opt))
         (tokenId, secret) <-
           admin.issueToken("jenkins", List(RepoSlug("acme", "widgets")), Some(7.days))
         listedBefore <- admin.listTokens()
@@ -70,7 +66,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
       } yield expect.all(
         missing.isLeft,
         repoId == sameId,
-        cloneUrl.contains("https://ghe.example.com/acme/widgets.git"),
         secret.nonEmpty,
         listedBefore.map(_.id) == List(tokenId),
         listedBefore.head.repos == List("acme/widgets"),
@@ -98,7 +93,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
                               admin.registerRepo(
                                 "acme",
                                 "common",
-                                Some("https://ghe.example.com/acme/common.git"),
                                 "main",
                                 Visibility.Private
                               ) *> admin.issueToken(
@@ -125,7 +119,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         indexPath = indexFile,
                                         org = "acme",
                                         name = "common",
-                                        cloneUrl = Some("https://ghe.example.com/acme/common.git"),
                                         defaultBranch = "main",
                                         visibility = Visibility.Private,
                                         commitSha = commitSha,
@@ -143,7 +136,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             indexPath = indexFile,
                             org = "acme",
                             name = "common",
-                            cloneUrl = None, // optional since ADR 0014
                             defaultBranch = "main",
                             visibility = Visibility.Private,
                             commitSha = commitSha,

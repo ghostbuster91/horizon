@@ -67,7 +67,6 @@ object Main
                      indexPath = indexPath,
                      org = options.repo.org,
                      name = options.repo.name,
-                     cloneUrl = options.cloneUrl,
                      defaultBranch = options.defaultBranch,
                      visibility = options.visibility,
                      commitSha = options.commitSha,
@@ -160,7 +159,6 @@ object Main
                     .registerRepo(
                       options.repo.org,
                       options.repo.name,
-                      options.cloneUrl,
                       options.defaultBranch,
                       options.visibility
                     )

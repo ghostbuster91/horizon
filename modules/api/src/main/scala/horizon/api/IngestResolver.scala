@@ -76,7 +76,6 @@ object IngestResolver {
     val coordinates = RepoCoordinates(
       org = input.repo.org,
       name = input.repo.name,
-      cloneUrl = input.repo.cloneUrl,
       defaultBranch = input.repo.defaultBranch,
       visibility = Mappings.visibility(input.repo.visibility)
     )
@@ -85,9 +84,9 @@ object IngestResolver {
       created <- env.resources.pool.use { session =>
                    val uploads = IndexUploads.sql(session, env.resources.objects)
                    // Authorize *before* touching the `repo` table: `upsertRepo` updates
-                   // visibility and clone_url on conflict, so running it beforehand would
-                   // let an unauthorized caller declassify a private repo or overwrite its
-                   // clone URL even when authorization rejects the request.
+                   // visibility on conflict, so running it beforehand would let an
+                   // unauthorized caller declassify a private repo even when
+                   // authorization rejects the request.
                    authorizeCiForRepo(
                      env,
                      session,
@@ -112,18 +111,8 @@ object IngestResolver {
     )
   }
 
-  private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] = {
-    val validUrl = input.repo.cloneUrl.forall(cloneUrl =>
-      cloneUrl.startsWith("https://") ||
-        cloneUrl.startsWith("http://") ||
-        cloneUrl.startsWith("ssh://") ||
-        cloneUrl.startsWith("git@")
-    )
-    if input.sizeBytes <= 0 then IO.raiseError(GraphQLError("sizeBytes must be positive"))
-    else if !validUrl then
-      IO.raiseError(GraphQLError("cloneUrl must use an https, http, or ssh git URL"))
-    else IO.unit
-  }
+  private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] =
+    IO.raiseWhen(input.sizeBytes <= 0)(GraphQLError("sizeBytes must be positive"))
 
   private def finalize(
       viewer: ViewerContext,

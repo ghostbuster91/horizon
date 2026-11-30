@@ -75,9 +75,9 @@ server takes source text from the index and nowhere else.
 - **Stateless roles.** API and worker keep no local state; the mirror volume,
   `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN`/`USERNAME`, the per-repo fetch lock,
   and `modules/git` all go. (`api-client` keeps JGit for the *user's* checkout; that is
-  unrelated.) `repo.clone_url` no longer drives anything. It is kept as optional
-  repository metadata (V7): `--clone-url` is optional on `upload` and `repo register`,
-  and an upload without one keeps the URL already recorded.
+  unrelated.) `repo.clone_url` drove nothing else, so it is dropped (V7), along with
+  `createIndexUpload`'s `repo.cloneUrl` and the `--clone-url` flags. Older CLIs that
+  still send it are rejected by the GraphQL schema.
 - **Text matches the index by construction.** It is the same checkout the indexer just
   read, so the dirty-tree mismatch disappears as a category.
 - **Text is UTF-8.** SCIP's `text` is a protobuf `string`, so non-UTF-8 files are

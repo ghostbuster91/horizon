@@ -76,7 +76,7 @@ object CrossRepoIngest {
                    ci,
                    s"""mutation {
                       |  createIndexUpload(input: {
-                      |    repo: { org: "$Org", name: "${repo.name}", cloneUrl: "${repo.cloneUrl}",
+                      |    repo: { org: "$Org", name: "${repo.name}",
                       |            defaultBranch: "main", visibility: INTERNAL },
                       |    commitSha: "${repo.commitSha}", ref: "${repo.ref}", kind: ${repo.kind},
                       |    sizeBytes: ${bytes.size}, toolName: "scip-java"

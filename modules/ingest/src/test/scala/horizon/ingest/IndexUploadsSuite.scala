@@ -23,7 +23,6 @@ object IndexUploadsSuite extends SimpleIOSuite {
   private val repo = RepoCoordinates(
     org = "acme",
     name = "widgets",
-    cloneUrl = Some("git@ghe.example.com:acme/widgets.git"),
     defaultBranch = "main",
     visibility = Visibility.Internal
   )

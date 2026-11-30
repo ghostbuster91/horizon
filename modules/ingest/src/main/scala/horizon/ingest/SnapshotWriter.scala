@@ -287,8 +287,8 @@ final case class DocumentRow(
 private object SnapshotWriterStatements {
 
   private val repoEncoder: Encoder[RepoCoordinates] =
-    (text *: text *: text.opt *: text *: Codecs.visibility).contramap { repo =>
-      (repo.org, repo.name, repo.cloneUrl, repo.defaultBranch, repo.visibility)
+    (text *: text *: text *: Codecs.visibility).contramap { repo =>
+      (repo.org, repo.name, repo.defaultBranch, repo.visibility)
     }
 
   /** `ON CONFLICT` names the expressions of `repo_ghe_identity`, the case-insensitive
@@ -296,11 +296,10 @@ private object SnapshotWriterStatements {
     * duplicating (see the migration for why a duplicate repo row is a correctness bug).
     */
   val upsertRepo: Query[RepoCoordinates, RepoId] =
-    sql"""INSERT INTO repo (ghe_org, ghe_name, clone_url, default_branch, visibility)
+    sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
           VALUES ($repoEncoder)
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET clone_url = COALESCE(EXCLUDED.clone_url, repo.clone_url),
-                default_branch = EXCLUDED.default_branch,
+            SET default_branch = EXCLUDED.default_branch,
                 visibility = EXCLUDED.visibility
           RETURNING id""".query(Codecs.repoId)
 

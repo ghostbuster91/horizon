@@ -21,7 +21,6 @@ final case class UploadRequest(
     indexPath: Path,
     org: String,
     name: String,
-    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility,
     commitSha: String,
@@ -132,7 +131,6 @@ object UploadClient {
     s"""mutation CreateIndexUpload(
        |  $$org: String!,
        |  $$name: String!,
-       |  $$cloneUrl: String,
        |  $$defaultBranch: String!,
        |  $$commitSha: String!,
        |  $$ref: String!,
@@ -143,7 +141,6 @@ object UploadClient {
        |    repo: {
        |      org: $$org,
        |      name: $$name,
-       |      cloneUrl: $$cloneUrl,
        |      defaultBranch: $$defaultBranch,
        |      visibility: $visEnum
        |    },
@@ -221,7 +218,6 @@ object UploadClient {
       val variables = Json.obj(
         "org"           -> request.org.asJson,
         "name"          -> request.name.asJson,
-        "cloneUrl"      -> request.cloneUrl.asJson,
         "defaultBranch" -> request.defaultBranch.asJson,
         "commitSha"     -> request.commitSha.asJson,
         "ref"           -> request.ref.asJson,

@@ -16,11 +16,10 @@ final class Rows(connection: Connection) {
 
   def repo(org: String, name: String, visibility: String = "internal"): Long =
     connection.insertId(
-      """INSERT INTO repo (ghe_org, ghe_name, clone_url, default_branch, visibility)
-         VALUES (?, ?, ?, ?, ?) RETURNING id""",
+      """INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
+         VALUES (?, ?, ?, ?) RETURNING id""",
       org,
       name,
-      s"git@ghe.example.com:$org/$name.git",
       "main",
       visibility
     )

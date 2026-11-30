@@ -12,10 +12,6 @@ import horizon.scip.index.ScipMetadata
 final case class RepoCoordinates(
     org: String,
     name: String,
-    /** Metadata only since ADR 0014: nothing clones from it. `None` keeps whatever URL the
-      * repository already has.
-      */
-    cloneUrl: Option[String],
     defaultBranch: String,
     visibility: Visibility
 )

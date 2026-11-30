@@ -144,7 +144,6 @@ object CrossRepoFixture {
       kind: GqlSnapshotKind,
       files: List[SourceFile]
   ) {
-    def cloneUrl: String = s"https://ghe.example.com/$Org/$name.git"
 
     def location(file: SourceFile, mention: Mention): Loc =
       Loc(Org, name, file.path, file.span(mention), commitSha, Some(ref))

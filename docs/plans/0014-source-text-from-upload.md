@@ -150,11 +150,10 @@ carrying a second source of text for.
   description now look through causes. fs2's `toInputStream` wraps a failing upload
   stream in `IOException("UpStream failed")`, so a missing upload was being retried as
   transient, and every read failure was recorded as just "UpStream failed".
-- **`clone_url` optional (V7).** It drives nothing now, so it is optional repository
-  metadata. The GraphQL input is nullable, and `--clone-url` is optional on `upload`
-  and `repo register`. Both upserts use `COALESCE`, so an upload without a URL keeps
-  the one already recorded. `RepositoryResolver` stopped selecting it, since nothing
-  read it.
+- **`clone_url` dropped (V7).** It drove nothing else. Removed with it:
+  `createIndexUpload`'s `repo.cloneUrl` input field, the `--clone-url` flags on
+  `upload` and `repo register`, and `RepoCoordinates.cloneUrl`. Older CLIs are not
+  supported.
 - **Docs.** ADR 0014 is *Accepted* and ADR 0003 *Superseded by 0014*. `docs/spec.md`,
   `README.md` and `AGENTS.md` describe the upload-supplied text.
 

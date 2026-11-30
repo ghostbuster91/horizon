@@ -193,7 +193,7 @@ coordinates of an enclosing range, and the constraints that make the invariants 
 executable. Where the two differ the migration says why in a comment.
 
 ```sql
-repo(id, ghe_org, ghe_name, clone_url, default_branch, visibility,
+repo(id, ghe_org, ghe_name, default_branch, visibility,
      UNIQUE(ghe_org, ghe_name))
 
 snapshot(id, repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root,
