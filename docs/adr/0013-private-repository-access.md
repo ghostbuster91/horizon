@@ -55,3 +55,5 @@ per repository it touches.
   repositories, or their ingest fails at the mirror fetch.
 - `internal` repositories are still not checked per user, including for anonymous
   persisted-query callers. On a GHE where some users should not see them, that is a gap.
+  *Closed by [0015](0015-internal-repositories-for-signed-in-users.md): internal
+  repositories need a signed-in human.*

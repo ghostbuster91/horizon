@@ -460,9 +460,9 @@ object McpEndToEndSuite extends IOSuite {
       )
   }
 
-  // Spec §5: `internal` (like `public`) needs no per-user check, so a caller without a
-  // session sees the same; only `private` repositories are filtered.
-  test("list_repositories shows the internal repositories, to a human and anonymously alike") {
+  // ADR 0015: an `internal` repository needs a signed-in human, so an agent that never ran
+  // `horizon login` sees none of them.
+  test("list_repositories shows the internal repositories to a human, and none anonymously") {
     agents =>
       for {
         human <-
@@ -473,7 +473,7 @@ object McpEndToEndSuite extends IOSuite {
         repos.map(r => s"$Org/${r.name}").toSet,
         human.repositories.map(_.repository).toSet
       ) and
-        expect.same(human.repositories, anon.repositories)
+        expect.same(Nil, anon.repositories)
   }
 
   test("an unknown repository is an error the model can act on") { agents =>

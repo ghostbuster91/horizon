@@ -17,9 +17,10 @@ import horizon.auth.{AppUsers, AuthenticatedSession, RepoGrants, UserId, UserSes
 import horizon.db.{Rows, TestPostgres}
 import horizon.scip.RepoId
 
-/** Spec §5's private repositories: a viewer sees one exactly when GHE grants it to them,
-  * everywhere a repository can surface — by name, in listings, in symbol search, as a
-  * definition, and in reference counts.
+/** Spec §5's non-public repositories, everywhere a repository can surface — by name, in
+  * listings, in symbol search, as a definition, and in reference counts: a private one
+  * exactly when GHE grants it to the viewer (ADR 0013), an internal one to every signed-in
+  * human and to nobody else (ADR 0015).
   */
 object PrivateRepositoriesSuite extends SimpleIOSuite {
 
@@ -27,20 +28,23 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
 
   private val libApi = "scip-java maven maven/com.acme/lib 1.0.0 com/acme/Api#"
   private val hidden = "scip-java maven maven/com.acme/secret 1.0.0 com/acme/Hidden#"
+  private val tool   = "scip-java maven maven/com.acme/tools 1.0.0 com/acme/Tool#"
 
   private val harness = new ApiHarness(
     TestPostgres.migrated("api_private_repos"),
     horizon.objects.InMemoryObjectStore.create.unsafeRunSync()
   )
 
-  /** A public library referenced once from itself and three times from `Acme/Secret`,
-    * which also defines a symbol of its own. Spelled in mixed case, as uploads may.
+  /** A public library referenced once from itself, three times from `Acme/Secret` and
+    * twice from the internal `acme/tools`; each of those also defines a symbol of its own.
+    * Spelled in mixed case, as uploads may.
     */
   private val (publicRepo, secretRepo, otherSecretRepo) = harness.database.withConnection { conn =>
     val rows   = Rows(conn)
     val lib    = rows.repo("acme", "lib", "public")
     val secret = rows.repo("Acme", "Secret", "private")
     val other  = rows.repo("acme", "other-secret", "private")
+    val tools  = rows.repo("acme", "tools", "internal")
 
     val libSnap    = rows.snapshot(lib, commitSha = Rows.sha(1))
     val secretSnap = rows.snapshot(secret, commitSha = Rows.sha(2))
@@ -53,6 +57,12 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     rows.definition(hiddenId, secretSnap, secretDoc)
     rows.posting(apiId, libDoc, libSnap, lib, refCount = 1, hasDefinition = true)
     rows.posting(apiId, secretDoc, secretSnap, secret, refCount = 3)
+
+    val toolsSnap = rows.snapshot(tools, commitSha = Rows.sha(3))
+    val toolsDoc  = rows.document(toolsSnap, "Tool.java")
+    val toolId    = rows.symbol(tool, tools)
+    rows.definition(toolId, toolsSnap, toolsDoc)
+    rows.posting(apiId, toolsDoc, toolsSnap, tools, refCount = 2)
     (RepoId(lib), RepoId(secret), RepoId(other))
   }
 
@@ -62,8 +72,13 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       access
     )
 
-  private val granted   = human(RepoAccess(Set(secretRepo)))
-  private val ungranted = human(RepoAccess.publicOnly)
+  private val granted   = human(RepoAccess.signedIn(Set(secretRepo)))
+  private val ungranted = human(RepoAccess.signedIn(Set.empty))
+
+  /** What an anonymous caller or a CI bearer gets. The identity is a human's only so the
+    * query passes `adHocGate`: what the statements filter by is the access.
+    */
+  private val publicOnly = human(RepoAccess.publicOnly)
 
   private def runZio[A](task: zio.Task[A]): IO[A] =
     IO.fromFuture(IO(Unsafe.unsafe(implicit u => Runtime.default.unsafe.runToFuture(task))))
@@ -80,6 +95,9 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
        |  repositories(first: 10) { nodes { name } }
        |  searchSymbols(query: "Hidden") { nodes { text } }
        |  hidden: symbol(text: "$hidden") { definition { repoName path } }
+       |  tools: repository(owner: "acme", name: "tools") { name visibility }
+       |  toolSearch: searchSymbols(query: "Tool") { nodes { text } }
+       |  tool: symbol(text: "$tool") { definition { repoName path } }
        |  api: symbol(text: "$libApi") { references(first: 10) { totalCount groups { repoName count } } }
        |}""".stripMargin
 
@@ -87,11 +105,11 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     query(granted, Navigation).map { json =>
       expect.all(
         at(json, "byName", "visibility") == Json.fromString("PRIVATE"),
-        at(json, "repositories", "nodes").asArray.exists(_.size == 2),
+        at(json, "repositories", "nodes").asArray.exists(_.size == 3),
         at(json, "searchSymbols", "nodes").asArray.exists(_.size == 1),
         at(json, "hidden", "definition", "path") == Json.fromString("Hidden.java"),
-        at(json, "api", "references", "totalCount") == Json.fromInt(4),
-        at(json, "api", "references", "groups").asArray.exists(_.size == 2)
+        at(json, "api", "references", "totalCount") == Json.fromInt(6),
+        at(json, "api", "references", "groups").asArray.exists(_.size == 3)
       )
     }
   }
@@ -100,9 +118,35 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     query(ungranted, Navigation).map { json =>
       expect.all(
         at(json, "byName").isNull,
-        at(json, "repositories", "nodes").asArray.exists(_.size == 1),
+        at(json, "repositories", "nodes").asArray.exists(_.size == 2),
         at(json, "searchSymbols", "nodes").asArray.exists(_.isEmpty),
         at(json, "hidden").isNull,
+        at(json, "api", "references", "totalCount") == Json.fromInt(3),
+        at(json, "api", "references", "groups").asArray.exists(_.size == 2)
+      )
+    }
+  }
+
+  test("any signed-in human sees an internal repository everywhere") {
+    query(ungranted, Navigation).map { json =>
+      expect.all(
+        at(json, "tools", "visibility") == Json.fromString("INTERNAL"),
+        at(json, "toolSearch", "nodes").asArray.exists(_.size == 1),
+        at(json, "tool", "definition", "path") == Json.fromString("Tool.java")
+      )
+    }
+  }
+
+  test("public-only access sees no trace of internal or private repositories, counts included") {
+    query(publicOnly, Navigation).map { json =>
+      expect.all(
+        at(json, "byName").isNull,
+        at(json, "tools").isNull,
+        at(json, "repositories", "nodes").asArray.exists(_.size == 1),
+        at(json, "searchSymbols", "nodes").asArray.exists(_.isEmpty),
+        at(json, "toolSearch", "nodes").asArray.exists(_.isEmpty),
+        at(json, "hidden").isNull,
+        at(json, "tool").isNull,
         at(json, "api", "references", "totalCount") == Json.fromInt(1),
         at(json, "api", "references", "groups").asArray.exists(_.size == 1)
       )
@@ -148,14 +192,14 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
                 }
       count <- calls.get
     } yield expect.all(
-      viewer.access == RepoAccess(Set(secretRepo)),
+      viewer.access == RepoAccess.signedIn(Set(secretRepo)),
       !viewer.access.privateRepos.contains(otherSecretRepo),
       !viewer.access.privateRepos.contains(publicRepo),
       count == 1
     )
   }
 
-  test("a CI bearer gets no private repositories, and GHE is not asked") {
+  test("a CI bearer gets public repositories only, and GHE is not asked") {
     for {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
@@ -180,6 +224,33 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       count <- calls.get
     } yield expect.all(
       viewer.identity.isInstanceOf[RequestIdentity.Human],
+      viewer.access == RepoAccess.signedIn(Set.empty),
+      count == 0
+    )
+  }
+
+  test("an anonymous caller gets public repositories only, and GHE is not asked") {
+    for {
+      calls  <- Ref.of[IO, Int](0)
+      viewer <-
+        harness.resources
+          .map(_.copy(repoGrants = Grants(Set("acme/secret"), calls))(using IORuntime.global))
+          .use(resources =>
+            runZio(
+              zio.ZIO.scoped(
+                ViewerLayer
+                  .fromRequest(
+                    Request[Task](Method.POST, Uri.unsafeFromString("/api/graphql")),
+                    resources
+                  )
+                  .build
+                  .map(_.get[ViewerContext])
+              )
+            )
+          )
+      count <- calls.get
+    } yield expect.all(
+      viewer.identity == RequestIdentity.Anonymous,
       viewer.access == RepoAccess.publicOnly,
       count == 0
     )

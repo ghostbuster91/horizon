@@ -127,8 +127,8 @@ object EditorCommands {
     Option(getClass.getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("dev")
 
   /** The Horizon to talk to and the saved session for it: `--url` when given, otherwise the
-    * one Horizon logged in to. Without a session the server answers as anonymous, and says
-    * so on stderr (stdout is the protocol for both commands).
+    * one Horizon logged in to. Without a session the server answers as anonymous, with
+    * public repositories only (ADR 0015), and says so on stderr (stdout is the protocol for both commands).
     */
   private def connect(command: String, url: Option[Uri])(
       serve: (Client[IO], Uri, Option[String]) => IO[ExitCode]
@@ -149,7 +149,7 @@ object EditorCommands {
           val token = saved.get(Credentials.normalize(base.renderString))
           Console[IO]
             .errorln(
-              s"horizon $command: not logged in to ${base.renderString}; answering as anonymous."
+              s"horizon $command: not logged in to ${base.renderString}; answering as anonymous, public repositories only."
             )
             .whenA(token.isEmpty) *>
             client.use(http => serve(http, base, token))

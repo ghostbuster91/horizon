@@ -202,8 +202,11 @@ field count and cost are limited.
 ### Access control
 
 Every query checks access in SQL, including the counts, so a reference count never
-reveals that a hidden repository exists. Everyone sees `public` and `internal`
-repositories. A signed-in user also sees the `private` repositories GHE lets them read.
+reveals that a hidden repository exists. Everyone sees `public` repositories. A
+signed-in user also sees every `internal` repository, as GHE shows them to every member of
+the enterprise, and the `private` repositories GHE lets them read. Anonymous callers and CI
+tokens see `public` repositories only, so `horizon lsp` and `horizon mcp` need
+`horizon login` first.
 Horizon asks GHE (`/user/repos`) as that user and caches the answer for 5 minutes, so a
 revoked grant can stay visible that long. If GHE can't be reached, private repositories
 are hidden. CI tokens see only the jobs of the repository they upload for.

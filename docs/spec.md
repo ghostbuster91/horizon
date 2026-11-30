@@ -389,8 +389,10 @@ hashes, bound to an explicit repo set, with an expiry.
 
 ### Authorization — per-user, cached, fail-closed
 
-- **`repo.visibility` short-circuits the common case.** `public` and `internal` repos
-  need no per-user check at all, and in an enterprise that is most of the traffic.
+- **`repo.visibility` short-circuits the common case.** `public` repos need no check.
+  `internal` repos need only a signed-in human, since GHE lets every enterprise member
+  read them; anonymous callers and CI bearers do not see them (ADR 0015). Neither asks
+  GHE, and in an enterprise that is most of the traffic.
 - **For private repos**, resolve the viewer's accessible-repo set once per request via
   the GHE REST API (`GET /user/repos?visibility=private`), cached ~5 minutes per user,
   then filter in SQL against the resulting repo ids (ADR 0013).

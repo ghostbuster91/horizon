@@ -37,7 +37,7 @@ object GraphQLApiSuite extends SimpleIOSuite {
     RequestIdentity.Human(
       AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX)
     ),
-    RepoAccess.publicOnly
+    RepoAccess.signedIn(Set.empty)
   )
   private val anonymous  = ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly)
   private val fakeBearer =

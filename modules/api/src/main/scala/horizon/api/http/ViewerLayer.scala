@@ -23,10 +23,11 @@ import horizon.scip.RepoId
   * A bearer carrying a session (`hzs_…`, ADR 0010's editor login) is a human too, checked
   * exactly like the cookie; every other bearer is left for the CI path to validate.
   *
-  * Only a human gets private repositories in its [[RepoAccess]]: those of Horizon's
-  * private repositories the viewer's GHE grants name. With no private repository indexed,
-  * GHE is not asked at all. A CI bearer reads its own uploads through `IngestResolver`,
-  * which checks the bearer against the repository instead.
+  * Only a human gets `internal` and private repositories in its [[RepoAccess]] (ADR
+  * 0015): every internal one, and those of Horizon's private repositories the viewer's
+  * GHE grants name. With no private repository indexed, GHE is not asked at all. Anonymous
+  * callers and CI bearers see public repositories only; a CI bearer reads its own uploads
+  * through `IngestResolver`, which checks the bearer against the repository instead.
   */
 object ViewerLayer {
 
@@ -70,10 +71,12 @@ object ViewerLayer {
 
   private def accessOf(resources: AppResources, session: AuthenticatedSession): IO[RepoAccess] =
     resources.pool.use(_.execute(Statements.privateRepos)).flatMap { repos =>
-      if repos.isEmpty then IO.pure(RepoAccess.publicOnly)
+      if repos.isEmpty then IO.pure(RepoAccess.signedIn(Set.empty))
       else
         resources.repoGrants.readablePrivate(session.userId, session.accessToken).map { granted =>
-          RepoAccess(repos.collect { case (id, fullName) if granted(fullName) => id }.toSet)
+          RepoAccess.signedIn(repos.collect {
+            case (id, fullName) if granted(fullName) => id
+          }.toSet)
         }
     }
 
