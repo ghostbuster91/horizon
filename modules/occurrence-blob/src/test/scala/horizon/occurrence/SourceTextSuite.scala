@@ -25,7 +25,7 @@ object SourceTextSuite extends SimpleIOSuite {
       expect.same("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", SourceText.factsOf("").gitBlobSha)
   }
 
-  pureTest("lines are counted as the mirror counted them") {
+  pureTest("lines are counted as an editor counts them") {
     expect.same(0, SourceText.factsOf("").lineCount) and
       expect.same(1, SourceText.factsOf("one").lineCount) and
       expect.same(1, SourceText.factsOf("one\n").lineCount) and

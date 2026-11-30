@@ -4,7 +4,6 @@ import java.net.URI
 
 import cats.syntax.all.*
 import ciris.*
-import fs2.io.file.Path
 import org.http4s.Uri
 import org.http4s.headers.Origin
 import scodec.bits.ByteVector
@@ -12,7 +11,6 @@ import scodec.bits.ByteVector
 import horizon.api.http.CorsPolicy
 import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig}
 import horizon.db.DbConfig
-import horizon.git.GitCredentials
 import horizon.objects.{S3Config, S3Credentials}
 
 /** Everything the `api` role (spec §4's other half of "one binary, two roles") needs to
@@ -21,8 +19,6 @@ import horizon.objects.{S3Config, S3Credentials}
 final case class ApiConfig(
     db: DbConfig,
     s3: S3Config,
-    mirrorRoot: Path,
-    gitCredentials: Option[GitCredentials],
     httpPort: Int,
     gheOAuth: GheOAuthConfig,
     gheActionsOidc: GheActionsOidcConfig,
@@ -127,12 +123,6 @@ object ApiConfig {
         ByteVector.fromBase64(value).getOrElse(throw IllegalArgumentException("not valid base64"))
       )
 
-  private def gitCredentials: ConfigValue[Effect, Option[GitCredentials]] =
-    (
-      env("HORIZON_GIT_USERNAME").default("x-access-token"),
-      env("HORIZON_GIT_TOKEN").secret.option
-    ).parMapN((username, token) => token.map(secret => GitCredentials(username, secret.value)))
-
   private def positiveInt(name: String, defaultValue: Int): ConfigValue[Effect, Int] =
     env(name)
       .as[Int]
@@ -157,8 +147,6 @@ object ApiConfig {
     (
       dbConfig,
       s3Config,
-      env("HORIZON_GIT_MIRROR_ROOT").map(Path(_)),
-      gitCredentials,
       env("HORIZON_HTTP_PORT")
         .as[Int]
         .default(8080)

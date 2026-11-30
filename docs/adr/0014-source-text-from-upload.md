@@ -1,8 +1,8 @@
 # 0014: Source text is supplied by `horizon upload`, not by a git mirror
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-11-30
-- **Supersedes** (once accepted): [0003](0003-bare-git-mirrors-via-jgit.md)
+- **Supersedes**: [0003](0003-bare-git-mirrors-via-jgit.md)
 
 ## Context
 
@@ -74,8 +74,9 @@ server takes source text from the index and nowhere else.
   assumes the JVM or git.
 - **Stateless roles.** API and worker keep no local state; the mirror volume,
   `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN`/`USERNAME`, the per-repo fetch lock,
-  and the server's JGit dependency all go. (`api-client` keeps JGit for the *user's*
-  checkout; that is unrelated.) `repo.clone_url` loses its purpose and becomes nullable.
+  and `modules/git` all go. (`api-client` keeps JGit for the *user's* checkout; that is
+  unrelated.) `repo.clone_url` no longer drives anything and is kept, still required,
+  as repository metadata; making it optional is a separate change.
 - **Text matches the index by construction.** It is the same checkout the indexer just
   read, so the dirty-tree mismatch disappears as a category.
 - **Text is UTF-8.** SCIP's `text` is a protobuf `string`, so non-UTF-8 files are
@@ -91,7 +92,6 @@ server takes source text from the index and nowhere else.
 - **Trust.** The text shown is whatever the uploader sent. That was already true of the
   index itself: an uploader authorized for a repository could always misrepresent its
   symbols. The mirror only guarded text, not navigation.
-- **Transition.** Snapshots ingested before this change have no `source_uri`. For one
-  release, the API falls back to the mirror when `source_uri` is null and a mirror root
-  is configured. After that, `modules/git` is deleted and ADR 0003 is marked
-  `Superseded by 0014`.
+- **No transition.** Snapshots ingested before this change have no `source_uri`, and the
+  API serves their files as empty text until they are re-uploaded. A mirror fallback was
+  planned and dropped: carrying both sources of text was not worth it.

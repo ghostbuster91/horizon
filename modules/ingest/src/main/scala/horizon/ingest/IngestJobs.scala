@@ -76,7 +76,14 @@ final class IngestJobs private (session: Session[IO]) {
       }
   }
 
+  /** The failure and every cause under it, outermost first. The upload is read through
+    * fs2's `toInputStream`, which reports any failure of the underlying stream as an
+    * `IOException("UpStream failed")` with the real error only as its cause.
+    */
   private def describe(failure: Throwable): String =
+    IngestWorker.causes(failure).map(messageOf).distinct.mkString(": ")
+
+  private def messageOf(failure: Throwable): String =
     Option(failure.getMessage).filter(_.nonEmpty).getOrElse(failure.getClass.getName)
 }
 

@@ -6,10 +6,8 @@ import scala.concurrent.duration.*
 
 import cats.syntax.all.*
 import ciris.*
-import fs2.io.file.Path
 
 import horizon.db.DbConfig
-import horizon.git.GitCredentials
 import horizon.objects.{S3Config, S3Credentials}
 
 /** Everything the worker role (spec §4's "one binary, two roles") needs to start,
@@ -20,8 +18,6 @@ import horizon.objects.{S3Config, S3Credentials}
 final case class WorkerConfig(
     db: DbConfig,
     s3: S3Config,
-    mirrorRoot: Path,
-    gitCredentials: Option[GitCredentials],
     workerId: String,
     maxAttempts: Int,
     minPollInterval: FiniteDuration,
@@ -65,12 +61,6 @@ object WorkerConfig {
         if value >= Duration.Zero then ConfigValue.default(value)
         else ConfigValue.failed(ConfigError(s"$name must be >= 0, got $value"))
       )
-
-  private def gitCredentials: ConfigValue[Effect, Option[GitCredentials]] =
-    (
-      env("HORIZON_GIT_USERNAME").default("x-access-token"),
-      env("HORIZON_GIT_TOKEN").secret.option
-    ).parMapN((username, token) => token.map(secret => GitCredentials(username, secret.value)))
 
   private def gcPolicy: ConfigValue[Effect, GcPolicy] =
     (
@@ -138,10 +128,6 @@ object WorkerConfig {
     (
       dbConfig,
       s3Config,
-      // No default: spec §7 names the mirror volume as a risk, so a worker started
-      // without one pointed out should fail to start, not silently mirror into /tmp.
-      env("HORIZON_GIT_MIRROR_ROOT").map(Path(_)),
-      gitCredentials,
       env("HORIZON_WORKER_ID"),
       positiveInt("HORIZON_WORKER_MAX_ATTEMPTS", 5),
       positiveDuration("HORIZON_WORKER_MIN_POLL_INTERVAL", 2.seconds),

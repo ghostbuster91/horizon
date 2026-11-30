@@ -5,10 +5,10 @@ Cross-repository code intelligence for GitHub Enterprise (and github.com).
 GitHub shows code as text. It can't tell you where a symbol is defined when the
 definition is in another repository, or who calls your library across the organization.
 Horizon can. CI builds a [SCIP][scip] index of each repository with
-[scip-java][scip-java] and uploads it. Horizon keeps a git mirror of each repository for
-the file contents and answers **go-to-definition, find-references, find-implementations
-and hover across repository boundaries**: in your editor, for coding agents, and over a
-GraphQL API.
+[scip-java][scip-java] and uploads it, together with the source files the index names.
+Horizon answers **go-to-definition, find-references, find-implementations and hover
+across repository boundaries**: in your editor, for coding agents, and over a GraphQL
+API.
 
 ## What Horizon does
 
@@ -62,7 +62,7 @@ other repositories linking into it.
 ### 1. Run the server
 
 Horizon is one binary with two server roles. Both need PostgreSQL 16 and an
-S3-compatible bucket (AWS S3, Garage, …), and both read the git mirror directory.
+S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state.
 
 ```sh
 horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
@@ -124,6 +124,12 @@ horizon token issue --name jenkins --repo acme/widgets --expires-in 90d
 horizon token list
 horizon token revoke --id 1
 ```
+
+Before uploading, the CLI fills in each indexed file's source text from the checkout it
+runs in, so run it after the indexer, in the same checkout. It reads only files under
+the git top level of the working directory (`--source-root` to override), and lists any
+it could not find. `--no-fill-text` uploads the index as the indexer wrote it, for an
+index that already embeds its sources.
 
 The CLI uploads the index directly to object storage through a presigned URL, so the
 bytes never go through the API. Uploading the same commit again replaces its snapshot
@@ -204,8 +210,7 @@ Horizon asks GHE (`/user/repos`) as that user and caches the answer for 5 minute
 revoked grant can stay visible that long. If GHE can't be reached, private repositories
 are hidden. CI tokens see only the jobs of the repository they upload for.
 
-To index a private repository, upload it with `--visibility private`, and make sure
-`HORIZON_GIT_TOKEN` can clone it.
+To index a private repository, upload it with `--visibility private`.
 
 ## Deployment
 
@@ -218,22 +223,18 @@ One image serves both roles, and the command picks one. Configuration is the
 podman build -t horizon .                     # or docker build (uses BuildKit cache mounts)
 podman build --build-arg HORIZON_VERSION=1.2.3 -t horizon:1.2.3 .
 
-podman run -d --env-file horizon.env -p 8080:8080 \
-  -v horizon-mirrors:/var/lib/horizon/mirrors horizon api
-podman run -d --env-file horizon.env \
-  -v horizon-mirrors:/var/lib/horizon/mirrors horizon worker
+podman run -d --env-file horizon.env -p 8080:8080 horizon api
+podman run -d --env-file horizon.env horizon worker
 podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/name
 ```
 
-- **Persist `/var/lib/horizon/mirrors`** (the bare git mirrors, `HORIZON_GIT_MIRROR_ROOT`).
-  Both roles read it, so a multi-host deployment must share it, or each host clones the
-  repositories again. Losing it costs a re-clone, not data.
+- Both roles are stateless: everything lives in Postgres and the bucket, so there is no
+  volume to mount and either role can run as several replicas.
 - The base is distroless with a jlinked JVM (~200 MB, about half of it the app's jars).
   There is no shell, so `podman exec … sh` won't work. JVM flags go in
   `JDK_JAVA_OPTIONS` (default `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`).
   The JVM echoes them as a `NOTE: Picked up …` line on startup.
-- The image runs as distroless's `nonroot` user, uid/gid `65532`. A bind-mounted mirror
-  directory must be writable by it. Named volumes inherit the ownership from the image.
+- The image runs as distroless's `nonroot` user, uid/gid `65532`.
 - If your GHE uses a private CA, mount a truststore with its certificate into the
   container and add `-Djavax.net.ssl.trustStore=…` to `JDK_JAVA_OPTIONS`.
 - Probes: `GET /healthz` (liveness) and `GET /readyz` (Postgres reachable) on the api.
@@ -248,7 +249,6 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 |---|---|---|
 | `HORIZON_DB_HOST`, `HORIZON_DB_PORT`, `HORIZON_DB_NAME`, `HORIZON_DB_USER`, `HORIZON_DB_PASSWORD` | `api`, `worker`, admin | `localhost:5432` / `horizon` |
 | `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`, path-style `true` |
-| `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN`, `HORIZON_GIT_USERNAME` | `api`, `worker` | username `x-access-token` |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
 | `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
 | `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_GHE_OIDC_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
@@ -288,7 +288,9 @@ row per (symbol, file). Each file's full list of occurrences sits in S3 as a
 zstd-compressed blob that is fetched only when the file is opened. The worker streams an
 uploaded index one document at a time, so memory grows with the largest file, not with
 the index. It makes the finished snapshot visible in a single transaction, so readers
-never see a half-written one. File contents come from bare git mirrors read with JGit.
+never see a half-written one. File contents come from the upload itself: `horizon upload`
+fills each document's text in from the CI checkout, and the worker stores it in S3 next
+to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 
 | Module | What it is |
 |---|---|
@@ -296,7 +298,6 @@ never see a half-written one. File contents come from bare git mirrors read with
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip`, one document at a time, never the whole file *(notes §1, §6)* |
 | `modules/db` | Flyway schema migrations, surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
 | `modules/occurrence-blob` | The stored format for a file's occurrences: per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |
-| `modules/git` | Bare git mirrors read with JGit, with optional HTTP token auth (`GitCredentials`) *(spec §3, notes §4)* |
 | `modules/object-store` | Occurrence blobs and raw uploads over S3 (tested against a real Garage), including presigned PUTs and bucket lifecycle provisioning *(spec §3, §6)* |
 | `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
 | `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |

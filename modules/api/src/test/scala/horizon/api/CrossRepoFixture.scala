@@ -4,12 +4,9 @@ import java.util.regex.Pattern
 
 import scala.util.chaining.*
 
-import cats.effect.{IO, Resource}
 import io.circe.Decoder
 import org.scip_code.scip as wire
 import scodec.bits.ByteVector
-
-import horizon.git.{GitBlob, GitMirrors, GitSnapshot, MirrorRepo}
 
 /** Four repositories for spec §8's cross-repo verification, written as Java source and
   * indexed the way scip-java would index them — one library release, one consumer of it,
@@ -111,13 +108,15 @@ object CrossRepoFixture {
     private[CrossRepoFixture] def toWire: wire.Document =
       mentions
         .filter(_.isDefinition)
-        .foldLeft(wire.Document.newBuilder.setRelativePath(path).setLanguage("java")) {
-          (builder, mention) =>
-            builder.addSymbols(
-              wire.SymbolInformation.newBuilder
-                .setSymbol(mention.symbol)
-                .setDisplayName(mention.token)
-            )
+        .foldLeft(
+          // With its text, as `horizon upload` fills it in from the checkout (ADR 0014).
+          wire.Document.newBuilder.setRelativePath(path).setLanguage("java").setText(text)
+        ) { (builder, mention) =>
+          builder.addSymbols(
+            wire.SymbolInformation.newBuilder
+              .setSymbol(mention.symbol)
+              .setDisplayName(mention.token)
+          )
         }
         .pipe(withSymbols =>
           mentions.foldLeft(withSymbols) { (builder, mention) =>
@@ -329,30 +328,4 @@ object CrossRepoFixture {
     * `ready` and resolution happens at query time, not ingest time.
     */
   val repos: List[RepoFixture] = List(mylib, consumer, billing, shipping)
-
-  /** Serves exactly the files above, at exactly the commits above, and fails loudly for
-    * anything else — so a worker that asked for the wrong repo or commit would fail its
-    * job instead of ingesting against an empty tree.
-    */
-  val git: GitMirrors[IO] = new GitMirrors[IO] {
-    override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
-      repos.find(r => repo.org == Org && repo.name == r.name && r.commitSha == commitSha) match {
-        case None =>
-          Resource.eval(
-            IO.raiseError(
-              new IllegalStateException(s"no fixture for ${repo.slug} at $commitSha")
-            )
-          )
-        case Some(fixture) =>
-          val byPath = fixture.files.map(file => file.path -> file).toMap
-          Resource.pure(new GitSnapshot[IO] {
-            override def blob(path: String): IO[Option[GitBlob]] =
-              IO.pure(byPath.get(path).map { file =>
-                GitBlob(f"${file.text.hashCode.toLong & 0xffffffffL}%040x", file.lineCount)
-              })
-            override def contents(path: String): IO[Option[ByteVector]] =
-              IO.pure(byPath.get(path).map(file => ByteVector.view(file.text.getBytes("UTF-8"))))
-          })
-      }
-  }
 }

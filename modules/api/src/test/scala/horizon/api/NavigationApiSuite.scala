@@ -23,7 +23,6 @@ import horizon.auth.{
   UserId
 }
 import horizon.db.{Jdbc, Rows, Sessions, TestPostgres}
-import horizon.git.{GitBlob, GitMirrors, GitSnapshot, MirrorRepo}
 import horizon.objects.{
   InMemoryObjectStore,
   ObjectKeys,
@@ -32,7 +31,7 @@ import horizon.objects.{
   PresignedUpload,
   StoredObject
 }
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, ScipRange, SymbolInformation}
 
 import Jdbc.*
@@ -74,17 +73,6 @@ object NavigationApiSuite extends SimpleIOSuite {
     override def deletePrefix(prefix: String): IO[Int] = delegate.deletePrefix(prefix)
   }
 
-  private def fakeGit(files: Map[String, String]): GitMirrors[IO] =
-    new GitMirrors[IO] {
-      override def open(repo: MirrorRepo, commitSha: String): Resource[IO, GitSnapshot[IO]] =
-        Resource.pure(new GitSnapshot[IO] {
-          override def blob(path: String): IO[Option[GitBlob]] =
-            IO.pure(files.get(path).map(text => GitBlob("a" * 40, text.linesIterator.size)))
-          override def contents(path: String): IO[Option[ByteVector]] =
-            IO.pure(files.get(path).map(text => ByteVector.view(text.getBytes("UTF-8"))))
-        })
-    }
-
   private val noClient: org.http4s.client.Client[IO] =
     org.http4s.client
       .Client[IO](_ => Resource.eval(IO.raiseError(new UnsupportedOperationException)))
@@ -98,14 +86,10 @@ object NavigationApiSuite extends SimpleIOSuite {
     scopes = List("read:user")
   )
 
-  private def withEnv[A](
-      objects: ObjectStore[IO],
-      files: Map[String, String] = Map.empty
-  )(use: Env => IO[A]): IO[A] =
+  private def withEnv[A](objects: ObjectStore[IO])(use: Env => IO[A]): IO[A] =
     Sessions.pooled(database.config).use { pool =>
       val resources = AppResources(
         pool = pool,
-        git = fakeGit(files),
         objects = objects,
         gheActionsOidc = GheActionsOidc.instance(
           new JwksSource[IO] {
@@ -145,6 +129,11 @@ object NavigationApiSuite extends SimpleIOSuite {
   private def setBlobUri(docId: Long, uri: String): Unit =
     database.withConnection { conn =>
       val _ = conn.exec("UPDATE document SET occurrence_blob_uri = ? WHERE id = ?", uri, docId)
+    }
+
+  private def setSourceUri(docId: Long, uri: String): Unit =
+    database.withConnection { conn =>
+      val _ = conn.exec("UPDATE document SET source_uri = ? WHERE id = ?", uri, docId)
     }
 
   test("Repository.snapshot(revision) resolves SHA, short branch, short tag, and full ref") {
@@ -232,8 +221,13 @@ object NavigationApiSuite extends SimpleIOSuite {
                ObjectKeys.occurrenceBlob(snapId, "src/LocalTest.java"),
                OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
              )
-      _    = setBlobUri(docId, uri.render)
-      res <- withEnv(rawStore, Map("src/LocalTest.java" -> "class LocalTest {}\n")) { env =>
+      _       = setBlobUri(docId, uri.render)
+      source <- rawStore.put(
+                  ObjectKeys.sourceText(snapId, "src/LocalTest.java"),
+                  SourceText.encode("class LocalTest {}\n")
+                )
+      _    = setSourceUri(docId, source.render)
+      res <- withEnv(rawStore) { env =>
                val query =
                  """{
                    |  repository(owner: "nav-doc", name: "localtest") {

@@ -49,8 +49,8 @@ object SourceText {
 
   /** The id git gives these bytes as a blob: SHA-1 over `blob <size>\0` and the bytes.
     *
-    * So `document.git_blob_sha` keeps meaning what it did when it came from the mirror,
-    * and matches `git hash-object` on the file in the checkout whenever the file was valid
+    * So `document.git_blob_sha` keeps meaning what it did when it was read from a git
+    * mirror (ADR 0003), and matches `git hash-object` on the file in the checkout whenever the file was valid
     * UTF-8 to begin with.
     */
   private def gitBlobSha(bytes: Array[Byte]): String = {
@@ -59,7 +59,7 @@ object SourceText {
     ByteVector.view(digest.digest(bytes)).toHex
   }
 
-  /** Lines as an editor counts them, exactly as the mirror counted them: a trailing
+  /** Lines as an editor counts them, as the git mirror of ADR 0003 counted them: a trailing
     * newline does not start another line, and an empty file has none.
     */
   private def lineCount(bytes: Array[Byte]): Int = {

@@ -6,7 +6,6 @@ import skunk.*
 import skunk.implicits.*
 
 import horizon.db.*
-import horizon.git.GitSnapshot
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, ToolInfo}
 
@@ -19,13 +18,12 @@ final class IngestHarness(val database: TestPostgres.Database, val objects: InMe
 
   def ingest(
       request: SnapshotRequest,
-      documents: Vector[ScipDocument],
-      git: GitSnapshot[IO] = GitHasEverything
+      documents: Vector[ScipDocument]
   ): IO[IngestSummary] =
     Sessions
       .pooled(database.config)
       .use(sessions =>
-        SnapshotIngest.instance(sessions, objects).run(request, git, Stream.emits(documents))
+        SnapshotIngest.instance(sessions, objects).run(request, Stream.emits(documents))
       )
 
   def count(table: String): IO[Long] =

@@ -65,7 +65,6 @@ lazy val root = (project in file("."))
     scipIndex,
     db,
     occurrenceBlob,
-    git,
     objectStore,
     ingest,
     resolution,
@@ -119,27 +118,6 @@ lazy val scipIndex = (project in file("modules/scip-index"))
   )
 
 lazy val jgitVersion = "7.8.1.202611041320-r"
-
-// Bare git mirrors, read with JGit (spec §3). The only stateful non-Postgres component,
-// and the one piece without which nothing can serve file contents: SCIP indexes carry no
-// source text (notes §4).
-//
-// Its tests build a real repository with JGit in a temporary directory and mirror it over
-// a file:// URL — no network, no committed fixtures, and the mirroring is itself the thing
-// under test.
-lazy val git = (project in file("modules/git"))
-  .settings(
-    name := "horizon-git",
-    libraryDependencies ++= Seq(
-      "org.eclipse.jgit" % "org.eclipse.jgit" % jgitVersion,
-      "org.typelevel"   %% "cats-effect"      % catsEffectVersion,
-      // fs2 for the filesystem work: the mirror directory and, in the tests, temporary
-      // roots that are deleted with the resource that made them.
-      "co.fs2" %% "fs2-io" % fs2Version,
-      scodecBits,
-      weaver
-    )
-  )
 
 // The Postgres schema: the migrations, and nothing that runs queries.
 //
@@ -231,7 +209,7 @@ lazy val objectStore = (project in file("modules/object-store"))
 // Ingest: an aggregated index becomes a snapshot (spec §4).
 //
 // Where the preceding modules meet — symbol keys, the streaming reader, the blob format,
-// the git mirrors, object storage and the schema.
+// object storage and the schema.
 //
 // The `test->test` edge on object-store is for the in-memory `ObjectStore`: ingest's own
 // tests assert what the write path *records*, which does not need a bucket, and keeping
@@ -241,7 +219,6 @@ lazy val ingest = (project in file("modules/ingest"))
     scip,
     scipIndex % "compile->compile;test->test",
     occurrenceBlob,
-    git,
     objectStore % "compile->compile;test->test",
     db          % "compile->compile;test->test"
   )
@@ -345,8 +322,8 @@ lazy val calibanVersion = "3.2.1"
 // complexity/depth analysis and persisted-query support (Sangria would mean hand-rolling
 // all three). Depends on every read model it serves rather than inventing its own: `db`
 // for the schema's ids/codecs, `resolution` for "where is this defined", `auth` for
-// sessions and GHE Actions OIDC, `git` for file contents, `objectStore`/`occurrenceBlob`
-// for tier 2, `ingest` for the control plane this module puts a GraphQL face on
+// sessions and GHE Actions OIDC, `objectStore`/`occurrenceBlob` for tier 2 and file
+// contents (ADR 0014), `ingest` for the control plane this module puts a GraphQL face on
 // (`IndexUploads`, `IngestJobs`).
 //
 // Caliban's core is ZIO; everything else in this codebase is cats-effect `IO`. Rather than
@@ -355,15 +332,14 @@ lazy val calibanVersion = "3.2.1"
 // environment the schema itself carries is `ViewerContext` — who is asking, extracted from
 // the incoming request by `caliban.Http4sAdapter.provideSomeLayerFromRequest` — so the
 // server can still run on `http4s-ember-server` under `Task` without turning the database
-// pool, git mirrors or object store into ZIO services.
+// pool or object store into ZIO services.
 lazy val api = (project in file("modules/api"))
   .dependsOn(
     apiQueries,
     scip,
     db % "compile->compile;test->test",
     resolution,
-    auth % "compile->compile;test->test",
-    git,
+    auth        % "compile->compile;test->test",
     objectStore % "compile->compile;test->test",
     occurrenceBlob,
     ingest

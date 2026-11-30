@@ -2,22 +2,21 @@ package horizon.ingest
 
 import scala.concurrent.duration.*
 
-import cats.effect.{Deferred, IO, Ref, Resource}
+import cats.effect.{Deferred, IO, Ref}
 import scodec.bits.ByteVector
 import skunk.codec.all.*
 import skunk.implicits.*
 import weaver.SimpleIOSuite
 
 import horizon.db.*
-import horizon.git.{GitError, GitException, GitMirrors, GitSnapshot, MirrorRepo}
 import horizon.objects.{ObjectKeys, ObjectStore, RawUploadRetention}
 import horizon.scip.index.Fixtures
 
 /** End to end: a worker claiming a real job, over a real database, with the real
   * aggregated index as the upload's bytes — the same fixture [[SnapshotIngestSuite]]
   * ingests directly. What's under test here is everything SnapshotIngest's own suite
-  * does not exercise: reading the raw index back out of object storage as a stream,
-  * opening the git mirror, and reporting the result onto the job row.
+  * does not exercise: reading the raw index back out of object storage as a stream, and
+  * reporting the result onto the job row.
   *
   * Every test gets its own database, as in [[IngestJobsSuite]].
   */
@@ -38,7 +37,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
     for {
       harness        <- IngestHarness.create("worker_success")
       _              <- enqueue(harness, commitSha)
-      claimed        <- run(harness, TestGitMirrors.always(GitHasEverything))
+      claimed        <- run(harness)
       documents      <- harness.count("document")
       jobStatus      <- harness.one(sql"SELECT status FROM ingest_job".query(text))
       snapshotStatus <- harness.one(sql"SELECT status FROM snapshot".query(text))
@@ -48,22 +47,30 @@ object IngestWorkerSuite extends SimpleIOSuite {
   test("runOnce on an empty queue does nothing") {
     for {
       harness <- IngestHarness.create("worker_empty")
-      claimed <- run(harness, TestGitMirrors.always(GitHasEverything))
+      claimed <- run(harness)
     } yield expect(!claimed)
   }
 
   test("a transient failure requeues the job with retry backoff") {
     for {
-      harness  <- IngestHarness.create("worker_failure")
-      _        <- enqueue(harness, "2" * 40)
-      claimed  <- run(harness, TestGitMirrors.failing(RuntimeException("mirror unavailable")))
+      harness <- IngestHarness.create("worker_failure")
+      _       <- enqueue(harness, "2" * 40)
+      claimed <- run(
+                   harness,
+                   Some(
+                     ObservingObjectStore(
+                       harness.objects,
+                       onRead = _ => IO.raiseError(RuntimeException("object store unavailable"))
+                     )
+                   )
+                 )
       status   <- harness.one(sql"SELECT status FROM ingest_job".query(text))
       error    <- harness.one(sql"SELECT last_error FROM ingest_job".query(text.opt))
       inFuture <- harness.one(sql"SELECT next_attempt_at > now() FROM ingest_job".query(bool))
     } yield expect.all(
       claimed,
       status == "queued",
-      error.contains("mirror unavailable"),
+      clue(error).exists(_.contains("object store unavailable")),
       inFuture
     )
   }
@@ -71,14 +78,10 @@ object IngestWorkerSuite extends SimpleIOSuite {
   test("permanent failures fail immediately on the first attempt without retrying") {
     for {
       harness <- IngestHarness.create("worker_permanent")
-      _       <- enqueue(harness, "3" * 40)
-      claimed <- run(
-                   harness,
-                   TestGitMirrors.failing(
-                     GitException(GitError.CommitNotFound("acme/common", "3" * 40))
-                   )
-                 )
-      row <- harness.one(
+      // Bytes no retry will fix: the upload is not a SCIP index at all.
+      _       <- enqueue(harness, "3" * 40, ByteVector.encodeAscii("not an index").toOption.get)
+      claimed <- run(harness)
+      row     <- harness.one(
                sql"SELECT status, attempts, last_error FROM ingest_job"
                  .query(text *: int4 *: text.opt)
              )
@@ -86,7 +89,27 @@ object IngestWorkerSuite extends SimpleIOSuite {
       claimed,
       row._1 == "failed",
       row._2 == 1,
-      row._3.exists(_.contains("3" * 40))
+      row._3.exists(_.contains("malformed SCIP index"))
+    )
+  }
+
+  test("a missing upload fails immediately, even though the read wraps the error") {
+    // The index is read through fs2's toInputStream, which reports the store's NotFound
+    // as `IOException("UpStream failed")`; retrying cannot bring the object back.
+    for {
+      harness <- IngestHarness.create("worker_missing_upload")
+      _       <- enqueue(harness, "6" * 40)
+      _       <- harness.objects.deletePrefix(ObjectKeys.RawUploads)
+      claimed <- run(harness)
+      row     <- harness.one(
+               sql"SELECT status, attempts, last_error FROM ingest_job"
+                 .query(text *: int4 *: text.opt)
+             )
+    } yield expect.all(
+      claimed,
+      row._1 == "failed",
+      row._2 == 1,
+      row._3.exists(_.startsWith("UpStream failed: "))
     )
   }
 
@@ -99,7 +122,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
       // One source text is stored per document (ADR 0014), so the 15th is mid-run.
       observing = ObservingObjectStore(
                     harness.objects,
-                    key =>
+                    onPut = key =>
                       IO.whenA(key.contains("/sources/")) {
                         seenCalls.updateAndGet(_ + 1).flatMap { n =>
                           IO.whenA(n == 15) {
@@ -113,7 +136,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
                         }
                       }
                   )
-      claimed <- run(harness, TestGitMirrors.always(GitHasEverything), Some(observing))
+      claimed <- run(harness, Some(observing))
       midRun  <- observedMidRun.get
       finalN  <- harness.one(sql"SELECT documents_ingested FROM ingest_job".query(int4))
     } yield expect.all(
@@ -125,18 +148,18 @@ object IngestWorkerSuite extends SimpleIOSuite {
 
   test("canceling runOnce releases the claimed job back to queued without burning an attempt") {
     for {
-      harness    <- IngestHarness.create("worker_cancel")
-      _          <- enqueue(harness, "5" * 40)
-      started    <- Deferred[IO, Unit]
-      blockingGit = new GitMirrors[IO] {
-                      override def open(
-                          repo: MirrorRepo,
-                          commitSha: String
-                      ): Resource[IO, GitSnapshot[IO]] =
-                        Resource.eval(started.complete(()) *> IO.never)
-                    }
+      harness <- IngestHarness.create("worker_cancel")
+      _       <- enqueue(harness, "5" * 40)
+      started <- Deferred[IO, Unit]
+      // Blocks on the first object ingest writes: an ordinary, cancelable effect. (Blocking
+      // the upload's read instead would park inside the index reader's `IO.blocking`
+      // read, which cancellation cannot interrupt.)
+      blocking = ObservingObjectStore(
+                   harness.objects,
+                   onPut = _ => started.complete(()) *> IO.never
+                 )
       _ <- Sessions.pooled(harness.database.config).use { sessions =>
-             val worker = IngestWorker.instance(sessions, harness.objects, blockingGit, "worker-1")
+             val worker = IngestWorker.instance(sessions, blocking, "worker-1")
              for {
                fiber <- worker.runOnce.start
                _     <- started.get
@@ -150,20 +173,18 @@ object IngestWorkerSuite extends SimpleIOSuite {
     } yield expect.all(row._1 == "queued", row._2 == 0, row._3.isEmpty)
   }
 
-  private def run(
-      harness: IngestHarness,
-      git: horizon.git.GitMirrors[IO],
-      objects: Option[ObjectStore[IO]] = None
-  ): IO[Boolean] =
+  private def run(harness: IngestHarness, objects: Option[ObjectStore[IO]] = None): IO[Boolean] =
     Sessions
       .pooled(harness.database.config)
       .use(sessions =>
-        IngestWorker
-          .instance(sessions, objects.getOrElse(harness.objects), git, "worker-1")
-          .runOnce
+        IngestWorker.instance(sessions, objects.getOrElse(harness.objects), "worker-1").runOnce
       )
 
-  private def enqueue(harness: IngestHarness, commitSha: String): IO[Unit] =
+  private def enqueue(
+      harness: IngestHarness,
+      commitSha: String,
+      bytes: ByteVector = rawIndex
+  ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
       for {
@@ -173,11 +194,11 @@ object IngestWorkerSuite extends SimpleIOSuite {
                      "refs/heads/main",
                      SnapshotKind.BranchHead,
                      "scip-java",
-                     rawIndex.size,
+                     bytes.size,
                      15.minutes
                    )
         key = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
-        _  <- harness.objects.put(key, rawIndex)
+        _  <- harness.objects.put(key, bytes)
         _  <- uploads.finalize(created.id)
       } yield ()
     }

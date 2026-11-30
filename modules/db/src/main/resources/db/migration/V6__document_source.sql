@@ -7,11 +7,10 @@
 -- jumping into one must still show the file.
 --
 -- Null when the index carried no text for the document: the CLI could not find the file,
--- the upload bypassed the CLI, or the snapshot predates this migration. Until the mirror
--- is removed, the API falls back to it for those.
+-- the upload bypassed the CLI, or the snapshot predates this migration. The API serves
+-- such a document's text as empty.
 ALTER TABLE document
     ADD COLUMN source_uri text;
 
 -- `git_blob_sha` and `line_count` keep their meaning (V1): git's blob id for the file and
--- its line count. They are now computed from the uploaded text when there is one, and
--- read from the mirror only when there is not.
+-- its line count. They are now computed from the uploaded text, and null without it.

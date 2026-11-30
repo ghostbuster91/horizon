@@ -5,9 +5,10 @@ This file provides guidance to ai agents when working with code in this reposito
 ## What this is
 
 Horizon: cross-repository code intelligence over SCIP indexes for a self-hosted GHE
-instance. It ingests SCIP indexes produced in CI by `scip-java`, keeps bare git mirrors
-for file contents, and serves go-to-definition / find-references / find-implementations
-/ hover across repository boundaries. The cross-repo join works because, after
+instance. It ingests SCIP indexes produced in CI by `scip-java`, with each file's source
+text filled in by `horizon upload` from the CI checkout (ADR 0014), and serves
+go-to-definition / find-references / find-implementations / hover across repository
+boundaries. The cross-repo join works because, after
 aggregation, every SCIP symbol string is fully qualified with package coordinates
 (`scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().`) — a reference in
 one repo and a definition in another are the same string.
@@ -59,7 +60,7 @@ module list is hand-maintained — a new dependency needing another JDK module (
 `munit_3`, which twiddles-core (via Skunk) leaks into the compile scope.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`git`, `objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
+`objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -80,7 +81,7 @@ stops the cluster/server it booted; the long-lived sbt server JVM never exits on
 ```
 scip  →  scipIndex  →  occurrenceBlob
   ↓          ↓               ↓
-  └──────────┴────→ ingest ←─┴── git, objectStore, db ←── resolution, auth
+  └──────────┴────→ ingest ←─┴── objectStore, db ←── resolution, auth
                        ↓                                      ↓
                       api ←───────────────────────────────────┘
                        ↓
@@ -100,12 +101,11 @@ scip  →  scipIndex  →  occurrenceBlob
   `CodedInputStream`; everything inside a document goes through generated classes.
   Document order is **nondeterministic** (parallel shard aggregation) — nothing may
   depend on it.
-- **`occurrence-blob`** — Horizon's own persisted format (tier 2 below): a document's
-  occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed.
-- **`git`** — bare mirrors on local disk, read with JGit (no subprocess, no working
-  tree). The only stateful non-Postgres component. Required, not optional: SCIP indexes
-  carry no source text by default (scip-notes §4).
-- **`object-store`** — occurrence blobs and raw uploaded indexes over any S3 API (AWS SDK
+- **`occurrence-blob`** — Horizon's own persisted formats (tier 2 below): a document's
+  occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed;
+  and `SourceText`, a document's text as a plain zstd frame, with the git blob sha and
+  line count `document` records for it.
+- **`object-store`** — occurrence blobs, source texts and raw uploaded indexes over any S3 API (AWS SDK
   v2). Tests run against a real **Garage** server, not a mock — MinIO was the original
   plan but nixpkgs marks it insecure/abandoned, hence `garage_2` in `flake.nix`.
 - **`db`** — only the Flyway migrations (`src/main/resources/db/migration`) plus Skunk
@@ -204,8 +204,10 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    window between reading and locking for a second worker to race into.
 4. The worker (`IngestWorker`) streams the raw index straight out of object storage
    (`fs2.io.toInputStreamResource`, never materialized as bytes — peak memory must scale
-   with the largest *document*, not the upload), opens the git mirror, and hands both to
-   `SnapshotIngest.run`.
+   with the largest *document*, not the upload), and hands it to `SnapshotIngest.run`.
+   Each document's text is in the index: `horizon upload` filled it in from the CI
+   checkout (`ScipTextFill`, `CheckoutSources`), and ingest stores it as its own object.
+   Horizon never clones a repository (ADR 0014).
 5. `SnapshotIngest` writes one document per transaction (never one long transaction for
    the whole snapshot), then does the **atomic visibility flip**: every read filters
    `snapshot.status = 'ready'`, so ingest can write freely and flip status in one final
@@ -222,15 +224,17 @@ cleanly (CI retries), same `upload_id` finalizes to the same job.
 GraphQL sits in front of this as a thin control plane (`IngestResolver`); bulk bytes
 never go through it.
 
-A path the index names but the mirror lacks (build-generated `src_managed` sources, a
-symlink leaving the repo) is a `snapshot_warning`, not a failure. Symlinks inside the
-repo are followed to their target blob (`SymlinkTarget`). `IngestWorker.isPermanentFailure`
-decides which errors skip retries — add deterministic failures there.
+A document that arrives without text (the CLI could not find the file, or refused one
+resolving outside the repository; the upload bypassed the CLI) is a `missing_source_text`
+`snapshot_warning`, not a failure. `IngestWorker.isPermanentFailure` decides which errors
+skip retries — add deterministic failures there; it looks through causes, because the
+index is read via `toInputStream`, which wraps a failing upload stream in an
+`IOException("UpStream failed")`.
 
 ### The API module
 
 Caliban is ZIO; everything else in the codebase is cats-effect `IO`. Rather than ZIO-ify
-the pool/mirrors/object store, the whole server runs as one `zio.Task`
+the pool/object store, the whole server runs as one `zio.Task`
 (`zio-interop-cats` supplies `Async[Task]` for ember), and every resolver lifts its `IO`
 call through `Bridge.task`, which needs an `IORuntime` (`AppResources.ioRuntime`).
 **That runtime must come from the process actually running** — `horizon.api.Main.serve(runtime)`
@@ -282,10 +286,10 @@ check `/readyz` against a real `cli/run api` when touching startup.
 - **`F[_]` on traits, concrete `IO` on implementations** where there's genuinely one
   runtime (e.g. `SnapshotIngest`, `IngestWorker` are `IO`-only — there's one effect
   system and no prospect of a second); interfaces that need a test double
-  (`ObjectStore[F[_]]`, `GitSnapshot[F[_]]`, `GitMirrors[F[_]]`) stay polymorphic.
-- **Test doubles exist only where the real thing would need a bucket/mirror the test
-  doesn't care about** (`InMemoryObjectStore`, `GitHasEverything`/`GitMissing`,
-  `TestGitMirrors`) — anything that is itself under test (the schema, S3 wire behavior,
+  (`ObjectStore[F[_]]`, `SourceTexts[F[_]]`) stay polymorphic.
+- **Test doubles exist only where the real thing would need a bucket the test doesn't
+  care about** (`InMemoryObjectStore`, and `ObservingObjectStore` to act partway through
+  an ingest) — anything that is itself under test (the schema, S3 wire behavior,
   the job queue's SQL) runs against the real Postgres/Garage the devShell boots. Each
   mutating-state suite (job queue, uploads) gets its own throwaway database
   (`IngestHarness.create("some_name")`, underscores not hyphens — `CREATE DATABASE`

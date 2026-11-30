@@ -37,7 +37,7 @@ object CrossRepoIngest {
   /** Each caller names its own database, so suites never share one. */
   def resource(database: String): Resource[IO, Ingested] =
     Resource.eval {
-      val harness = ApiHarness.create(database, CrossRepoFixture.git)
+      val harness = ApiHarness.create(database)
       harness.withEnv(env => ingestAll(harness, env))
     }
 
@@ -47,15 +47,10 @@ object CrossRepoIngest {
       // One scoped upload token for all four repos: spec §5's non-Actions fallback, which
       // the OIDC-less test environment needs, and which `createIndexUpload` checks against
       // the repository each mutation names.
-      issued <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
-      ci      = ViewerContext(RequestIdentity.Bearer(issued._2), RepoAccess.publicOnly)
-      queued <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
-      worker  = IngestWorker.instance(
-                 env.resources.pool,
-                 harness.objects,
-                 CrossRepoFixture.git,
-                 "cross-repo-e2e"
-               )
+      issued   <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
+      ci        = ViewerContext(RequestIdentity.Bearer(issued._2), RepoAccess.publicOnly)
+      queued   <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
+      worker    = IngestWorker.instance(env.resources.pool, harness.objects, "cross-repo-e2e")
       claimed  <- drain(worker, 0)
       finished <-
         queued.traverse { (repo, jobId) =>

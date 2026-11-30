@@ -21,7 +21,7 @@ import zio.{Runtime, Task, Unsafe}
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{ApiHarness, Env}
 import horizon.db.{Sessions, SnapshotKind, Visibility}
-import horizon.ingest.{GitHasEverything, IngestWorker, TestGitMirrors}
+import horizon.ingest.IngestWorker
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.index.Fixtures
 
@@ -151,7 +151,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
                       worker = IngestWorker.instance(
                                  resources.pool,
                                  harness.objects,
-                                 TestGitMirrors.always(GitHasEverything),
                                  "cli-test-worker"
                                )
                       claimed <- worker.runOnce

@@ -19,7 +19,7 @@ enum RequestIdentity {
 
 /** The one piece of ZIO environment this schema carries (`GraphQL[ViewerContext]`).
   *
-  * Deliberately thin: the database pool, git mirrors and object store are plain
+  * Deliberately thin: the database pool and object store are plain
   * constructor arguments closed over when the root resolvers are built, not part of `R` —
   * they do not vary per request, only the identity does. Keeping `R` to exactly what
   * varies is what lets `caliban.Http4sAdapter.provideSomeLayerFromRequest` build it fresh

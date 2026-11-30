@@ -5,20 +5,18 @@ import org.slf4j.LoggerFactory
 import skunk.Session
 
 import horizon.db.{Migrations, Sessions}
-import horizon.git.GitMirrors
 import horizon.objects.{Buckets, ObjectStore, S3ObjectStore}
 
 /** The worker role of spec §4's "one binary, two roles" (`horizon.api.Main` is the
   * other). Loads [[WorkerConfig]] from the environment, runs database migrations and
-  * S3 bucket/lifecycle provisioning, builds the session pool, object store, and git
-  * mirrors, and runs [[IngestWorkerLoop]] alongside periodic stale-job reaping and
+  * S3 bucket/lifecycle provisioning, builds the session pool and object store, and runs [[IngestWorkerLoop]] alongside periodic stale-job reaping and
   * [[SnapshotGc]] sweeps.
   */
 object Main extends IOApp {
 
   private val logger = LoggerFactory.getLogger("horizon.ingest.Main")
 
-  private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], GitMirrors[IO])
+  private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO])
 
   override def run(args: List[String]): IO[ExitCode] =
     WorkerConfig.fromEnv.load[IO].flatMap(startWorker)
@@ -34,9 +32,9 @@ object Main extends IOApp {
         )
       _ <- Buckets.provision(config.s3)
       _ <- IO(logger.info(s"S3 bucket '${config.s3.bucket}' provisioned"))
-      _ <- resources(config).use { case (sessions, objects, git) =>
+      _ <- resources(config).use { case (sessions, objects) =>
              val worker =
-               IngestWorker.instance(sessions, objects, git, config.workerId, config.maxAttempts)
+               IngestWorker.instance(sessions, objects, config.workerId, config.maxAttempts)
              val gc          = SnapshotGc.instance(sessions, objects, config.gc)
              val maintenance =
                for {
@@ -78,6 +76,5 @@ object Main extends IOApp {
     for {
       sessions <- Sessions.pooled(config.db)
       objects  <- S3ObjectStore.instance(config.s3)
-      git      <- Resource.eval(GitMirrors.instance(config.mirrorRoot, config.gitCredentials))
-    } yield (sessions, objects, git)
+    } yield (sessions, objects)
 }

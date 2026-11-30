@@ -4,9 +4,8 @@ import cats.effect.IO
 import zio.query.ZQuery
 
 import horizon.db.{DocumentId, SnapshotId}
-import horizon.git.MirrorRepo
 import horizon.objects.ObjectUri
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
 import horizon.scip.index.ScipOccurrence
 import horizon.scip.{RepoId, ScipSymbol}
 
@@ -20,12 +19,13 @@ final case class DocumentHandle(
     repoId: RepoId,
     repoOrg: String,
     repoName: String,
-    cloneUrl: String,
     commitSha: String,
     ref: String,
     relativePath: String,
     language: Option[String],
-    occurrenceBlobUri: Option[String]
+    occurrenceBlobUri: Option[String],
+    /** The document's stored source text (ADR 0014); absent when the upload carried none. */
+    sourceUri: Option[String]
 )
 
 final case class Document(
@@ -91,11 +91,22 @@ object DocumentResolver {
         )
     )
 
+  /** The text `horizon upload` sent with the index (ADR 0014), or empty when it sent none
+    * for this file, which the snapshot records as a `missing_source_text` warning.
+    */
   private def loadText(handle: DocumentHandle, env: Env): IO[String] =
-    env.resources.git
-      .open(MirrorRepo(handle.repoOrg, handle.repoName, handle.cloneUrl), handle.commitSha)
-      .use(_.contents(handle.relativePath))
-      .map(_.fold("")(_.decodeUtf8Lenient))
+    handle.sourceUri match {
+      case None      => IO.pure("")
+      case Some(uri) =>
+        for {
+          parsed <-
+            IO.fromEither(ObjectUri.parse(uri).left.map(e => IllegalStateException(e.message)))
+          bytes <- env.resources.objects.get(parsed)
+          text  <- IO.fromEither(
+                    SourceText.decode(bytes).left.map(e => IllegalStateException(e.message))
+                  )
+        } yield text
+    }
 
   private def loadBlob(handle: DocumentHandle, env: Env): IO[Option[OccurrenceBlobContents]] =
     handle.occurrenceBlobUri match {

@@ -23,8 +23,7 @@ import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts}
   *     symlink out of the repository gets [[SourceLookup.Refused]]: whatever the index says,
   *     the upload must not carry files from outside the repository.
   *   - Bytes are decoded as UTF-8, with malformed sequences replaced. SCIP's `text` is a
-  *     protobuf `string`, so it cannot carry anything else, and the API already decodes
-  *     mirror bytes the same way.
+  *     protobuf `string`, so it cannot carry anything else.
   */
 object CheckoutSources {
 

@@ -1,6 +1,6 @@
 # 0003: Bare local git mirrors read via JGit
 
-- **Status**: Accepted
+- **Status**: Superseded by [0014](0014-source-text-from-upload.md)
 - **Date**: 2026-11-24
 
 ## Context

@@ -50,10 +50,10 @@ is wired up.
 |---|---|
 | Deployment | Self-hosted, our GHE instance, many orgs, SSO |
 | Language | Scala 3 (JVM), sbt build |
-| Ingest | CI pushes `index.scip`; Horizon clones repos for contents |
+| Ingest | CI pushes `index.scip`, with source text filled in from its checkout (ADR 0014) |
 | API | GraphQL |
 | Authorization | Mirror GHE per-user permissions, live check + cache |
-| Contents | Bare git mirrors on the server |
+| Contents | Uploaded with the index, stored per document in S3 (ADR 0014) |
 | Cross-repo key | Exact symbol (incl. version) for definitions; version-stripped for reference aggregation (§2) |
 | Release tags | Indexed, definition-only, retained while consumed (§3) |
 | Index granularity | One aggregated index per commit *(notes §15)* |
@@ -277,7 +277,7 @@ keeps the door open to promoting a release to full data later, if browsing at a 
 turns out to matter.
 
 **Known cliff:** a step-3 exact hit lands in a definition-only snapshot, so you arrive
-at the right file and line — contents come from the git mirror at that tag — but that
+at the right file and line — a release keeps its source text (ADR 0014) — but that
 file carries no occurrences and is therefore not itself navigable. Clicking onward
 means jumping to the provider's default-branch HEAD, where full data exists. Accepted
 for v1; the per-repo escape hatch is opting a heavily-browsed library into full
@@ -302,10 +302,13 @@ retention for its releases.
   droppable — is a question about rows and stays ours. The rule selects raw uploads by
   prefix, so the expiring and permanent ones live under different prefixes: a rule whose
   prefix stops matching the keys does not fail, it just never fires.
-- **Bare git mirrors on local disk**, read with **JGit** (`org.eclipse.jgit`): pure
-  JVM, no subprocess, reads blobs at an arbitrary commit directly. Required, not
-  optional, because indexes carry no source text *(notes §4)*. This is the only
-  stateful non-Postgres component — size the volume and schedule fetches deliberately.
+- **Source text in S3, one zstd object per document**
+  (`snapshots/<id>/sources/<path>.zst`, `document.source_uri`), for both snapshot kinds.
+  Indexes embed text only partially *(notes §4)*, so `horizon upload` fills in the rest
+  from the CI checkout before uploading (ADR 0014). There is no git mirror: Horizon never
+  clones a repository, and keeps no state outside Postgres and S3. The objects live
+  under the snapshot's prefix, so retention deletes them with it. (ADR 0003's mirrors,
+  which this replaces, needed a volume and their own GHE credentials.)
 - **No Redis in v1.** Sessions live in Postgres (so they're revocable), the ACL cache
   is in-process (a `Ref` per API process, ADR 0013). Add Redis when we run more than a couple of API replicas.
 
@@ -321,9 +324,7 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
    (→ `branch_head`) and **release tags** (→ `release`). The second is what makes
    exact resolution possible (§2) and is easy to forget when wiring up a repo.
 2. A worker claims the job and:
-   - Resolves or creates the `repo`; fetches the bare mirror; **asserts the commit sha
-     exists**. An index for a commit whose source we cannot read is useless — fail
-     loudly rather than serve a snapshot with no contents.
+   - Resolves or creates the `repo`.
    - **Stream-parses the message stream** *(notes §1)* with `CodedInputStream`, one
      `Document` at a time, so peak memory scales with the largest document rather than
      the index. Normalizes `Metadata.project_root` (`file:///abs/path`) against the repo
@@ -346,9 +347,11 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
 5. **Idempotent on `(repo, commit_sha, tool_name)`** — a re-upload replaces cleanly,
    which matters because CI retries.
 
-A blob-sha mismatch between the index and the git mirror is recorded as a snapshot
-warning, not a failure: it usually means the index was built from a dirty tree, and the
-navigation data is still mostly good.
+Each document's text is stored as its own object, and `git_blob_sha`/`line_count` are
+computed from it. A document that arrives without text — the CLI could not find the
+file in the checkout, or the upload bypassed the CLI — is a `missing_source_text`
+snapshot warning, not a failure: the navigation data is still good, only the file's
+text is missing.
 
 Document order in the stream is nondeterministic under parallel aggregation
 *(notes §1)*, so ingest must not depend on it.
@@ -448,12 +451,12 @@ type Snapshot {
   provides: [Package!]!
   consumes: [Package!]!
   sentinelRatio: Float!            # share of own definitions lacking coordinates (§7)
-  warnings: [SnapshotWarning!]!    # e.g. index/git blob-sha mismatch (§4)
+  warnings: [SnapshotWarning!]!    # e.g. a document uploaded without its text (§4)
 }
 
 type Document {
   path: String!   language: String
-  text: String!                                   # from the git blob (notes §4)
+  text: String!                                   # uploaded with the index (ADR 0014)
   # viewport-scoped; in a document without a blob (a `release`), its definitions
   occurrences(startLine: Int, endLine: Int): [Occurrence!]!
 
@@ -634,9 +637,9 @@ genuinely broken case: a repo that other repos consume, yet that provides nothin
   information needed to tell the overloads apart was never written down.
 - **Position encoding is formally unspecified** *(notes §6)*. Characters are UTF-16
   code units by javac convention only. Non-BMP source will mis-highlight.
-- **Bare mirrors are the one stateful component** (§3). Volume sizing and fetch
-  scheduling need an owner; a lost volume means no file contents until repos are
-  re-cloned, even though the symbol graph survives in Postgres.
+- **File contents are whatever the uploader sent** (ADR 0014). An uploader authorized
+  for a repository could always misrepresent its symbols; it can now misrepresent its
+  text too. A file the CLI could not find has no text at all.
 - **Index size is dominated by un-interned symbol strings** *(notes §10)*. The
   symbol-dictionary re-encoding in §3 is load-bearing for storage cost, not a
   micro-optimization.

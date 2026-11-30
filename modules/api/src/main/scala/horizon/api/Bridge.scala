@@ -7,7 +7,7 @@ import zio.{Runtime, Task, Unsafe, ZIO}
 /** The seam between this module's cats-effect `IO` (Skunk, JGit, the object store, the
   * `auth` module — everything else in this codebase) and Caliban's ZIO (`Task`, `ZQuery`).
   *
-  * Rather than pushing ZIO through the database pool, git mirrors or object store, every
+  * Rather than pushing ZIO through the database pool or object store, every
   * resolver calls into the existing `IO`-returning APIs and lifts the single result through
   * [[task]]. `unsafeToFuture` needs a runtime because it has to run the `IO` to completion
   * on *something*; the api role's `Main` supplies the one it is running on; a

@@ -6,9 +6,8 @@ import fs2.Stream
 import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
-import horizon.git.GitSnapshot
 import horizon.objects.{ObjectKeys, ObjectStore}
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceFacts, SourceText}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
 
@@ -22,10 +21,9 @@ import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
   * avoids both a staging schema and a transaction held open for the length of a large
   * index.
   *
-  * What this class does *not* do is fetch the mirror or talk to object storage. Both arrive
-  * as interfaces ([[GitSnapshot]], [[ObjectStore]]) so the write path is testable against a
-  * real database without either, and so that "the commit does not exist" fails before any
-  * row is written rather than halfway through.
+  * Object storage arrives as an interface ([[ObjectStore]]) so the write path is testable
+  * against a real database without a bucket. File contents come from the index itself
+  * (ADR 0014), which `horizon upload` fills in from the CI checkout.
   */
 final class SnapshotIngest private (
     sessions: Resource[IO, Session[IO]],
@@ -34,7 +32,6 @@ final class SnapshotIngest private (
 
   def run(
       request: SnapshotRequest,
-      git: GitSnapshot[IO],
       documents: Stream[IO, ScipDocument],
       onProgress: Int => IO[Unit] = _ => IO.unit,
       progressEvery: Int = 10
@@ -45,7 +42,7 @@ final class SnapshotIngest private (
         repo     <- writer.upsertRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
         summary  <-
-          ingest(writer, request, repo, snapshot, git, documents, onProgress, progressEvery)
+          ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)
             .onError(failure =>
               // Best-effort: if the session itself broke, do not let markFailed's
               // secondary failure mask the original ingest error.
@@ -59,7 +56,6 @@ final class SnapshotIngest private (
       request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
-      git: GitSnapshot[IO],
       documents: Stream[IO, ScipDocument],
       onProgress: Int => IO[Unit],
       progressEvery: Int
@@ -69,7 +65,7 @@ final class SnapshotIngest private (
       tally <- documents.zipWithIndex
                  .evalMap { case (document, idx) =>
                    val count = (idx + 1L).toInt
-                   writeDocument(writer, request, repo, snapshot, git, document)
+                   writeDocument(writer, request, repo, snapshot, document)
                      .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
                  }
                  .compile
@@ -108,7 +104,6 @@ final class SnapshotIngest private (
       request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
-      git: GitSnapshot[IO],
       rawDocument: ScipDocument
   ): IO[Tally] = {
     // The indexer's own `relative_path` is nominally already repo-relative, but nothing
@@ -122,7 +117,7 @@ final class SnapshotIngest private (
     for {
       blobUri   <- storeBlob(request.kind, snapshot, document)
       sourceUri <- document.text.traverse(storeSource(snapshot, document.relativePath, _))
-      facts     <- factsOf(git, document)
+      facts      = document.text.map(SourceText.factsOf)
       tally     <- writer.transact {
                  for {
                    documentId <- writer.insertDocument(
@@ -164,23 +159,11 @@ final class SnapshotIngest private (
              writer.warn(
                snapshot,
                "missing_source_text",
-               s"${document.relativePath} has no source text: the index carried none, and the " +
-                 s"mirror does not have it at ${request.commitSha}"
+               s"${document.relativePath} has no source text: the index carried none"
              )
            }
     } yield if facts.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
   }
-
-  /** The text the index carried when it has some; the mirror's blob otherwise, for an
-    * upload from a CLI that predates ADR 0014. The mirror is not even asked when the text
-    * is there, so an index that comes through the current CLI never needs it.
-    */
-  private def factsOf(git: GitSnapshot[IO], document: ScipDocument): IO[Option[SourceFacts]] =
-    document.text match {
-      case Some(text) => IO.pure(Some(SourceText.factsOf(text)))
-      case None       =>
-        git.blob(document.relativePath).map(_.map(blob => SourceFacts(blob.sha, blob.lineCount)))
-    }
 
   /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
     * where an exact cross-repo jump lands (spec §2), and the file has to show.

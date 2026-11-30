@@ -6,13 +6,12 @@ import cats.effect.{IO, Outcome, Poll, Resource}
 import fs2.io.toInputStreamResource
 import skunk.*
 
-import horizon.git.{GitError, GitException, GitMirrors, MirrorRepo}
 import horizon.objects.{ObjectStore, ObjectStoreError, ObjectStoreException}
 import horizon.scip.index.{ScipIndexException, ScipIndexReader}
 
 /** The worker half of spec §4 step 2: claim a job, turn its upload into a snapshot, and
-  * report back. Everything the claim needs to *do* that — the git mirror, object
-  * storage, the database — arrives as the same interfaces ingest's own tests use, so
+  * report back. Everything the claim needs to *do* that — object storage and the
+  * database — arrives as the same interfaces ingest's own tests use, so
   * this class owns no I/O decision [[SnapshotIngest]] doesn't already own.
   */
 trait IngestWorker[F[_]] {
@@ -34,30 +33,34 @@ object IngestWorker {
     * constructs once at startup (spec §4).
     *
     * `maxAttempts` bounds [[IngestJobs.markFailed]]'s retry for transient errors; permanent
-    * failures (malformed index, missing commit, missing upload object) fail immediately.
+    * failures (malformed index, missing upload object) fail immediately.
     */
   def instance(
       sessions: Resource[IO, Session[IO]],
       objects: ObjectStore[IO],
-      git: GitMirrors[IO],
       workerId: String,
       maxAttempts: Int = 5,
       retryBaseDelay: FiniteDuration = DefaultRetryBaseDelay,
       retryMaxDelay: FiniteDuration = DefaultRetryMaxDelay
   ): IngestWorker[IO] =
-    new Instance(sessions, objects, git, workerId, maxAttempts, retryBaseDelay, retryMaxDelay)
+    new Instance(sessions, objects, workerId, maxAttempts, retryBaseDelay, retryMaxDelay)
 
-  /** Distinguishes permanent failures (no retry can fix bad bytes or a missing commit)
-    * from transient ones (network/git/S3/Postgres blips that should retry with backoff).
+  /** Distinguishes permanent failures (no retry can fix bad bytes or a missing upload)
+    * from transient ones (network/S3/Postgres blips that should retry with backoff).
     */
-  private[ingest] def isPermanentFailure(error: Throwable): Boolean = error match {
-    case _: ScipIndexException                              => true
-    case ObjectStoreException(ObjectStoreError.NotFound(_)) => true
-    case GitException(GitError.CommitNotFound(_, _))        => true
-    case GitException(GitError.InvalidRepoSlug(_))          => true
-    case GitException(GitError.NotABlob(_, _))              => true
-    case _                                                  => false
-  }
+  private[ingest] def isPermanentFailure(error: Throwable): Boolean =
+    causes(error).exists {
+      case _: ScipIndexException                              => true
+      case ObjectStoreException(ObjectStoreError.NotFound(_)) => true
+      case _                                                  => false
+    }
+
+  /** `error` and its causes, outermost first. Looked through because the index is read via
+    * fs2's `toInputStream`, which wraps a failure of the object-store stream (a missing
+    * upload included) in an `IOException("UpStream failed")`.
+    */
+  private[ingest] def causes(error: Throwable): List[Throwable] =
+    List.unfold(Option(error))(_.map(e => (e, Option(e.getCause).filterNot(_ eq e))))
 
   private[ingest] def retryDelayFor(
       attempts: Int,
@@ -82,7 +85,6 @@ object IngestWorker {
   private final class Instance(
       sessions: Resource[IO, Session[IO]],
       objects: ObjectStore[IO],
-      git: GitMirrors[IO],
       workerId: String,
       maxAttempts: Int,
       retryBaseDelay: FiniteDuration,
@@ -125,33 +127,28 @@ object IngestWorker {
         summary <- ingestUpload(claimed, upload)
       } yield summary
 
-    /** Opens the git mirror first and the S3 index stream second.
-      *
-      * Streaming straight out of object storage — never a `ByteVector` — is the whole
+    /** Streaming straight out of object storage — never a `ByteVector` — is the whole
       * point of [[ScipIndexReader]]'s streaming walk (spec §4): peak memory must scale
       * with the largest document, not with a hundreds-of-megabyte upload held whole first.
       */
     private def ingestUpload(claimed: ClaimedJob, upload: UploadRow): IO[IngestSummary] = {
-      val mirror                          = MirrorRepo(upload.repo.org, upload.repo.name, upload.repo.cloneUrl)
       val reportProgress: Int => IO[Unit] = count =>
         sessions
           .use(session => IngestJobs.sql(session).updateProgress(claimed.id, count))
           .handleError(_ => ())
-      git.open(mirror, upload.commitSha).use { snapshot =>
-        toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
-          for {
-            source <- ScipIndexReader.open(in)
-            request =
-              SnapshotRequest(
-                upload.repo,
-                upload.commitSha,
-                upload.ref,
-                upload.kind,
-                source.metadata
-              )
-            summary <- ingest.run(request, snapshot, source.documents, onProgress = reportProgress)
-          } yield summary
-        }
+      toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
+        for {
+          source <- ScipIndexReader.open(in)
+          request =
+            SnapshotRequest(
+              upload.repo,
+              upload.commitSha,
+              upload.ref,
+              upload.kind,
+              source.metadata
+            )
+          summary <- ingest.run(request, source.documents, onProgress = reportProgress)
+        } yield summary
       }
     }
 

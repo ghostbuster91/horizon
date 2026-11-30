@@ -1,8 +1,8 @@
 # Plan: source text from `horizon upload` (ADR 0014)
 
-Implementation plan for [ADR 0014](../adr/0014-source-text-from-upload.md). Each phase
-leaves `sbt test` green and is independently committable. Phases 1–4 are additive (the
-mirror keeps working throughout). Phase 5 is the removal, after one release.
+Implementation plan for [ADR 0014](../adr/0014-source-text-from-upload.md), kept as the
+record of how it was done. Each phase left `sbt test` green and was committed on its
+own; phases 4–6 were done together, without a transition.
 
 ## Phase 0: Measure and correct the notes (done 2026-11-30)
 
@@ -127,61 +127,38 @@ Differences from the outline below:
     `git hash-object` output for a known string);
   - a release snapshot gets sources and no occurrence blobs.
 
-## Phase 4: API reads text from object storage
+## Phases 4–6: API reads text from S3; mirror removed; docs (done 2026-11-30)
 
-- `DocumentHandle` carries `sourceUri`. `DocumentResolver.loadText`:
-  - `Some(uri)` → `objects.get` → `SourceText.decode`;
-  - `None` → the mirror (transition fallback, when configured) → otherwise `""`.
-- Make sure the `Document` batch query selecting handles includes the column (no
-  per-document query).
-- Tests:
-  - `Document.text` served from S3 with the mirror absent;
-  - the fallback still serves old snapshots.
-- Move the MCP end-to-end test (`4ad3f62`) and any LSP integration test onto filled
-  indexes, so they no longer need `TestGitMirrors` for text.
-- Real check: upload the zinc/sbt pair through the real CLI with
-  `HORIZON_GIT_MIRROR_ROOT` unset (worker still needs it until Phase 5, so for now with
-  a fresh empty root), open a file over GraphiQL, and confirm text and positions line
-  up.
+Done as one step, without the planned transition: older snapshots were not worth
+carrying a second source of text for.
 
-## Phase 5: Remove the mirror (after one release)
-
-- `IngestWorker`: stop opening the mirror. Remove the `GitError` cases from
-  `isPermanentFailure`.
-- Delete:
-  - `modules/git` (`GitMirrors`, `GitSnapshot`, `SymlinkTarget`, `GitError`);
-  - its tests and the test doubles (`GitHasEverything`, `GitMissing`,
-    `TestGitMirrors`);
-  - the `git` module from `build.sbt`, and JGit from the server modules' dependencies
-    (keep it for `api-client`);
-  - `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN` and `HORIZON_GIT_USERNAME` from
-    `ApiConfig`/`WorkerConfig`;
-  - the mirror fallback in `loadText`.
-- Migration: `repo.clone_url` nullable.
-  - `repo register --clone-url` becomes optional.
-  - `--clone-url` on `upload` is deprecated: accepted, ignored, with a warning.
-- `Dockerfile`: drop `/var/lib/horizon/mirrors`, the `VOLUME` and the env var.
-  Re-run `jdeps --print-module-deps` over `lib/*.jar`, since dropping JGit may shrink
-  the jlink module list.
-- Mark ADR 0003 `Superseded by 0014` and ADR 0014 `Accepted`. Update the ADR index.
-
-## Phase 6: Docs
-
-- `docs/spec.md`:
-  - §3: storage, with no mirrors;
-  - §4: ingest steps — remove "fetches the bare mirror; asserts the commit sha
-    exists", and change the blob-sha mismatch paragraph;
-  - §6: the upload flow, mentioning the fill;
-  - §7: operations — remove the mirror volume.
-- `README.md`: the CI snippet (no `--clone-url`), the env var list, and the
-  `modules/git` row.
-- `AGENTS.md`:
-  - the module graph and the `git` entry;
-  - "Ingest pipeline" step 4 (no mirror);
-  - the test-doubles list.
+- **API.** `Document.text` reads `document.source_uri` through the object store, and
+  is empty when there is none. The mirror is gone from `AppResources`, `ApiConfig`,
+  `SnapshotRow` and `DocumentHandle`.
+- **Worker.** It no longer opens a mirror. `SnapshotIngest.run` takes no `GitSnapshot`,
+  and a document without text is a `missing_source_text` warning.
+- **Removed.** `modules/git`, `HORIZON_GIT_MIRROR_ROOT`, `HORIZON_GIT_TOKEN`,
+  `HORIZON_GIT_USERNAME`, the test doubles (`GitHasEverything`, `GitMissing`,
+  `TestGitMirrors`, `ApiHarness.NoGit`, the fake mirrors in `CrossRepoFixture` and
+  `NavigationApiSuite`), and the `Dockerfile` volume.
+- **Unchanged.** The jlink module list, because `api-client` still ships JGit for the
+  user's checkout.
+- **Worker tests.** They now inject failures through `ObservingObjectStore`
+  (`onPut`/`onRead`). The cancellation test blocks on the first write, not the read:
+  a block inside the index reader's `IO.blocking` read cannot be cancelled.
+- **Fixed on the way.** `IngestWorker.isPermanentFailure` and `IngestJobs`' error
+  description now look through causes. fs2's `toInputStream` wraps a failing upload
+  stream in `IOException("UpStream failed")`, so a missing upload was being retried as
+  transient, and every read failure was recorded as just "UpStream failed".
+- **Not done.** `repo.clone_url` stays required. It drives nothing now, but making it
+  optional touches the GraphQL input, `repo register`, `upload` and ingest's repo
+  upsert, which is a separate change.
+- **Docs.** ADR 0014 is *Accepted* and ADR 0003 *Superseded by 0014*. `docs/spec.md`,
+  `README.md` and `AGENTS.md` describe the upload-supplied text.
 
 ## Decisions taken (see ADR 0014)
 
 - Per-snapshot source objects, no deduplication across snapshots.
 - Missing or refused files are warnings, in the CLI and in the snapshot. Never failures.
-- One release of mirror fallback for old snapshots, no backfill command.
+- No mirror fallback and no backfill: snapshots from before the change show empty text
+  until re-uploaded.

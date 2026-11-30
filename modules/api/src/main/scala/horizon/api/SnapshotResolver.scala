@@ -30,16 +30,12 @@ final case class Snapshot(
     warnings: ZQuery[ViewerContext, Throwable, List[SnapshotWarning]]
 )
 
-/** A row from `snapshot` plus the identity its `Document`/`TreeEntry` children need —
-  * `repoOrg`/`repoName`/`cloneUrl` for the git mirror, since a `Document.text` reaches
-  * `GitMirrors.open` straight from here with no further lookup.
-  */
+/** A row from `snapshot` plus the identity its `Document`/`TreeEntry` children need. */
 final case class SnapshotRow(
     id: SnapshotId,
     repoId: RepoId,
     repoOrg: String,
     repoName: String,
-    cloneUrl: String,
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
@@ -74,12 +70,12 @@ object SnapshotResolver {
       repoId = row.repoId,
       repoOrg = row.repoOrg,
       repoName = row.repoName,
-      cloneUrl = row.cloneUrl,
       commitSha = row.commitSha,
       ref = row.ref,
       relativePath = document.relativePath,
       language = document.language,
-      occurrenceBlobUri = document.occurrenceBlobUri
+      occurrenceBlobUri = document.occurrenceBlobUri,
+      sourceUri = document.sourceUri
     )
 
   private def documentQuery(
@@ -182,17 +178,19 @@ object SnapshotResolver {
       id: DocumentId,
       relativePath: String,
       language: Option[String],
-      occurrenceBlobUri: Option[String]
+      occurrenceBlobUri: Option[String],
+      sourceUri: Option[String]
   )
 
   private object Statements {
     private val documentRowDecoder: skunk.Decoder[DocumentRow] =
-      (Codecs.documentId *: text *: text.opt *: text.opt).map {
-        case (id, path, language, blobUri) => DocumentRow(id, path, language, blobUri)
+      (Codecs.documentId *: text *: text.opt *: text.opt *: text.opt).map {
+        case (id, path, language, blobUri, sourceUri) =>
+          DocumentRow(id, path, language, blobUri, sourceUri)
       }
 
     val documentByPath: skunk.Query[(SnapshotId, String), DocumentRow] =
-      sql"""SELECT id, relative_path, language, occurrence_blob_uri
+      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri
               FROM document WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path = $text"""
         .query(documentRowDecoder)
 

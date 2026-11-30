@@ -204,7 +204,6 @@ object RepositoryResolver {
       repoId = repo.id,
       repoOrg = repo.org,
       repoName = repo.name,
-      cloneUrl = repo.cloneUrl,
       commitSha = data.commitSha,
       ref = data.ref,
       kind = data.kind,

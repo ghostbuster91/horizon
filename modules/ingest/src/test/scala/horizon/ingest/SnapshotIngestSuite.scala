@@ -121,9 +121,8 @@ object SnapshotIngestSuite extends IOSuite {
 
   test("the stored source is the document's text, and the sha and line count come from it") {
     ingested =>
-      // ADR 0014: the index's text is the file. The git blob sha and line count are
-      // computed from it, not read from the mirror, which in this suite is a double whose
-      // answers are derived from the path and would not match.
+      // ADR 0014: the index's text is the file, and the git blob sha and line count are
+      // computed from it.
       val methods = index.documents
         .find(_.relativePath.endsWith("minimized/Methods.java"))
         .getOrElse(unexpected("no Methods.java in the fixture"))
@@ -394,12 +393,8 @@ object SnapshotIngestSuite extends IOSuite {
     val documents =
       index.documents.map(d => if d.relativePath == missing then d.copy(text = None) else d)
     for {
-      harness <- IngestHarness.create("ingest_dirty")
-      summary <- harness.ingest(
-                   IngestHarness.request(name = "dirty"),
-                   documents,
-                   GitMissing(missing)
-                 )
+      harness  <- IngestHarness.create("ingest_dirty")
+      summary  <- harness.ingest(IngestHarness.request(name = "dirty"), documents)
       status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
       warnings <- harness.query(sql"SELECT kind, detail FROM snapshot_warning".query(text *: text))
       noSha    <- harness.count("document WHERE git_blob_sha IS NULL")
@@ -413,31 +408,6 @@ object SnapshotIngestSuite extends IOSuite {
       noSha == 1L,
       noSource == 1L
     )
-  }
-
-  test("a document with no text falls back to the mirror, without a warning") {
-    // An upload from a CLI that predates ADR 0014: the mirror still has the file, so the
-    // API can still show it, and the row records the mirror's sha.
-    val stripped  = index.documents.head.relativePath
-    val documents =
-      index.documents.map(d => if d.relativePath == stripped then d.copy(text = None) else d)
-    for {
-      harness <- IngestHarness.create("ingest_mirror_fallback")
-      summary <- harness.ingest(IngestHarness.request(name = "fallback"), documents)
-      rows    <- harness.query(
-                sql"SELECT relative_path, source_uri, git_blob_sha FROM document"
-                  .query(text *: text.opt *: text.opt)
-              )
-      mirror <- GitHasEverything.blob(stripped)
-    } yield {
-      val (_, sourceUri, sha) = rows.find(_._1 == stripped).getOrElse(unexpected("no row"))
-      expect.all(
-        summary.warnings == 0,
-        summary.sources == 25,
-        sourceUri.isEmpty,
-        sha == mirror.map(_.sha)
-      )
-    }
   }
 
   test(

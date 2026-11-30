@@ -272,8 +272,8 @@ object SnapshotWriter {
     new SnapshotWriter(session, objects)
 }
 
-/** One `document` row. `facts` is null in the row when the index carried no text and the
-  * mirror had no such path (ADR 0014).
+/** One `document` row. `facts` and `sourceUri` are null when the index carried no text
+  * for the document (ADR 0014).
   */
 final case class DocumentRow(
     snapshot: SnapshotId,

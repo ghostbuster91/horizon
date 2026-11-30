@@ -53,8 +53,7 @@ RUN --mount=type=cache,target=/root/.cache \
       target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon \
     | sed 's|\$lib_dir|/opt/horizon/lib|g' > /tmp/cp \
  && test -s /tmp/cp \
- && printf -- '-cp %s\nhorizon.cli.Main\n' "$(cat /tmp/cp)" > /opt/horizon/launch.args \
- && mkdir -p /out/mirrors
+ && printf -- '-cp %s\nhorizon.cli.Main\n' "$(cat /tmp/cp)" > /opt/horizon/launch.args
 
 # A JVM cut down to the modules the app uses (`jdeps --print-module-deps` over lib/*.jar,
 # plus jdk.crypto.ec, which TLS to GHE needs and jdeps cannot see: it is a service
@@ -68,15 +67,10 @@ FROM ${RUNTIME_IMAGE}
 
 COPY --from=build /opt/jre /opt/java
 COPY --from=build /opt/horizon /opt/horizon
-# Distroless's fixed `nonroot` user (65532:65532); there is no shell to mkdir with, so the
-# mirror directory comes over from the build stage already owned by it.
-COPY --from=build --chown=65532:65532 /out/mirrors /var/lib/horizon/mirrors
 
-# The bare git mirrors are the one stateful thing Horizon keeps outside Postgres and S3
-# (spec §3): mount a persistent volume here. Losing it costs a re-clone, not data.
-VOLUME /var/lib/horizon/mirrors
-ENV HORIZON_GIT_MIRROR_ROOT=/var/lib/horizon/mirrors \
-    HORIZON_HTTP_PORT=8080 \
+# Stateless: everything Horizon keeps lives in Postgres and S3, file contents included
+# (ADR 0014), so there is no volume to mount.
+ENV HORIZON_HTTP_PORT=8080 \
     JDK_JAVA_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
 
 USER 65532:65532

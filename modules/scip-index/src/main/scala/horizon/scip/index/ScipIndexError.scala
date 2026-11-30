@@ -51,8 +51,7 @@ enum ScipIndexError {
   /** A `Document` arrived with an empty `relative_path`.
     *
     * It is the document's identity — `UNIQUE(snapshot_id, relative_path)` in spec §3, and
-    * the key its contents are found by, whether in the git mirror or, through
-    * [[ScipTextFill]], in the CI checkout (ADR 0014).
+    * the key [[ScipTextFill]] finds its contents by in the CI checkout (ADR 0014).
     */
   case DocumentWithoutPath
 

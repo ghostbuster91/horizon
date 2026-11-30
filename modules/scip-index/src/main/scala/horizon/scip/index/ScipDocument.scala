@@ -32,7 +32,7 @@ final case class ScipDocument(
       * that came through the CLI has it for every file that was on disk.
       *
       * Ingest stores it as the document's source object, and computes `git_blob_sha` and
-      * `line_count` from it; the git mirror is only consulted when it is absent.
+      * `line_count` from it.
       *
       * An empty string is indistinguishable from an absent one in proto3, so an empty
       * source file reads as [[None]], the same as a file whose text is missing.

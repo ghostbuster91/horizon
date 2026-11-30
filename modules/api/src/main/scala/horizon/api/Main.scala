@@ -29,7 +29,6 @@ import horizon.auth.{
   TokenCipher
 }
 import horizon.db.{Migrations, Sessions}
-import horizon.git.GitMirrors
 import horizon.objects.{ObjectStore, S3ObjectStore}
 import horizon.queries.{LspQueries, McpQueries}
 
@@ -37,8 +36,8 @@ import horizon.queries.{LspQueries, McpQueries}
   * other). Loads [[ApiConfig]] from the environment, builds the resources spec §6's
   * schema needs the same way `ingest.Main` builds the worker's, and serves HTTP forever.
   *
-  * Caliban's core is ZIO; everything this process otherwise builds (the session pool, git
-  * mirrors, the object store, the ember client) is cats-effect, same as every other module
+  * Caliban's core is ZIO; everything this process otherwise builds (the session pool, the
+  * object store, the ember client) is cats-effect, same as every other module
   * in this codebase. Rather than rewrite any of that in ZIO, the whole server runs as one
   * `zio.Task` (`http4s-ember-server` works over any `F[_]: Async`, and `zio-interop-cats`
   * supplies `Async[Task]`) and this `IOApp` crosses into it exactly once, at the boundary,
@@ -129,12 +128,12 @@ object Main extends IOApp {
 
   private val MaxResponseHeaderBytes: Int = 64 * 1024
 
-  private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], GitMirrors[IO], Client[IO])
+  private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], Client[IO])
 
   private def resources(config: ApiConfig)(using runtime: IORuntime): Resource[IO, AppResources] =
     for {
-      (pool, objects, git, client) <- bundled(config)
-      jwks                         <- Resource.eval(
+      (pool, objects, client) <- bundled(config)
+      jwks                    <- Resource.eval(
                 JwksSource.instance(client, config.gheActionsOidc.jwksUri, 10.minutes)
               )
       grants <- Resource.eval(
@@ -151,7 +150,6 @@ object Main extends IOApp {
                 )
     } yield AppResources(
       pool,
-      git,
       objects,
       GheActionsOidc.instance(jwks, config.gheActionsOidc),
       GheOAuth.instance(client, config.gheOAuth),
@@ -164,12 +162,11 @@ object Main extends IOApp {
     for {
       pool    <- Sessions.pooled(config.db)
       objects <- S3ObjectStore.instance(config.s3)
-      git     <- Resource.eval(GitMirrors.instance(config.mirrorRoot, config.gitCredentials))
       // github.com's OAuth token response carries more than Ember's default 4 KiB of
       // headers (CSP and friends); at the default, every login failed at the code exchange.
       client <- EmberClientBuilder
                   .default[IO]
                   .withMaxResponseHeaderSize(MaxResponseHeaderBytes)
                   .build
-    } yield (pool, objects, git, client)
+    } yield (pool, objects, client)
 }
