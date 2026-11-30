@@ -84,6 +84,7 @@ object TestPostgres {
         user = Cluster.Role,
         // The cluster runs with `trust` authentication, so there is no password to send.
         password = None,
+        tls = DbTls.Disabled,
         maxSessions = 4
       ),
       Cluster.Role,
@@ -94,11 +95,106 @@ object TestPostgres {
 
   private val counter = AtomicInteger(0)
 
+  /** A server that accepts TLS connections only, the way RDS does by default, with a
+    * certificate for `localhost` and nothing else, signed by a throwaway authority.
+    */
+  final class TlsServer(val port: Int, val database: String, val rootCert: Path) {
+
+    def config(host: String, tls: DbTls): DbConfig =
+      DbConfig(host, port, database, Cluster.Role, password = None, tls = tls, maxSessions = 2)
+  }
+
+  /** One per JVM, like the plain cluster; a fresh database on it per call. */
+  def tlsOnly(name: String): TlsServer = {
+    val database = s"${name.toLowerCase}_${counter.incrementAndGet()}"
+    val server   = tlsCluster
+    Using.resource(server.cluster.adminDataSource(tls = true).getConnection()) { connection =>
+      Using.resource(connection.createStatement()) { statement =>
+        val _ = statement.execute(s"CREATE DATABASE $database")
+      }
+    }
+    TlsServer(server.cluster.port, database, server.rootCert)
+  }
+
   private lazy val cluster: Cluster = {
-    // Flyway logs a dozen INFO lines per migration through JUL, once per database, which
-    // buries the actual test failures. Warnings still come through.
+    quietFlyway()
+    Cluster.start(_ => ("", ()))._1
+  }
+
+  private final class StartedTls(val cluster: Cluster, val rootCert: Path)
+
+  private lazy val tlsCluster: StartedTls = {
+    quietFlyway()
+    val (started, rootCert) = Cluster.start { instanceDir =>
+      // Absolute: the server resolves relative paths against its data directory.
+      val files = Certificates.issue(instanceDir.toAbsolutePath.resolve("tls"))
+      val hba   = instanceDir.toAbsolutePath.resolve("pg_hba.conf")
+      val _     = Files.writeString(
+        hba,
+        """hostssl   all all 127.0.0.1/32 trust
+          |hostssl   all all ::1/128      trust
+          |hostnossl all all 0.0.0.0/0    reject
+          |hostnossl all all ::/0         reject
+          |""".stripMargin
+      )
+      (
+        s"-c ssl=on -c ssl_cert_file=${files.serverCert} -c ssl_key_file=${files.serverKey} " +
+          s"-c hba_file=$hba",
+        files.rootCert
+      )
+    }
+    StartedTls(started, rootCert)
+  }
+
+  /** Flyway logs a dozen INFO lines per migration through JUL, once per database, which
+    * buries the actual test failures. Warnings still come through.
+    */
+  private def quietFlyway(): Unit =
     java.util.logging.Logger.getLogger("org.flywaydb").setLevel(java.util.logging.Level.WARNING)
-    Cluster.start()
+}
+
+/** A certificate authority and a server certificate for `localhost` signed by it, made
+  * with `openssl` from the devShell.
+  */
+private object Certificates {
+
+  final case class Files(rootCert: Path, serverCert: Path, serverKey: Path)
+
+  def issue(directory: Path): Files = {
+    val dir        = java.nio.file.Files.createDirectories(directory)
+    val openssl    = Cluster.binary("openssl")
+    val caKey      = dir.resolve("ca.key")
+    val caCert     = dir.resolve("ca.crt")
+    val serverKey  = dir.resolve("server.key")
+    val serverCsr  = dir.resolve("server.csr")
+    val serverCert = dir.resolve("server.crt")
+    val extensions = dir.resolve("server.ext")
+    Cluster.execute(
+      Seq(openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1") ++
+        Seq("-subj", "/CN=Horizon test CA", "-keyout", caKey.toString, "-out", caCert.toString) ++
+        Seq("-addext", "basicConstraints=critical,CA:TRUE") ++
+        Seq("-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    )
+    Cluster.execute(
+      Seq(openssl, "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost") ++
+        Seq("-keyout", serverKey.toString, "-out", serverCsr.toString)
+    )
+    // `localhost` only, so that connecting to 127.0.0.1 is a hostname mismatch.
+    val _ = java.nio.file.Files.writeString(
+      extensions,
+      "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
+    )
+    Cluster.execute(
+      Seq(openssl, "x509", "-req", "-days", "1", "-in", serverCsr.toString) ++
+        Seq("-CA", caCert.toString, "-CAkey", caKey.toString, "-CAcreateserial") ++
+        Seq("-extfile", extensions.toString, "-out", serverCert.toString)
+    )
+    // Postgres refuses a key anyone but its owner can read.
+    val _ = java.nio.file.Files.setPosixFilePermissions(
+      serverKey,
+      java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")
+    )
+    Files(caCert, serverCert, serverKey)
   }
 }
 
@@ -106,6 +202,15 @@ private final class Cluster(instanceDir: Path, val port: Int) {
 
   def withAdminConnection[A](use: Connection => A): A =
     Using.resource(Cluster.dataSource(port, "postgres").getConnection())(use)
+
+  /** For the TLS-only cluster, which refuses the plain connection above. Encrypted but
+    * unverified: this is the harness creating databases, not the thing under test.
+    */
+  def adminDataSource(tls: Boolean): DataSource = {
+    val source = Cluster.dataSource(port, "postgres").asInstanceOf[PGSimpleDataSource]
+    if tls then source.setSslMode("require")
+    source
+  }
 
   def stop(): Unit = {
     // `immediate` rather than a clean shutdown: there is nothing here worth flushing, and
@@ -136,7 +241,10 @@ private object Cluster {
     source
   }
 
-  def start(): Cluster = {
+  /** `configure` may write files into the instance directory, and returns extra server
+    * options that refer to them, along with anything the caller needs back about them.
+    */
+  def start[A](configure: Path => (String, A)): (Cluster, A) = {
     val root = targetDirectory()
     sweepAbandoned(root)
 
@@ -146,6 +254,8 @@ private object Cluster {
     val port        = freePort()
     val _           =
       Files.writeString(instanceDir.resolve(OwnerMarker), ProcessHandle.current().pid().toString)
+
+    val (extraOptions, configured) = configure(instanceDir)
 
     execute(
       Seq(
@@ -180,7 +290,8 @@ private object Cluster {
             // under a deep checkout path fails on someone else's machine and not on
             // yours. JDBC speaks TCP regardless.
             "-c unix_socket_directories= " +
-            "-c fsync=off -c full_page_writes=off -c synchronous_commit=off",
+            "-c fsync=off -c full_page_writes=off -c synchronous_commit=off " +
+            extraOptions,
           // Wait for the server to accept connections, so the first test does not race it.
           "-w",
           "start"
@@ -196,7 +307,7 @@ private object Cluster {
 
     val cluster = Cluster(instanceDir, port)
     Runtime.getRuntime.addShutdownHook(Thread(() => cluster.stop()))
-    cluster
+    (cluster, configured)
   }
 
   def stopCommand(instanceDir: Path): Seq[String] =
@@ -242,8 +353,8 @@ private object Cluster {
       .map(_.toString)
       .getOrElse(
         throw IllegalStateException(
-          s"`$name` is not on PATH. The schema tests need PostgreSQL 16 — run them inside " +
-            "`nix develop` (see flake.nix), which is what the README tells you to do. If " +
+          s"`$name` is not on PATH. The schema tests need PostgreSQL 16 and openssl — run " +
+            "them inside `nix develop` (see flake.nix), which is what the README tells you to do. If " +
             "sbt was already running when you added it, restart it: the server keeps the " +
             "environment it started with."
         )

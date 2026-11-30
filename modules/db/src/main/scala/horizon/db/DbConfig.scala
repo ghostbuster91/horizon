@@ -1,5 +1,33 @@
 package horizon.db
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.nio.file.Path
+
+import cats.syntax.all.*
+import ciris.*
+
+/** How the connection to Postgres is protected.
+  *
+  * Two settings, not libpq's six. Encrypting without checking the certificate stops a
+  * passive listener but not anyone in the path, so it is left out. Verifying the chain
+  * without the hostname accepts any certificate the authority ever issued, which for a
+  * cloud provider's CA is every customer's database.
+  */
+enum DbTls {
+
+  /** Plain TCP: a database on the same host or a private network the operator trusts. */
+  case Disabled
+
+  /** TLS, with the server's certificate chain and hostname both verified.
+    *
+    * `rootCert` is a PEM file of the authorities to trust, which may hold several
+    * certificates (AWS publishes one bundle for every RDS region). Without one, the JVM's
+    * default trust store is used, which honors `-Djavax.net.ssl.trustStore`.
+    */
+  case VerifyFull(rootCert: Option[Path])
+}
+
 /** How to reach Postgres.
   *
   * Skunk speaks the Postgres wire protocol directly, so it wants the parts rather than a
@@ -15,6 +43,7 @@ final case class DbConfig(
       * Horizon always has one.
       */
     password: Option[String],
+    tls: DbTls,
     /** Size of the session pool.
       *
       * Ingest is one session per job doing long transactions; the API is many short
@@ -23,5 +52,58 @@ final case class DbConfig(
       */
     maxSessions: Int = 10
 ) {
-  def jdbcUrl: String = s"jdbc:postgresql://$host:$port/$database"
+
+  /** The same [[tls]] as Skunk gets, in pgjdbc's terms. Without a root certificate,
+    * pgjdbc's own default would read `~/.postgresql/root.crt`; `DefaultJavaSSLFactory`
+    * makes it use the JVM's trust store, as Skunk does.
+    */
+  def jdbcUrl: String = {
+    val parameters = tls match {
+      case DbTls.Disabled               => "sslmode=disable"
+      case DbTls.VerifyFull(Some(cert)) =>
+        s"sslmode=verify-full&sslrootcert=${URLEncoder.encode(cert.toString, StandardCharsets.UTF_8)}"
+      case DbTls.VerifyFull(None) =>
+        "sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+    }
+    s"jdbc:postgresql://$host:$port/$database?$parameters"
+  }
+}
+
+object DbConfig {
+
+  /** The `HORIZON_DB_*` variables every role that reaches Postgres reads.
+    *
+    * TLS is on unless switched off: `HORIZON_DB_SSL_MODE` is `verify-full` (the default) or
+    * `disable`, and `HORIZON_DB_SSL_ROOT_CERT` names a PEM file of authorities to trust.
+    * Setting a root certificate with TLS off is refused rather than ignored, because
+    * whoever set it expected it to be used.
+    */
+  def fromEnv(defaultMaxSessions: Int): ConfigValue[Effect, DbConfig] =
+    (
+      env("HORIZON_DB_HOST").default("localhost"),
+      env("HORIZON_DB_PORT").as[Int].default(5432),
+      env("HORIZON_DB_NAME").default("horizon"),
+      env("HORIZON_DB_USER").default("horizon"),
+      // `.secret` redacts the password from any error ciris reports while loading it.
+      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
+      tlsFromEnv,
+      env("HORIZON_DB_MAX_SESSIONS").as[Int].default(defaultMaxSessions)
+    ).parMapN(DbConfig.apply)
+
+  private def tlsFromEnv: ConfigValue[Effect, DbTls] =
+    (
+      env("HORIZON_DB_SSL_MODE").default("verify-full"),
+      env("HORIZON_DB_SSL_ROOT_CERT").map(Path.of(_)).option
+    ).parTupled.flatMap {
+      case ("verify-full", rootCert) => ConfigValue.default(DbTls.VerifyFull(rootCert))
+      case ("disable", None)         => ConfigValue.default(DbTls.Disabled)
+      case ("disable", Some(_))      =>
+        ConfigValue.failed(
+          ConfigError("HORIZON_DB_SSL_ROOT_CERT is set, but HORIZON_DB_SSL_MODE is disable")
+        )
+      case (other, _) =>
+        ConfigValue.failed(
+          ConfigError(s"HORIZON_DB_SSL_MODE must be verify-full or disable, got $other")
+        )
+    }
 }

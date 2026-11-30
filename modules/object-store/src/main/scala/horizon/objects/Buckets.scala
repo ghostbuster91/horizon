@@ -12,9 +12,13 @@ import software.amazon.awssdk.services.s3.model.*
   * `Sessions`: this runs once at deploy or startup, it needs privileges the request path
   * does not, and nothing about reading or writing an object depends on having run it.
   *
-  * Idempotent in both steps — creating a bucket that exists is accepted, and putting a
-  * lifecycle configuration replaces whatever was there — so this is safe to run on every
+  * Idempotent in both steps — creating a bucket that exists is accepted, and the
+  * lifecycle rule replaces only its own earlier version — so this is safe to run on every
   * boot, which is the only way it reliably runs at all.
+  *
+  * Optional in a deployment: where the bucket is managed elsewhere (Terraform, say), the
+  * worker skips this (`HORIZON_S3_PROVISION_BUCKET=false`) and needs no bucket-level
+  * permissions; the operator then sets the rule [[applyLifecycle]] describes.
   */
 object Buckets {
 
@@ -35,7 +39,7 @@ object Buckets {
     */
   private def ensureBucket(client: S3Client, config: S3Config): IO[Unit] =
     IO.blocking {
-      val _ = client.createBucket(CreateBucketRequest.builder().bucket(config.bucket).build())
+      val _ = client.createBucket(createRequest(config))
     }.recover {
       case _: BucketAlreadyOwnedByYouException => ()
       // Someone else owns a bucket by this name. On real S3 that is a global-namespace
@@ -45,35 +49,81 @@ object Buckets {
       case _: BucketAlreadyExistsException => ()
     }
 
+  /** AWS creates a bucket in `us-east-1` unless told otherwise, and refuses a request to
+    * any other region's endpoint that does not name that region; naming `us-east-1`
+    * itself is refused too. A self-hosted store checks the name against its own region,
+    * which is what [[S3Config.region]] already has to match for signing.
+    */
+  private def createRequest(config: S3Config): CreateBucketRequest = {
+    val builder = CreateBucketRequest.builder().bucket(config.bucket)
+    if config.region == "us-east-1" then builder.build()
+    else
+      builder
+        .createBucketConfiguration(
+          CreateBucketConfiguration.builder().locationConstraint(config.region).build()
+        )
+        .build()
+  }
+
   /** Expires raw branch-head uploads after [[S3Config.rawUploadRetentionDays]] (spec §3).
     *
     * A bucket rule rather than our own sweeper, because this is the one retention rule in
     * the system that is purely a function of age — every other one (which snapshots to
     * keep, when a release becomes droppable) is a question about rows and has to be ours.
     * The permanent prefix is deliberately not covered by any rule.
+    *
+    * S3 has no call to put one rule: a put replaces the bucket's whole configuration. So
+    * the rules already there are read back and kept, minus an earlier version of this one,
+    * since an operator's own rules (aborting incomplete multipart uploads, say) are not
+    * Horizon's to delete.
     */
   private def applyLifecycle(client: S3Client, config: S3Config): IO[Unit] =
-    IO.blocking {
-      val rule = LifecycleRule
-        .builder()
-        .id(RawUploadRuleId)
-        .status(ExpirationStatus.ENABLED)
-        .filter(
-          LifecycleRuleFilter
+    currentRules(client, config).flatMap(existing =>
+      IO.blocking {
+        val rule = LifecycleRule
+          .builder()
+          .id(RawUploadRuleId)
+          .status(ExpirationStatus.ENABLED)
+          .filter(
+            LifecycleRuleFilter
+              .builder()
+              .prefix(ObjectKeys.rawUploadPrefix(RawUploadRetention.Expiring))
+              .build()
+          )
+          .expiration(LifecycleExpiration.builder().days(config.rawUploadRetentionDays).build())
+          .build()
+
+        val others = existing.filterNot(_.id == RawUploadRuleId)
+        val _      = client.putBucketLifecycleConfiguration(
+          PutBucketLifecycleConfigurationRequest
             .builder()
-            .prefix(ObjectKeys.rawUploadPrefix(RawUploadRetention.Expiring))
+            .bucket(config.bucket)
+            .lifecycleConfiguration(
+              BucketLifecycleConfiguration.builder().rules((others :+ rule).asJava).build()
+            )
             .build()
         )
-        .expiration(LifecycleExpiration.builder().days(config.rawUploadRetentionDays).build())
-        .build()
+      }
+    )
 
-      val _ = client.putBucketLifecycleConfiguration(
-        PutBucketLifecycleConfigurationRequest
-          .builder()
-          .bucket(config.bucket)
-          .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build())
-          .build()
-      )
+  /** A bucket that has never had a lifecycle configuration answers with an error rather
+    * than an empty one.
+    */
+  private def currentRules(client: S3Client, config: S3Config): IO[List[LifecycleRule]] =
+    IO.blocking(
+      client
+        .getBucketLifecycleConfiguration(
+          GetBucketLifecycleConfigurationRequest.builder().bucket(config.bucket).build()
+        )
+        .rules
+        .asScala
+        .toList
+    ).recover {
+      case missing: S3Exception
+          if Option(missing.awsErrorDetails).exists(
+            _.errorCode == "NoSuchLifecycleConfiguration"
+          ) =>
+        Nil
     }
 
   /** The rules the bucket currently has, for a test and for an operator asking what is

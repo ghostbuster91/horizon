@@ -1,7 +1,5 @@
 package horizon.api
 
-import java.net.URI
-
 import cats.syntax.all.*
 import ciris.*
 import org.http4s.Uri
@@ -11,7 +9,7 @@ import scodec.bits.ByteVector
 import horizon.api.http.CorsPolicy
 import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig}
 import horizon.db.DbConfig
-import horizon.objects.{S3Config, S3Credentials}
+import horizon.objects.S3Config
 
 /** Everything the `api` role (spec §4's other half of "one binary, two roles") needs to
   * start, read from the environment the same way [[horizon.ingest.WorkerConfig]] is.
@@ -36,59 +34,6 @@ object ApiConfig {
     * right amount of ceremony, not a shortcut around error handling.
     */
   private def uri(value: String): Uri = Uri.unsafeFromString(value)
-
-  private def dbConfig: ConfigValue[Effect, DbConfig] =
-    (
-      env("HORIZON_DB_HOST").default("localhost"),
-      env("HORIZON_DB_PORT").as[Int].default(5432),
-      env("HORIZON_DB_NAME").default("horizon"),
-      env("HORIZON_DB_USER").default("horizon"),
-      // `.secret` redacts the password from any error ciris reports while loading or
-      // decoding this value — unwrapped immediately after since `DbConfig.password`'s
-      // own type (owned by `modules/db`) isn't part of this change.
-      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
-      // Many short queries, not ingest's handful of long transactions (`DbConfig`'s own
-      // comment on this field) — the api role wants a wider pool.
-      env("HORIZON_DB_MAX_SESSIONS").as[Int].default(20)
-    ).parMapN(DbConfig.apply)
-
-  /** `(Option, Option).mapN` on `Option` itself only ever combines two `Some`s — one key
-    * set without the other silently collapses to `None` ("no credentials configured")
-    * instead of the half-configured pair it actually is, which would make Horizon start
-    * up access-denied against S3 rather than failing fast at config load.
-    */
-  private def credentials: ConfigValue[Effect, Option[S3Credentials]] =
-    (
-      env("HORIZON_S3_ACCESS_KEY_ID").option,
-      env("HORIZON_S3_SECRET_ACCESS_KEY").secret.option
-    ).parTupled
-      .flatMap {
-        case (Some(accessKeyId), Some(secretAccessKey)) =>
-          ConfigValue.default(Some(S3Credentials(accessKeyId, secretAccessKey.value)))
-        case (None, None)    => ConfigValue.default(None)
-        case (Some(_), None) =>
-          ConfigValue.failed(
-            ConfigError(
-              "HORIZON_S3_SECRET_ACCESS_KEY must be set when HORIZON_S3_ACCESS_KEY_ID is"
-            )
-          )
-        case (None, Some(_)) =>
-          ConfigValue.failed(
-            ConfigError(
-              "HORIZON_S3_ACCESS_KEY_ID must be set when HORIZON_S3_SECRET_ACCESS_KEY is"
-            )
-          )
-      }
-
-  private def s3Config: ConfigValue[Effect, S3Config] =
-    (
-      env("HORIZON_S3_BUCKET"),
-      env("HORIZON_S3_REGION").default("garage"),
-      env("HORIZON_S3_ENDPOINT").map(URI.create).option,
-      credentials,
-      env("HORIZON_S3_PATH_STYLE").as[Boolean].default(true),
-      env("HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS").as[Int].default(30)
-    ).parMapN(S3Config.apply)
 
   // HORIZON_GHE_API_BASE defaults to self-hosted GHE's `<host>/api/v3`; github.com needs
   // it set to `https://api.github.com`, since it serves the API off a different host.
@@ -145,8 +90,10 @@ object ApiConfig {
 
   def fromEnv: ConfigValue[Effect, ApiConfig] =
     (
-      dbConfig,
-      s3Config,
+      // Many short queries, not ingest's handful of long transactions (`DbConfig`'s own
+      // comment on this field) — the api role wants a wider pool.
+      DbConfig.fromEnv(defaultMaxSessions = 20),
+      S3Config.fromEnv,
       env("HORIZON_HTTP_PORT")
         .as[Int]
         .default(8080)

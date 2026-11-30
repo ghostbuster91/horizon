@@ -147,6 +147,9 @@ lazy val db = (project in file("modules/db"))
       // driver above: Flyway needs JDBC, runtime queries use Skunk. Two ways into the same
       // database, each where it is the only option.
       "org.tpolecat" %% "skunk-core" % skunkVersion,
+      // `DbConfig.fromEnv`: the three roles that reach Postgres (api, worker, the admin
+      // commands) read the same `HORIZON_DB_*` variables, so they are read in one place.
+      ciris,
       logback,
       weaver
     )
@@ -198,6 +201,8 @@ lazy val objectStore = (project in file("modules/object-store"))
     libraryDependencies ++= Seq(
       "software.amazon.awssdk" % "s3"          % "2.59.8",
       "org.typelevel"         %% "cats-effect" % catsEffectVersion,
+      // `S3Config.fromEnv`, shared by the api and worker roles.
+      ciris,
       // fs2-io for `readInputStream`: a raw index is hundreds of megabytes and must never
       // become a ByteVector.
       "co.fs2" %% "fs2-io" % fs2Version,

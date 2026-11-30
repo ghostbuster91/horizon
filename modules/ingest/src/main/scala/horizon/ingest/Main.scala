@@ -30,8 +30,16 @@ object Main extends IOApp {
             s"Database migrations ready (applied=${migrated.applied}, version=${migrated.schemaVersion.getOrElse("none")})"
           )
         )
-      _ <- Buckets.provision(config.s3)
-      _ <- IO(logger.info(s"S3 bucket '${config.s3.bucket}' provisioned"))
+      _ <-
+        if config.provisionBucket then
+          Buckets.provision(config.s3) *>
+            IO(logger.info(s"S3 bucket '${config.s3.bucket}' provisioned"))
+        else
+          IO(
+            logger.info(
+              s"S3 bucket '${config.s3.bucket}' is managed elsewhere (HORIZON_S3_PROVISION_BUCKET=false)"
+            )
+          )
       _ <- resources(config).use { case (sessions, objects) =>
              val worker =
                IngestWorker.instance(sessions, objects, config.workerId, config.maxAttempts)

@@ -31,7 +31,11 @@
             #
             # `garage_2`, not `garage`: the unversioned attribute is still 1.3.1, which
             # nixpkgs marks EOL and therefore refuses to build.
-            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 ];
+            #
+            # openssl makes the certificate authority and server certificate for the
+            # TLS-only Postgres the db tests boot: what they check is that Horizon refuses
+            # an unverified server, which needs a real chain and a real hostname mismatch.
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl ];
             shellHook = ''
               echo "horizon dev shell — 'sbt test'"
             '';

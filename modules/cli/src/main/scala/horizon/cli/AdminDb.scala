@@ -19,14 +19,7 @@ import horizon.scip.RepoId
 object AdminDbConfig {
 
   def fromEnv: ConfigValue[Effect, DbConfig] =
-    (
-      env("HORIZON_DB_HOST").default("localhost"),
-      env("HORIZON_DB_PORT").as[Int].default(5432),
-      env("HORIZON_DB_NAME").default("horizon"),
-      env("HORIZON_DB_USER").default("horizon"),
-      env("HORIZON_DB_PASSWORD").secret.option.map(_.map(_.value)),
-      ConfigValue.default(1)
-    ).parMapN(DbConfig.apply)
+    DbConfig.fromEnv(defaultMaxSessions = 1)
 }
 
 /** Postgres-backed admin operations for registering repositories and managing fallback

@@ -9,6 +9,14 @@ import scala.concurrent.duration.*
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import scodec.bits.ByteVector
+import software.amazon.awssdk.services.s3.model.{
+  BucketLifecycleConfiguration,
+  ExpirationStatus,
+  LifecycleExpiration,
+  LifecycleRule,
+  LifecycleRuleFilter,
+  PutBucketLifecycleConfigurationRequest
+}
 import weaver.IOSuite
 
 /** The object store against a real S3 server.
@@ -172,6 +180,49 @@ object S3ObjectStoreSuite extends IOSuite {
     // It runs on every boot, which is the only way it reliably runs at all.
     Buckets.provision(stored.config) *>
       Buckets.lifecycleRules(stored.config).map(rules => expect.same(1, rules.size))
+  }
+
+  test("provisioning keeps the bucket's other lifecycle rules, and updates its own") { _ =>
+    // A put replaces the whole configuration, so an operator's own rule is one careless
+    // put away from being deleted on every boot.
+    val config       = TestGarage.bucket("object-store-rules")
+    val operatorRule = LifecycleRule
+      .builder()
+      .id("operator-rule")
+      .status(ExpirationStatus.ENABLED)
+      .filter(LifecycleRuleFilter.builder().prefix("operator/").build())
+      .expiration(LifecycleExpiration.builder().days(1).build())
+      .build()
+    val replaceWithOperatorRule = S3Clients.client(config).use { client =>
+      IO.blocking {
+        val _ = client.putBucketLifecycleConfiguration(
+          PutBucketLifecycleConfigurationRequest
+            .builder()
+            .bucket(config.bucket)
+            .lifecycleConfiguration(
+              BucketLifecycleConfiguration.builder().rules(operatorRule).build()
+            )
+            .build()
+        )
+      }
+    }
+    for {
+      _     <- Buckets.provision(config)
+      _     <- replaceWithOperatorRule
+      _     <- Buckets.provision(config.copy(rawUploadRetentionDays = 7))
+      _     <- Buckets.provision(config.copy(rawUploadRetentionDays = 7))
+      rules <- Buckets.lifecycleRules(config)
+    } yield expect.same(
+      Set(
+        ("operator-rule", "operator/", Some(1)),
+        (
+          Buckets.RawUploadRuleId,
+          ObjectKeys.rawUploadPrefix(RawUploadRetention.Expiring),
+          Some(7)
+        )
+      ),
+      rules.toSet
+    ) and expect.same(2, rules.size)
   }
 
   test("a store that cannot be reached is unavailable, not missing") { stored =>

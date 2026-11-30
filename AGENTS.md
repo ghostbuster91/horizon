@@ -25,7 +25,7 @@ architectural decision.
 ## Commands
 
 ```sh
-nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage — required, see below
+nix develop          # sbt + JDK 21 + PostgreSQL 16 + Garage + openssl — required, see below
 sbt test             # everything
 sbt formatAll        # scalafmt + scalafix; run on modified files before committing
 ```
@@ -64,7 +64,8 @@ Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceB
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
-cluster with `initdb`/`pg_ctl`, and `modules/object-store`'s tests boot a throwaway
+cluster with `initdb`/`pg_ctl` (and a second, TLS-only one with `openssl`-made certificates,
+ADR 0016), and `modules/object-store`'s tests boot a throwaway
 Garage — both fail loudly rather than skip when the binary is absent, because the schema
 and the object-store wire behavior (presigned-URL signing, non-AWS server quirks) are the
 things under test, not something a mock could stand in for. If sbt was already running

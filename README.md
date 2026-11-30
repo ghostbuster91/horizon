@@ -249,7 +249,13 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | Variable | Role | Default |
 |---|---|---|
 | `HORIZON_DB_HOST`, `HORIZON_DB_PORT`, `HORIZON_DB_NAME`, `HORIZON_DB_USER`, `HORIZON_DB_PASSWORD` | `api`, `worker`, admin | `localhost:5432` / `horizon` |
-| `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`, path-style `true` |
+| `HORIZON_DB_SSL_MODE` | `api`, `worker`, admin | `verify-full` (TLS, certificate and hostname checked); `disable` for plain TCP |
+| `HORIZON_DB_SSL_ROOT_CERT` | `api`, `worker`, admin | unset: the JVM trust store. A PEM file of authorities, e.g. the RDS bundle |
+| `HORIZON_DB_MAX_SESSIONS` | `api`, `worker`, admin | `20` api, `4` worker, `1` admin |
+| `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`; without keys, the SDK's default credentials chain |
+| `HORIZON_S3_PATH_STYLE` | `api`, `worker` | `true`; set `false` on AWS |
+| `HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS` | `worker` | `30` |
+| `HORIZON_S3_PROVISION_BUCKET` | `worker` | `true`: create the bucket and its lifecycle rule at startup |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
 | `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
 | `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_GHE_OIDC_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
@@ -257,6 +263,29 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
+
+### On AWS
+
+- **Postgres (RDS or Aurora).** RDS requires TLS by default, which `verify-full` gives.
+  Mount AWS's CA bundle (`global-bundle.pem`) and point `HORIZON_DB_SSL_ROOT_CERT` at
+  it, and use the instance's DNS endpoint as `HORIZON_DB_HOST`: the certificate names
+  the endpoint, so an IP address or a CNAME of your own fails the hostname check.
+- **S3.** Set `HORIZON_S3_REGION` to the bucket's region and `HORIZON_S3_PATH_STYLE=false`,
+  and leave `HORIZON_S3_ENDPOINT` and the keys unset. Credentials then come from the
+  instance profile of the EC2 instance Horizon runs on (or an ECS task role).
+- **The bucket.** Either let the worker create it at startup, or create it yourself (with
+  Terraform, say) and set `HORIZON_S3_PROVISION_BUCKET=false`. Without provisioning, add
+  the rule it would have added: expire objects under `uploads/expiring/` after 30 days.
+  Provisioning keeps any other lifecycle rules the bucket has.
+- **IAM.** Both roles need `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on the
+  bucket's objects and `s3:ListBucket` on the bucket. The api signs the CI's upload URLs
+  with its own credentials, which is why it needs `PutObject`. A provisioning worker also
+  needs `s3:CreateBucket`, `s3:GetLifecycleConfiguration` and
+  `s3:PutLifecycleConfiguration`.
+- **Network.** The api serves plain HTTP and sets `Secure` cookies, so terminate TLS in
+  front of it (an ALB). CI runners upload straight to S3 through presigned URLs, so they
+  need to reach the bucket. The api needs your GHE, for login, `/user/repos` and the
+  Actions OIDC keys.
 
 ## Development
 
@@ -271,7 +300,9 @@ The devShell is required. The schema suites boot a throwaway PostgreSQL 16 clust
 fail rather than skip when the binaries are missing.
 
 To run Horizon locally, start Postgres and Garage with [compose.yaml](compose.yaml)
-(`docker compose up -d`), then inside `nix develop`:
+(`docker compose up -d`), then inside `nix develop`. The compose Postgres has no TLS, so
+set `HORIZON_DB_SSL_MODE=disable` (and `HORIZON_INSECURE_COOKIES=true` to log in over
+plain HTTP):
 
 ```sh
 sbt "cli/run worker"

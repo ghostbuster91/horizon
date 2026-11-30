@@ -2,6 +2,9 @@ package horizon.objects
 
 import java.net.URI
 
+import cats.syntax.all.*
+import ciris.*
+
 /** Static credentials, for a self-hosted store that has no instance metadata to ask.
   *
   * `None` in [[S3Config.credentials]] means the SDK's default provider chain instead —
@@ -41,6 +44,50 @@ final case class S3Config(
 )
 
 object S3Config {
+
+  /** The `HORIZON_S3_*` variables the api and worker roles read.
+    *
+    * On AWS: set the bucket's region, `HORIZON_S3_PATH_STYLE=false`, and neither an
+    * endpoint nor keys, so the SDK resolves the endpoint and takes credentials from the
+    * default chain (an EC2 instance profile, or an ECS task role).
+    */
+  def fromEnv: ConfigValue[Effect, S3Config] =
+    (
+      env("HORIZON_S3_BUCKET"),
+      env("HORIZON_S3_REGION").default("garage"),
+      env("HORIZON_S3_ENDPOINT").map(URI.create).option,
+      credentials,
+      env("HORIZON_S3_PATH_STYLE").as[Boolean].default(true),
+      env("HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS").as[Int].default(30)
+    ).parMapN(S3Config.apply)
+
+  /** `(Option, Option).mapN` on `Option` itself only ever combines two `Some`s — one key
+    * set without the other silently collapses to `None` ("no credentials configured")
+    * instead of the half-configured pair it actually is, which would make Horizon start
+    * up access-denied against S3 rather than failing fast at config load.
+    */
+  private def credentials: ConfigValue[Effect, Option[S3Credentials]] =
+    (
+      env("HORIZON_S3_ACCESS_KEY_ID").option,
+      env("HORIZON_S3_SECRET_ACCESS_KEY").secret.option
+    ).parTupled
+      .flatMap {
+        case (Some(accessKeyId), Some(secretAccessKey)) =>
+          ConfigValue.default(Some(S3Credentials(accessKeyId, secretAccessKey.value)))
+        case (None, None)    => ConfigValue.default(None)
+        case (Some(_), None) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_SECRET_ACCESS_KEY must be set when HORIZON_S3_ACCESS_KEY_ID is"
+            )
+          )
+        case (None, Some(_)) =>
+          ConfigValue.failed(
+            ConfigError(
+              "HORIZON_S3_ACCESS_KEY_ID must be set when HORIZON_S3_SECRET_ACCESS_KEY is"
+            )
+          )
+      }
 
   /** The common case for a self-hosted store: an endpoint, a key pair, path style on. */
   def selfHosted(
