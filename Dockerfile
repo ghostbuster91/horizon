@@ -55,11 +55,15 @@ RUN --mount=type=cache,target=/root/.cache \
  && test -s /tmp/cp \
  && printf -- '-cp %s\nhorizon.cli.Main\n' "$(cat /tmp/cp)" > /opt/horizon/launch.args
 
-# A JVM cut down to the modules the app uses (`jdeps --print-module-deps` over lib/*.jar,
-# plus jdk.crypto.ec, which TLS to GHE needs and jdeps cannot see: it is a service
-# provider). About a third of the full JRE.
-RUN jlink \
-      --add-modules java.base,java.desktop,java.naming,java.security.jgss,java.security.sasl,java.sql,jdk.management,jdk.net,jdk.unsupported,jdk.crypto.ec \
+# A JVM cut down to the modules the staged jars actually need (`jdeps` computed at build
+# time so new dependencies never drift out of sync at runtime), plus `jdk.crypto.ec`
+# (a service provider for TLS that jdeps cannot see) and `jdk.management`/`jdk.unsupported`
+# (used reflectively by runtime libraries). About a third of the full JRE.
+RUN JDEPS_MODULES="$(jdeps --ignore-missing-deps --multi-release 21 --print-module-deps /opt/horizon/lib/*.jar)" \
+ && MODULES="$(printf '%s,%s\n' "${JDEPS_MODULES}" "jdk.crypto.ec,jdk.management,jdk.unsupported" \
+      | tr ',' '\n' | sort -u | paste -sd, -)" \
+ && jlink \
+      --add-modules "${MODULES}" \
       --strip-debug --no-header-files --no-man-pages --compress=zip-6 \
       --output /opt/jre
 
@@ -74,7 +78,7 @@ ENV HORIZON_HTTP_PORT=8080 \
     JDK_JAVA_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
 
 USER 65532:65532
-WORKDIR /var/lib/horizon
+WORKDIR /opt/horizon
 EXPOSE 8080
 
 # Exec form, java directly: the JVM is PID 1 and receives SIGTERM itself — the api and

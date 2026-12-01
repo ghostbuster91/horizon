@@ -1,12 +1,13 @@
 package horizon.auth
 
 import java.text.ParseException as JoseParseException
+import java.time.Duration
 
 import scala.jdk.CollectionConverters.*
 
 import cats.effect.{Clock, IO}
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
-import com.nimbusds.jose.jwk.{ECKey, JWK, RSAKey}
+import com.nimbusds.jose.jwk.{ECKey, JWK, KeyUse, RSAKey}
 import com.nimbusds.jose.{JOSEException, JWSVerifier}
 import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
 import org.http4s.Uri
@@ -69,11 +70,15 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
   private def verify(signed: SignedJWT, expectedRepo: String): IO[Either[OidcError, OidcClaims]] = {
     val keyId = Option(signed.getHeader.getKeyID)
 
-    def candidatesOf(keySet: com.nimbusds.jose.jwk.JWKSet): List[JWK] =
-      keyId match {
+    def candidatesOf(keySet: com.nimbusds.jose.jwk.JWKSet): List[JWK] = {
+      val matched = keyId match {
         case Some(kid) => Option(keySet.getKeyByKeyId(kid)).toList
         case None      => keySet.getKeys.asScala.toList
       }
+      // Only consider keys usable for signature verification (an encryption-only JWK
+      // in the set must never be used to verify a token).
+      matched.filter(key => Option(key.getKeyUse).forall(_ == KeyUse.SIGNATURE))
+    }
 
     jwks.current.flatMap { keySet =>
       candidatesOf(keySet) match {
@@ -133,27 +138,32 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
     if !verifiers.exists(triesToVerify(signed, _)) then IO.pure(Left(OidcError.InvalidSignature))
     else
       Clock[IO].realTimeInstant.map { now =>
-        val claims = signed.getJWTClaimsSet
-        val issuer = Option(claims.getIssuer)
+        val parsedClaims =
+          try Right(signed.getJWTClaimsSet)
+          catch case failure: JoseParseException => Left(OidcError.Malformed(failure.getMessage))
         for {
+          claims  <- parsedClaims
+          issuer   = Option(claims.getIssuer)
           _       <- issuer.filter(_ == config.issuer).toRight(OidcError.WrongIssuer(issuer))
           audience = claims.getAudience.asScala.toList
           _       <-
             Either.cond(audience.contains(config.audience), (), OidcError.WrongAudience(audience))
           _ <- Option(claims.getExpirationTime)
-                 .filter(_.toInstant.isAfter(now))
+                 .filter(_.toInstant.plus(GheActionsOidc.ClockSkew).isAfter(now))
                  .toRight(OidcError.Expired)
           _ <- Option(claims.getNotBeforeTime) match {
-                 case Some(nbf) if nbf.toInstant.isAfter(now) => Left(OidcError.NotYetValid)
-                 case _                                       => Right(())
+                 case Some(nbf) if nbf.toInstant.minus(GheActionsOidc.ClockSkew).isAfter(now) =>
+                   Left(OidcError.NotYetValid)
+                 case _ => Right(())
                }
           repositoryClaim <- stringClaim(claims, "repository")
           repository      <- repositoryClaim.toRight(OidcError.MissingRepositoryClaim)
-          // The spec's own emphasis: *exactly* this repository, nothing looser than
-          // string equality — a prefix or case-insensitive match would let one
-          // repository's job claim to be a different one.
+          // GHE repository slugs are case-insensitive (and Horizon indexes `repo` on
+          // `lower(ghe_org), lower(ghe_name)`), so compare exact slugs case-insensitively:
+          // a repo registered as `acme/widget` still matches an Actions claim `Acme/Widget`
+          // during `finalizeIndexUpload`, while prefixes and other repos remain refused.
           _ <- Either.cond(
-                 repository == expectedRepo,
+                 repository.equalsIgnoreCase(expectedRepo),
                  (),
                  OidcError.RepositoryMismatch(repository, expectedRepo)
                )
@@ -184,6 +194,12 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
 }
 
 object GheActionsOidc {
+
+  /** Tolerates minor NTP clock drift between GHE Actions runners and Horizon so freshly
+    * minted tokens with `nbf = iat = now` are not spuriously rejected.
+    */
+  val ClockSkew: Duration = Duration.ofSeconds(30)
+
   def instance(jwks: JwksSource[IO], config: GheActionsOidcConfig): GheActionsOidc =
     new GheActionsOidc(jwks, config)
 }

@@ -47,9 +47,11 @@ object S3Config {
 
   /** The `HORIZON_S3_*` variables the api and worker roles read.
     *
-    * On AWS: set the bucket's region, `HORIZON_S3_PATH_STYLE=false`, and neither an
-    * endpoint nor keys, so the SDK resolves the endpoint and takes credentials from the
-    * default chain (an EC2 instance profile, or an ECS task role).
+    * On AWS: set `HORIZON_S3_BUCKET` and `HORIZON_S3_REGION`, and leave endpoint, keys,
+    * and `HORIZON_S3_PATH_STYLE` unset so the SDK resolves the regional endpoint, uses
+    * virtual-hosted style, and takes credentials from the default chain (an EC2 instance
+    * profile, or an ECS task role). When `HORIZON_S3_ENDPOINT` is set, path style defaults
+    * to `true` for self-hosted stores.
     */
   def fromEnv: ConfigValue[Effect, S3Config] =
     (
@@ -57,9 +59,33 @@ object S3Config {
       env("HORIZON_S3_REGION").default("garage"),
       env("HORIZON_S3_ENDPOINT").map(URI.create).option,
       credentials,
-      env("HORIZON_S3_PATH_STYLE").as[Boolean].default(true),
+      env("HORIZON_S3_PATH_STYLE").as[Boolean].option,
       env("HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS").as[Int].default(30)
-    ).parMapN(S3Config.apply)
+    ).parTupled.flatMap { case (bucket, region, endpoint, creds, pathStyle, retentionDays) =>
+      if bucket.trim.isEmpty then
+        ConfigValue.failed(ConfigError("HORIZON_S3_BUCKET must not be empty"))
+      else if retentionDays <= 0 then
+        ConfigValue.failed(
+          ConfigError(s"HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS must be > 0, got $retentionDays")
+        )
+      else
+        ConfigValue.default(
+          S3Config(
+            bucket = bucket,
+            region = region,
+            endpoint = endpoint,
+            credentials = creds,
+            pathStyle = defaultPathStyle(endpoint, pathStyle),
+            rawUploadRetentionDays = retentionDays
+          )
+        )
+    }
+
+  private[objects] def defaultPathStyle(
+      endpoint: Option[URI],
+      configured: Option[Boolean]
+  ): Boolean =
+    configured.getOrElse(endpoint.isDefined)
 
   /** `(Option, Option).mapN` on `Option` itself only ever combines two `Some`s — one key
     * set without the other silently collapses to `None` ("no credentials configured")

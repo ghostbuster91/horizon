@@ -58,4 +58,14 @@ object ObjectKeysSuite extends SimpleIOSuite {
       expect.same(Left(ObjectStoreError.MalformedUri(value)), ObjectUri.parse(value))
     )
   }
+
+  pureTest("S3Config pathStyle defaults to true only when a custom endpoint is set") {
+    val custom = Some(java.net.URI.create("http://localhost:3900"))
+    expect.all(
+      !S3Config.defaultPathStyle(endpoint = None, configured = None),
+      S3Config.defaultPathStyle(endpoint = custom, configured = None),
+      S3Config.defaultPathStyle(endpoint = None, configured = Some(true)),
+      !S3Config.defaultPathStyle(endpoint = custom, configured = Some(false))
+    )
+  }
 }

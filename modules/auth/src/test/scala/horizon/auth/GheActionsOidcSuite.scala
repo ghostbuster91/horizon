@@ -48,7 +48,8 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       audience: String = audience,
       repository: Option[String] = Some(expectedRepo),
       repositoryVisibility: Option[String] = Some("private"),
-      expiresAt: Instant = Instant.now().plusSeconds(300)
+      expiresAt: Instant = Instant.now().plusSeconds(300),
+      notBefore: Option[Instant] = None
   ): String = {
     val builder = JWTClaimsSet
       .Builder()
@@ -56,6 +57,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       .audience(audience)
       .subject("repo:acme/widgets:ref:refs/heads/main")
       .expirationTime(Date.from(expiresAt))
+    notBefore.foreach(nbf => builder.notBeforeTime(Date.from(nbf)))
     repository.foreach(builder.claim("repository", _))
     repositoryVisibility.foreach(builder.claim("repository_visibility", _))
     val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID).build()
@@ -117,6 +119,22 @@ object GheActionsOidcSuite extends SimpleIOSuite {
     validate(token(key = unknownKidKey)).map(result =>
       expect.same(Left(OidcError.UnknownSigningKey(Some("other-kid"))), result)
     )
+  }
+
+  test("a token naming the same repository with different casing validates") {
+    validate(token(repository = Some("Acme/Widgets")), repo = "acme/widgets").map(result =>
+      expect.same(Right("Acme/Widgets"), result.map(_.repository))
+    )
+  }
+
+  test("notBefore tolerates small NTP clock skew and rejects far-future tokens") {
+    val now = Instant.now()
+    (
+      validate(token(notBefore = Some(now.plusSeconds(10)))),
+      validate(token(notBefore = Some(now.plusSeconds(60))))
+    ).tupled.map { (withinSkew, tooEarly) =>
+      expect(withinSkew.isRight) and expect.same(Left(OidcError.NotYetValid), tooEarly)
+    }
   }
 
   test("an expired token is rejected") {

@@ -266,7 +266,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_DB_SSL_ROOT_CERT` | `api`, `worker`, admin | unset: the JVM trust store. A PEM file of authorities, e.g. the RDS bundle |
 | `HORIZON_DB_MAX_SESSIONS` | `api`, `worker`, admin | `20` api, `4` worker, `1` admin |
 | `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`; without keys, the SDK's default credentials chain |
-| `HORIZON_S3_PATH_STYLE` | `api`, `worker` | `true`; set `false` on AWS |
+| `HORIZON_S3_PATH_STYLE` | `api`, `worker` | `true` when `HORIZON_S3_ENDPOINT` is set, `false` otherwise (AWS default) |
 | `HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS` | `worker` | `30` |
 | `HORIZON_S3_PROVISION_BUCKET` | `worker` | `true`: create the bucket and its lifecycle rule at startup |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
@@ -327,9 +327,10 @@ It prints the token's claims, not the token.
      the `horizon` database, since the worker runs the migrations.
   3. Allow the instance profile's role `rds-db:connect` on
      `arn:aws:rds-db:<region>:<account>:dbuser:<DbiResourceId or cluster resource id>/horizon`.
-- **S3.** Set `HORIZON_S3_REGION` to the bucket's region and `HORIZON_S3_PATH_STYLE=false`,
-  and leave `HORIZON_S3_ENDPOINT` and the keys unset. Credentials then come from the
-  instance profile of the EC2 instance Horizon runs on (or an ECS task role).
+- **S3.** Set `HORIZON_S3_REGION` to the bucket's region and leave `HORIZON_S3_ENDPOINT`,
+  `HORIZON_S3_PATH_STYLE`, and the keys unset. Path style defaults to `false` without a
+  custom endpoint, and credentials come from the instance profile of the EC2 instance
+  Horizon runs on (or an ECS task role).
 - **The bucket.** Either let the worker create it at startup, or create it yourself (with
   Terraform, say) and set `HORIZON_S3_PROVISION_BUCKET=false`. Without provisioning, add
   the rule it would have added: expire objects under `uploads/expiring/` after 30 days.
