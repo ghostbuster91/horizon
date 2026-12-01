@@ -82,15 +82,15 @@ object SnapshotGc {
       for {
         branchHeadResult <- sweepBranchHeads
         failedResult     <- sweepFailedSnapshots
-        releaseDropped   <- sweepDroppableReleases
+        releaseResult    <- sweepDroppableReleases
         uploadsAbandoned <- abandonExpiredUploads
         oauthDeleted     <- pruneExpiredOAuthAttempts
         sessionsDeleted  <- pruneExpiredSessions
       } yield GcReport(
         branchHeadDropped = branchHeadResult._1,
-        releaseDropped = releaseDropped,
+        releaseDropped = releaseResult._1,
         failedDropped = failedResult._1,
-        blobsDeleted = branchHeadResult._2 + failedResult._2,
+        blobsDeleted = branchHeadResult._2 + failedResult._2 + releaseResult._2,
         uploadsAbandoned = uploadsAbandoned,
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
@@ -105,27 +105,37 @@ object SnapshotGc {
         )
         .flatMap(deleteWithBlobs)
 
-    private def sweepFailedSnapshots: IO[(Int, Int)] =
-      sessions
-        .use(
-          _.execute(SnapshotGcStatements.expiredFailedSnapshots)(secondsOf(policy.failedRetention))
-        )
-        .flatMap(deleteWithBlobs)
+    private def sweepFailedSnapshots: IO[(Int, Int)] = {
+      val retentionSeconds = secondsOf(policy.failedRetention)
+      for {
+        // Retire snapshots left stuck in `pending`/`ingesting` by a crashed worker once
+        // no running job owns them, so the failed sweep below cleans both DB and S3.
+        _   <- sessions.use(_.execute(SnapshotGcStatements.failAbandonedIngesting)(retentionSeconds))
+        ids <-
+          sessions.use(_.execute(SnapshotGcStatements.expiredFailedSnapshots)(retentionSeconds))
+        res <- deleteWithBlobs(ids)
+      } yield res
+    }
 
-    private def sweepDroppableReleases: IO[Int] =
+    /** Retires eligible unconsumed releases to `superseded` before deleting their S3 source
+      * objects (ADR 0014): once `superseded`, no read sees the snapshot, and if S3 deletion
+      * fails mid-pass, the next GC run picks up the `superseded` row and finishes cleaning
+      * it up. Conversely, if a consumer flips to `ready` before `retireDroppableRelease`,
+      * the `UPDATE` affects 0 rows and S3 is never touched for the live release.
+      */
+    private def sweepDroppableReleases: IO[(Int, Int)] =
       for {
         candidates <- sessions.use(
                         _.execute(SnapshotGcStatements.droppableReleases)(
                           secondsOf(policy.releaseGracePeriod)
                         )
                       )
-        counts <-
-          candidates.traverse { id =>
-            sessions.use { session =>
-              session.execute(SnapshotGcStatements.deleteDroppableRelease)(id).map(deletedCount)
-            }
-          }
-      } yield counts.sum
+        _ <- candidates.traverse_(id =>
+               sessions.use(_.execute(SnapshotGcStatements.retireDroppableRelease)(id)).void
+             )
+        superseded <- sessions.use(_.execute(SnapshotGcStatements.supersededReleases))
+        result     <- deleteWithBlobs(superseded)
+      } yield result
 
     /** Deletes occurrence blobs before removing the `snapshot` row so a transient object
       * store error leaves the row intact for the next GC pass instead of orphaning blobs.
@@ -201,6 +211,21 @@ private object SnapshotGcStatements {
              AND (NOT is_default_branch OR rn > $int4)
            ORDER BY id""".query(Codecs.snapshotId)
 
+  val failAbandonedIngesting: Command[Double] =
+    sql"""UPDATE snapshot s
+             SET status = 'failed'
+           WHERE s.status IN ('pending', 'ingesting')
+             AND s.created_at < now() - make_interval(secs => $float8)
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM ingest_job j
+                 JOIN index_upload u ON u.id = j.upload_id
+                WHERE j.status = 'running'
+                  AND u.repo_id = s.repo_id
+                  AND u.commit_sha = s.commit_sha
+                  AND u.tool_name = s.tool_name
+             )""".command
+
   val expiredFailedSnapshots: Query[Double, SnapshotId] =
     sql"""SELECT id
             FROM snapshot
@@ -216,17 +241,25 @@ private object SnapshotGcStatements {
              AND s.indexed_at < now() - make_interval(secs => $float8)
            ORDER BY d.snapshot_id""".query(Codecs.snapshotId)
 
+  val supersededReleases: Query[Void, SnapshotId] =
+    sql"""SELECT id
+            FROM snapshot
+           WHERE kind = 'release'
+             AND status = 'superseded'
+           ORDER BY id""".query(Codecs.snapshotId)
+
   val deleteInactiveSnapshot: Command[SnapshotId] =
     sql"""DELETE FROM snapshot
            WHERE id = ${Codecs.snapshotId}
              AND status IN ('superseded', 'failed')""".command
 
-  /** Re-checks `droppable_release_snapshot` inside the `DELETE` so a consumer flipping to
-    * `ready` between candidate selection and deletion cannot have its release deleted out
+  /** Re-checks `droppable_release_snapshot` inside the `UPDATE` so a consumer flipping to
+    * `ready` between candidate selection and retirement cannot have its release retired out
     * from under it.
     */
-  val deleteDroppableRelease: Command[SnapshotId] =
-    sql"""DELETE FROM snapshot
+  val retireDroppableRelease: Command[SnapshotId] =
+    sql"""UPDATE snapshot
+             SET status = 'superseded'
            WHERE id = ${Codecs.snapshotId}
              AND id IN (SELECT snapshot_id FROM droppable_release_snapshot)""".command
 

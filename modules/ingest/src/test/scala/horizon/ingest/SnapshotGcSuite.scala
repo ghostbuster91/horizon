@@ -122,7 +122,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
           language = Some("java"),
           occurrences = Vector(ScipOccurrence(range, symbol, ScipOccurrence.DefinitionRole, None)),
           symbols = Vector.empty,
-          text = None
+          text = Some("class Lib {}\n")
         )
       )
 
@@ -199,9 +199,73 @@ object SnapshotGcSuite extends SimpleIOSuite {
                              sql"SELECT id FROM snapshot WHERE kind = 'release' ORDER BY id"
                                .query(Codecs.snapshotId)
                            )
+      keys <- harness.objects.keys
     } yield expect.all(
       report.releaseDropped == 1,
-      remainingReleases == List(v1, v3)
+      report.blobsDeleted == 1,
+      remainingReleases == List(v1, v3),
+      !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v2.value))),
+      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v1.value))),
+      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v3.value)))
+    )
+  }
+
+  test(
+    "GC sweeps abandoned ingesting snapshots and their S3 objects, sparing those with a running job"
+  ) {
+    val abandonedSha = "a" * 40
+    val activeSha    = "b" * 40
+    val payload      = ByteVector.encodeUtf8("bytes").getOrElse(unexpected("utf8"))
+    val activeReq    = IngestHarness.request(commitSha = activeSha)
+
+    for {
+      harness     <- IngestHarness.create("gc_abandoned_ingesting")
+      abandonedId <- harness
+                       .ingest(IngestHarness.request(commitSha = abandonedSha), sampleDocs)
+                       .map(_.snapshotId)
+      activeId <- harness
+                    .ingest(activeReq, sampleDocs)
+                    .map(_.snapshotId)
+      _ <- Sessions.single(harness.database.config).use { session =>
+             val uploads = IndexUploads.sql(session, harness.objects)
+             for {
+               upload <- uploads.create(
+                           activeReq.repo,
+                           activeSha,
+                           activeReq.ref,
+                           activeReq.kind,
+                           activeReq.metadata.tool.name,
+                           payload.size,
+                           15.minutes
+                         )
+               _ <- harness.objects.put(
+                      ObjectKeys.rawUpload(RawUploadRetention.Expiring, upload.id.value),
+                      payload
+                    )
+               _ <- uploads.finalize(upload.id)
+               _ <- IngestJobs.sql(session).claim("worker-1")
+               _ <- List(abandonedId, activeId).traverse_ { id =>
+                      session.execute(
+                        sql"""UPDATE snapshot
+                                 SET status = 'ingesting', created_at = now() - interval '48 hours'
+                               WHERE id = ${Codecs.snapshotId}""".command
+                      )(id)
+                    }
+             } yield ()
+           }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(failedRetention = 24.hours))
+                    .runOnce
+                }
+      surviving <- harness.query(sql"SELECT id FROM snapshot ORDER BY id".query(Codecs.snapshotId))
+      keys      <- harness.objects.keys
+    } yield expect.all(
+      report.failedDropped == 1,
+      report.blobsDeleted == 2 * sampleDocs.size,
+      surviving == List(activeId),
+      !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(abandonedId.value))),
+      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(activeId.value)))
     )
   }
 
