@@ -239,6 +239,21 @@ object S3ObjectStoreSuite extends IOSuite {
       }
   }
 
+  test("get refuses an object larger than maxGetBytes without reading it whole") { stored =>
+    val key = ObjectKeys.sourceText(99L, "src/Oversized.java")
+    for {
+      uri <- stored.store.put(key, ByteVector.fill(200)(0x41.toByte))
+      res <-
+        S3ObjectStore
+          .withBatching(stored.config, listPageSize = 2, deleteBatchSize = 3, maxGetBytes = 100)
+          .use(_.get(uri).attempt)
+    } yield res match {
+      case Left(ObjectStoreException(ObjectStoreError.Unavailable(msg))) =>
+        expect(msg.contains("100"))
+      case other => failure(s"expected Unavailable for oversized get, got $other")
+    }
+  }
+
   test("streaming read on a missing object fails with NotFound") { stored =>
     val missing = stored.store.uriOf("uploads/expiring/does-not-exist/index.scip")
     stored.store

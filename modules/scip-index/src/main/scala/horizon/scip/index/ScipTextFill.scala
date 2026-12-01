@@ -56,45 +56,53 @@ object ScipTextFill {
   def fill(in: InputStream, out: OutputStream)(
       sources: ScipMetadata => IO[SourceTexts[IO]]
   ): IO[FillSummary] =
-    IO.blocking((CodedInputStream.newInstance(in), CodedOutputStream.newInstance(out)))
-      .flatMap { (source, sink) =>
-        val frames = RawFrames(source, sink)
+    fill(in, out, ScipIndexReader.MaxFrameBytes)(sources)
 
-        def loop(state: FillState): IO[FillSummary] =
-          frames.next.flatMap {
-            case RawFrame.End =>
-              state match {
-                case FillState.Start               => fail(ScipIndexError.EmptyIndex)
-                case FillState.Filling(_, summary) => IO.blocking(sink.flush()).as(summary)
-              }
-            case RawFrame.Metadata(bytes) =>
-              state match {
-                case FillState.Start =>
-                  for {
-                    metadata <- IO(wire.Metadata.parseFrom(bytes)).adaptError(malformed)
-                    checked  <-
-                      IO.fromEither(ScipWire.metadata(metadata).left.map(ScipIndexException(_)))
-                    texts   <- sources(checked)
-                    _       <- frames.write(Frames.MetadataField, bytes)
-                    summary <- loop(FillState.Filling(texts, FillSummary.empty))
-                  } yield summary
-                case FillState.Filling(_, _) => fail(ScipIndexError.MultipleMetadata)
-              }
-            case RawFrame.Document(bytes) =>
-              state match {
-                case FillState.Start                   => fail(ScipIndexError.NotAnAggregatedIndex)
-                case FillState.Filling(texts, summary) =>
-                  for {
-                    filled <- fillDocument(texts, bytes)
-                    _      <- frames.write(Frames.DocumentsField, filled.bytes)
-                    result <-
-                      loop(FillState.Filling(texts, summary.add(filled.path, filled.outcome)))
-                  } yield result
-              }
-          }
+  private[index] def fill(in: InputStream, out: OutputStream, maxFrameBytes: Int)(
+      sources: ScipMetadata => IO[SourceTexts[IO]]
+  ): IO[FillSummary] =
+    IO.blocking {
+      val coded = CodedInputStream.newInstance(in)
+      val _     = coded.setSizeLimit(maxFrameBytes)
+      (coded, CodedOutputStream.newInstance(out))
+    }.flatMap { (source, sink) =>
+      val frames = RawFrames(source, sink)
 
-        loop(FillState.Start)
-      }
+      def loop(state: FillState): IO[FillSummary] =
+        frames.next.flatMap {
+          case RawFrame.End =>
+            state match {
+              case FillState.Start               => fail(ScipIndexError.EmptyIndex)
+              case FillState.Filling(_, summary) => IO.blocking(sink.flush()).as(summary)
+            }
+          case RawFrame.Metadata(bytes) =>
+            state match {
+              case FillState.Start =>
+                for {
+                  metadata <- IO(wire.Metadata.parseFrom(bytes)).adaptError(malformed)
+                  checked  <-
+                    IO.fromEither(ScipWire.metadata(metadata).left.map(ScipIndexException(_)))
+                  texts   <- sources(checked)
+                  _       <- frames.write(Frames.MetadataField, bytes)
+                  summary <- loop(FillState.Filling(texts, FillSummary.empty))
+                } yield summary
+              case FillState.Filling(_, _) => fail(ScipIndexError.MultipleMetadata)
+            }
+          case RawFrame.Document(bytes) =>
+            state match {
+              case FillState.Start                   => fail(ScipIndexError.NotAnAggregatedIndex)
+              case FillState.Filling(texts, summary) =>
+                for {
+                  filled <- fillDocument(texts, bytes)
+                  _      <- frames.write(Frames.DocumentsField, filled.bytes)
+                  result <-
+                    loop(FillState.Filling(texts, summary.add(filled.path, filled.outcome)))
+                } yield result
+            }
+        }
+
+      loop(FillState.Start)
+    }
 
   private def fillDocument(texts: SourceTexts[IO], bytes: Array[Byte]): IO[FilledDocument] =
     for {

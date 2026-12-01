@@ -1,6 +1,6 @@
 package horizon.ingest
 
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.all.*
 import fs2.Stream
 import skunk.Session
@@ -43,11 +43,15 @@ final class SnapshotIngest private (
         snapshot <- writer.replaceSnapshot(repo, request)
         summary  <-
           ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)
-            .onError(failure =>
-              // Best-effort: if the session itself broke, do not let markFailed's
-              // secondary failure mask the original ingest error.
-              writer.markFailed(snapshot, describe(failure)).handleError(_ => ())
-            )
+            .guaranteeCase {
+              case Outcome.Errored(failure) =>
+                // Best-effort: if the session itself broke, do not let markFailed's
+                // secondary failure mask the original ingest error.
+                writer.markFailed(snapshot, describe(failure)).handleError(_ => ())
+              case Outcome.Canceled() =>
+                writer.markFailed(snapshot, "ingest cancelled").handleError(_ => ())
+              case Outcome.Succeeded(_) => IO.unit
+            }
       } yield summary
     }
 
@@ -114,11 +118,30 @@ final class SnapshotIngest private (
       rawDocument.copy(relativePath = ParsedDocument.normalizePath(rawDocument.relativePath))
     val parsed = ParsedDocument.of(document, repo)
 
+    val preparedSource = document.text.map(SourceText.prepare)
+    val sourceToStore  = preparedSource.collect { case Right((bytes, facts)) => (bytes, facts) }
+    val sourceWarning  = preparedSource match {
+      case None =>
+        Some(
+          (
+            "missing_source_text",
+            s"${document.relativePath} has no source text: the index carried none"
+          )
+        )
+      case Some(Left(tooLarge)) =>
+        Some(("source_text_too_large", s"${document.relativePath}: ${tooLarge.message}"))
+      case Some(Right(_)) => None
+    }
+    val facts = sourceToStore.map(_._2)
+
     for {
-      blobUri   <- storeBlob(request.kind, snapshot, document)
-      sourceUri <- document.text.traverse(storeSource(snapshot, document.relativePath, _))
-      facts      = document.text.map(SourceText.factsOf)
-      tally     <- writer.transact {
+      (blobUri, sourceUri) <- (
+                                storeBlob(request.kind, snapshot, document),
+                                sourceToStore.traverse { case (compressed, _) =>
+                                  storeSource(snapshot, document.relativePath, compressed)
+                                }
+                              ).parTupled
+      tally <- writer.transact {
                  for {
                    documentId <- writer.insertDocument(
                                    snapshot,
@@ -137,6 +160,11 @@ final class SnapshotIngest private (
                    _            <- writer.insertDefinitions(definitions)
                    _            <- writer.insertPostings(postings)
                    _            <- writer.insertRelationships(relationships)
+                   // A file with no (or oversized) contents is a warning, not a failure
+                   // (ADR 0014): everything except the file's text still works.
+                   _ <- sourceWarning.traverse_ { case (kind, detail) =>
+                          writer.warn(snapshot, kind, detail)
+                        }
                  } yield Tally(
                    documents = 1,
                    symbols = ids.size,
@@ -145,32 +173,26 @@ final class SnapshotIngest private (
                    relationships = relationships.size,
                    blobs = if blobUri.isDefined then 1 else 0,
                    sources = if sourceUri.isDefined then 1 else 0,
-                   warnings = 0,
+                   warnings = if sourceWarning.isDefined then 1 else 0,
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
                    provided = parsed.provided,
                    consumed = parsed.consumed
                  )
                }
-      // A file with no contents is a warning, not a failure (ADR 0014): the CLI could not
-      // find it in the checkout, or the upload did not go through the CLI, and everything
-      // except the file's text still works.
-      _ <- IO.whenA(facts.isEmpty) {
-             writer.warn(
-               snapshot,
-               "missing_source_text",
-               s"${document.relativePath} has no source text: the index carried none"
-             )
-           }
-    } yield if facts.isEmpty then tally.copy(warnings = tally.warnings + 1) else tally
+    } yield tally
   }
 
   /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
     * where an exact cross-repo jump lands (spec §2), and the file has to show.
     */
-  private def storeSource(snapshot: SnapshotId, path: String, text: String): IO[String] =
+  private def storeSource(
+      snapshot: SnapshotId,
+      path: String,
+      compressed: scodec.bits.ByteVector
+  ): IO[String] =
     objects
-      .put(ObjectKeys.sourceText(snapshot.value, path), SourceText.encode(text))
+      .put(ObjectKeys.sourceText(snapshot.value, path), compressed)
       .map(_.render)
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and

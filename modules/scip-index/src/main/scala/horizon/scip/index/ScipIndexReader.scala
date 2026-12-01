@@ -32,6 +32,13 @@ import org.scip_code.scip as wire
   */
 object ScipIndexReader {
 
+  /** Hard per-frame ceiling on any single top-level protobuf message (metadata, document,
+    * or skipped unknown field). `CodedInputStream` resets its size counter after every
+    * top-level frame, so this bounds peak single-frame allocation without capping total
+    * index size. Large enough for a 64 MiB source file plus its occurrences and symbols.
+    */
+  val MaxFrameBytes: Int = 128 * 1024 * 1024
+
   /** Reads the leading metadata-only `Index`, then hands back the documents as a stream.
     *
     * Metadata first, and in `IO` rather than in the stream, because it is the snapshot's
@@ -41,9 +48,16 @@ object ScipIndexReader {
     * Does not close `in`; the caller owns it.
     */
   def open(in: InputStream): IO[ScipIndexSource] =
+    open(in, MaxFrameBytes)
+
+  private[index] def open(in: InputStream, maxFrameBytes: Int): IO[ScipIndexSource] =
     for {
       external <- Ref.of[IO, Int](0)
-      frames   <- IO.blocking(Frames(CodedInputStream.newInstance(in), external))
+      frames   <- IO.blocking {
+                  val coded = CodedInputStream.newInstance(in)
+                  val _     = coded.setSizeLimit(maxFrameBytes)
+                  Frames(coded, external)
+                }
       first    <- frames.next
       metadata <- first match {
                     case Frame.Metadata(metadata) =>

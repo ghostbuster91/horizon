@@ -254,6 +254,9 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
         ByteVector.fromInt(999) ++ ByteVector(1, 2, 3)
     val validBody = OccurrenceBlob.body(OccurrenceBlobContents(Vector.empty, Vector.empty))
     val trailing  = uncompressed(validBody ++ ByteVector(0x42))
+    val emptyZstd =
+      OccurrenceBlob.Magic ++ ByteVector(OccurrenceBlob.FormatVersion, 1) ++
+        ByteVector.fromInt(16)
 
     expect(
       OccurrenceBlob.decode(hugeHeader).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
@@ -269,6 +272,9 @@ object OccurrenceBlobSuite extends SimpleIOSuite {
       ) and
       expect(
         OccurrenceBlob.decode(trailing).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
+      ) and
+      expect(
+        OccurrenceBlob.decode(emptyZstd).left.exists(_.isInstanceOf[OccurrenceBlobError.Malformed])
       )
   }
 

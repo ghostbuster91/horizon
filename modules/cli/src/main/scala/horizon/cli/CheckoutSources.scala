@@ -8,6 +8,7 @@ import cats.effect.IO
 import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 
+import horizon.occurrence.SourceText
 import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts}
 
 /** The CI checkout as the source of `Document.text` (ADR 0014).
@@ -34,7 +35,10 @@ object CheckoutSources {
     * file, and uploading an index with no text at all because of it would only be noticed
     * when someone opens a file.
     */
-  def instance(sourceRoot: Path): IO[ScipMetadata => IO[SourceTexts[IO]]] =
+  def instance(
+      sourceRoot: Path,
+      maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
+  ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
     Files[IO]
       .realPath(sourceRoot)
       .adaptError { case _: NoSuchFileException =>
@@ -43,7 +47,9 @@ object CheckoutSources {
       .flatMap { root =>
         Files[IO].isDirectory(root).flatMap {
           case true =>
-            IO.pure((metadata: ScipMetadata) => forProjectRoot(root, metadata.projectRoot))
+            IO.pure((metadata: ScipMetadata) =>
+              forProjectRoot(root, metadata.projectRoot, maxFileBytes)
+            )
           case false =>
             IO.raiseError(CliException(s"--source-root is not a directory: $sourceRoot"))
         }
@@ -63,13 +69,17 @@ object CheckoutSources {
       search(cwd.absolute)
     }
 
-  private def forProjectRoot(root: Path, projectRoot: String): IO[SourceTexts[IO]] =
+  private def forProjectRoot(
+      root: Path,
+      projectRoot: String,
+      maxFileBytes: Long
+  ): IO[SourceTexts[IO]] =
     fileUri(projectRoot) match {
       case Left(reason) => IO.pure(refusingAll(reason))
       case Right(path)  =>
         Files[IO].isDirectory(path).flatMap {
-          case true  => Files[IO].realPath(path).map(Checkout(root, _))
-          case false => IO.pure(Checkout(root, root))
+          case true  => Files[IO].realPath(path).map(Checkout(root, _, maxFileBytes))
+          case false => IO.pure(Checkout(root, root, maxFileBytes))
         }
     }
 
@@ -84,7 +94,8 @@ object CheckoutSources {
         IO.pure(SourceLookup.Refused(reason))
     }
 
-  private final case class Checkout(root: Path, base: Path) extends SourceTexts[IO] {
+  private final case class Checkout(root: Path, base: Path, maxFileBytes: Long)
+      extends SourceTexts[IO] {
 
     override def read(relativePath: String): IO[SourceLookup] =
       parsePath(relativePath) match {
@@ -114,11 +125,22 @@ object CheckoutSources {
             Files[IO].isRegularFile(real).flatMap {
               case false => IO.pure(SourceLookup.Refused("not a regular file"))
               case true  =>
-                Files[IO]
-                  .readAll(real)
-                  .compile
-                  .to(Array)
-                  .map(bytes => SourceLookup.Found(String(bytes, StandardCharsets.UTF_8)))
+                Files[IO].size(real).flatMap { size =>
+                  if size > maxFileBytes then
+                    IO.pure(SourceLookup.Refused(s"exceeds $maxFileBytes-byte limit ($size bytes)"))
+                  else
+                    // Cap the read as well in case the file grows between `size` and `readAll`.
+                    Files[IO]
+                      .readAll(real)
+                      .take(maxFileBytes + 1)
+                      .compile
+                      .to(Array)
+                      .map { bytes =>
+                        if bytes.length.toLong > maxFileBytes then
+                          SourceLookup.Refused(s"exceeds $maxFileBytes-byte limit")
+                        else SourceLookup.Found(String(bytes, StandardCharsets.UTF_8))
+                      }
+                }
             }
         }
         .recover {

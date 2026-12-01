@@ -229,6 +229,18 @@ object ScipIndexReaderSuite extends SimpleIOSuite {
         )
       }
   }
+
+  test("a single top-level frame exceeding maxFrameBytes is rejected as Malformed") {
+    val bytes = Fixtures.bytes("java-common.index.scip")
+    ScipIndexReader
+      .open(ByteArrayInputStream(bytes), maxFrameBytes = 1024)
+      .flatMap(_.documents.compile.drain)
+      .attempt
+      .map {
+        case Left(ScipIndexException(ScipIndexError.Malformed(_))) => success
+        case other                                                 => failure(s"expected Malformed, got $other")
+      }
+  }
 }
 
 object Fixtures {

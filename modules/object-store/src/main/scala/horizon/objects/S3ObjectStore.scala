@@ -30,7 +30,8 @@ final class S3ObjectStore private (
     client: S3Client,
     presigner: S3Presigner,
     listPageSize: Int,
-    deleteBatchSize: Int
+    deleteBatchSize: Int,
+    maxGetBytes: Int
 ) extends ObjectStore[IO] {
 
   override def uriOf(key: String): ObjectUri = ObjectUri(config.bucket, key)
@@ -51,11 +52,25 @@ final class S3ObjectStore private (
   override def get(uri: ObjectUri): IO[ByteVector] =
     IO.blocking {
       val response = client.getObject(getRequest(uri))
-      // readAllBytes keeps reading after the response headers came back clean, so a
-      // connection drop mid-body surfaces here as a plain IOException, not an SdkException
-      // — both have to become the same Unavailable for a caller to requeue on either.
-      try ByteVector.view(response.readAllBytes())
-      finally response.close()
+      // Cap single-shot reads: `get` is for bounded Tier 2 blobs/sources (raw indexes use
+      // streaming `read`), so an unexpectedly huge object cannot OOM the API server.
+      try {
+        val declared = Option(response.response().contentLength()).map(_.longValue)
+        if (declared.exists(_ > maxGetBytes.toLong))
+          throw ObjectStoreException(
+            ObjectStoreError.Unavailable(
+              s"object ${uri.render} is ${declared.get} bytes, over the $maxGetBytes limit"
+            )
+          )
+        val bytes = response.readNBytes(maxGetBytes + 1)
+        if (bytes.length > maxGetBytes)
+          throw ObjectStoreException(
+            ObjectStoreError.Unavailable(
+              s"object ${uri.render} exceeds the $maxGetBytes-byte read limit"
+            )
+          )
+        ByteVector.view(bytes)
+      } finally response.close()
     }.adaptError(failing(uri))
 
   override def read(uri: ObjectUri): Stream[IO, Byte] =
@@ -219,6 +234,12 @@ object S3ObjectStore {
 
   private val ReadChunkSize: Int = 64 * 1024
 
+  /** Ceiling on a single-shot [[ObjectStore.get]] read. Occurrence blobs and source texts
+    * are capped at 64 MiB uncompressed; 68 MiB leaves room for an incompressible zstd frame
+    * while preventing an unexpected multi-GB object from OOMing the API server.
+    */
+  val MaxGetBytes: Int = 68 * 1024 * 1024
+
   private val StreamingReadOverride: AwsRequestOverrideConfiguration =
     AwsRequestOverrideConfiguration
       .builder()
@@ -235,10 +256,11 @@ object S3ObjectStore {
   private[objects] def withBatching(
       config: S3Config,
       listPageSize: Int,
-      deleteBatchSize: Int
+      deleteBatchSize: Int,
+      maxGetBytes: Int = MaxGetBytes
   ): Resource[IO, ObjectStore[IO]] =
     for {
       client    <- S3Clients.client(config)
       presigner <- S3Clients.presigner(config)
-    } yield S3ObjectStore(config, client, presigner, listPageSize, deleteBatchSize)
+    } yield S3ObjectStore(config, client, presigner, listPageSize, deleteBatchSize, maxGetBytes)
 }

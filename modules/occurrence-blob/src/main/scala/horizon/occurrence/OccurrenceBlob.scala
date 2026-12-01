@@ -144,30 +144,35 @@ object OccurrenceBlob {
             )
           else Right(header.stored)
         case CodecZstd =>
-          val compressed = header.stored.toArray
-          val frameSize  = Zstd.getFrameContentSize(compressed)
-          if (frameSize >= 0 && frameSize != header.payloadSize.toLong)
-            Left(
-              OccurrenceBlobError.Malformed(
-                s"zstd frame size $frameSize does not match header ${header.payloadSize}"
-              )
-            )
-          else
+          if (header.stored.isEmpty)
+            Left(OccurrenceBlobError.Malformed("empty zstd payload"))
+          else {
+            val compressed = header.stored.toArray
             // zstd-jni signals corruption by exception; everything else here returns a value,
             // so this is where that boundary is crossed.
             try {
-              val decoded = Zstd.decompress(compressed, header.payloadSize)
-              if (decoded.length != header.payloadSize)
+              val frameSize = Zstd.getFrameContentSize(compressed)
+              if (frameSize >= 0 && frameSize != header.payloadSize.toLong)
                 Left(
                   OccurrenceBlobError.Malformed(
-                    s"zstd decoded ${decoded.length} bytes, expected ${header.payloadSize}"
+                    s"zstd frame size $frameSize does not match header ${header.payloadSize}"
                   )
                 )
-              else Right(ByteVector.view(decoded))
+              else {
+                val decoded = Zstd.decompress(compressed, header.payloadSize)
+                if (decoded.length != header.payloadSize)
+                  Left(
+                    OccurrenceBlobError.Malformed(
+                      s"zstd decoded ${decoded.length} bytes, expected ${header.payloadSize}"
+                    )
+                  )
+                else Right(ByteVector.view(decoded))
+              }
             } catch {
               case failure: Exception =>
                 Left(OccurrenceBlobError.Malformed(s"zstd: ${failure.getMessage}"))
             }
+          }
         case other => Left(OccurrenceBlobError.UnsupportedCodec(other))
       }
 

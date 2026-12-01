@@ -164,6 +164,19 @@ object ScipTextFillSuite extends SimpleIOSuite {
       .map(error => expect.same(Some(ScipIndexError.EmptyMetadata("project_root")), error))
   }
 
+  test("a single top-level frame exceeding maxFrameBytes is rejected as Malformed") {
+    val out = ByteArrayOutputStream()
+    ScipTextFill
+      .fill(ByteArrayInputStream(fixture), out, maxFrameBytes = 1024)(_ =>
+        IO.pure(lookup(_ => SourceLookup.Missing))
+      )
+      .attempt
+      .map {
+        case Left(ScipIndexException(ScipIndexError.Malformed(_))) => success
+        case other                                                 => failure(s"expected Malformed, got $other")
+      }
+  }
+
   private def pathEndingIn(suffix: String): String =
     fixtureTexts.keys
       .find(_.endsWith(suffix))

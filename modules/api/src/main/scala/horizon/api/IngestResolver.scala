@@ -109,9 +109,14 @@ object IngestResolver {
     )
   }
 
+  val MaxUploadBytes: Long = 2L * 1024 * 1024 * 1024
+
   private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] =
     for {
       _ <- IO.raiseWhen(input.sizeBytes <= 0)(GraphQLError("sizeBytes must be positive"))
+      _ <- IO.raiseWhen(input.sizeBytes > MaxUploadBytes)(
+             GraphQLError(s"sizeBytes exceeds maximum upload size ($MaxUploadBytes bytes)")
+           )
       _ <- IO.raiseUnless(
              horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.org) &&
                horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.name)

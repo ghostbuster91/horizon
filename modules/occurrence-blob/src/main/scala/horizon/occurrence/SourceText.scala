@@ -3,6 +3,8 @@ package horizon.occurrence
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 
+import scala.annotation.tailrec
+
 import com.github.luben.zstd.Zstd
 import scodec.bits.ByteVector
 
@@ -24,22 +26,39 @@ object SourceText {
   def encode(text: String): ByteVector =
     ByteVector.view(Zstd.compress(text.getBytes(UTF_8)))
 
-  def decode(stored: ByteVector): Either[SourceTextError, String] = {
-    val frame = stored.toArray
-    val size  = Zstd.getFrameContentSize(frame)
-    if (size < 0) Left(SourceTextError.Malformed(s"not a zstd frame with a known size ($size)"))
-    else if (size > MaxUncompressedBytes) Left(SourceTextError.TooLarge(size))
+  /** Compresses `text` and computes its [[SourceFacts]] from one UTF-8 pass, refusing
+    * anything larger than [[MaxUncompressedBytes]] so ingest never writes an object that
+    * [[decode]] would later refuse to read.
+    */
+  def prepare(text: String): Either[SourceTextError.TooLarge, (ByteVector, SourceFacts)] = {
+    val bytes = text.getBytes(UTF_8)
+    if (bytes.length > MaxUncompressedBytes) Left(SourceTextError.TooLarge(bytes.length.toLong))
     else
-      // zstd-jni signals corruption by exception; this is where that boundary is crossed.
+      Right(
+        (ByteVector.view(Zstd.compress(bytes)), SourceFacts(gitBlobSha(bytes), lineCount(bytes)))
+      )
+  }
+
+  def decode(stored: ByteVector): Either[SourceTextError, String] =
+    if (stored.isEmpty) Left(SourceTextError.Malformed("empty source text object"))
+    else {
+      val frame = stored.toArray
+      // zstd-jni signals corruption by exception (and throws on empty/malformed frames);
+      // this is where that boundary is crossed.
       try {
-        val bytes = Zstd.decompress(frame, size.toInt)
-        if (bytes.length != size)
-          Left(SourceTextError.Malformed(s"decoded ${bytes.length} bytes, frame says $size"))
-        else Right(String(bytes, UTF_8))
+        val size = Zstd.getFrameContentSize(frame)
+        if (size < 0) Left(SourceTextError.Malformed(s"not a zstd frame with a known size ($size)"))
+        else if (size > MaxUncompressedBytes) Left(SourceTextError.TooLarge(size))
+        else {
+          val bytes = Zstd.decompress(frame, size.toInt)
+          if (bytes.length != size)
+            Left(SourceTextError.Malformed(s"decoded ${bytes.length} bytes, frame says $size"))
+          else Right(String(bytes, UTF_8))
+        }
       } catch {
         case failure: Exception => Left(SourceTextError.Malformed(s"zstd: ${failure.getMessage}"))
       }
-  }
+    }
 
   /** What `document` records about a file, computed from its text. */
   def factsOf(text: String): SourceFacts = {
@@ -62,12 +81,17 @@ object SourceText {
   /** Lines as an editor counts them, as the git mirror of ADR 0003 counted them: a trailing
     * newline does not start another line, and an empty file has none.
     */
-  private def lineCount(bytes: Array[Byte]): Int = {
-    val newlines = bytes.count(_ == '\n')
+  private def lineCount(bytes: Array[Byte]): Int =
     if (bytes.isEmpty) 0
-    else if (bytes.last == '\n') newlines
-    else newlines + 1
-  }
+    else {
+      @tailrec
+      def loop(index: Int, newlines: Int): Int =
+        if (index == bytes.length) newlines
+        else loop(index + 1, if (bytes(index) == '\n'.toByte) newlines + 1 else newlines)
+
+      val newlines = loop(0, 0)
+      if (bytes(bytes.length - 1) == '\n'.toByte) newlines else newlines + 1
+    }
 }
 
 /** `document.git_blob_sha` and `document.line_count` for one file. */

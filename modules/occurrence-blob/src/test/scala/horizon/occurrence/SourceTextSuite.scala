@@ -48,9 +48,25 @@ object SourceTextSuite extends SimpleIOSuite {
     }
   }
 
+  pureTest("an empty stored object is malformed, not an exception") {
+    SourceText.decode(ByteVector.empty) match {
+      case Left(SourceTextError.Malformed(_)) => success
+      case other                              => failure(s"expected Malformed, got $other")
+    }
+  }
+
   pureTest("a frame claiming more than the limit is refused before decompressing") {
     val huge = Zstd.compress(Array.fill[Byte](SourceText.MaxUncompressedBytes + 1)(' '))
     SourceText.decode(ByteVector.view(huge)) match {
+      case Left(SourceTextError.TooLarge(claimed)) =>
+        expect.same(SourceText.MaxUncompressedBytes.toLong + 1, claimed)
+      case other => failure(s"expected TooLarge, got $other")
+    }
+  }
+
+  pureTest("prepare enforces the same ceiling as decode") {
+    val oversized = "a" * (SourceText.MaxUncompressedBytes + 1)
+    SourceText.prepare(oversized) match {
       case Left(SourceTextError.TooLarge(claimed)) =>
         expect.same(SourceText.MaxUncompressedBytes.toLong + 1, claimed)
       case other => failure(s"expected TooLarge, got $other")

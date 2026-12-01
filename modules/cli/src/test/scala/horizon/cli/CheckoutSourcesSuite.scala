@@ -212,6 +212,18 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test("a source file exceeding maxFileBytes is refused without reading it whole") {
+    checkout.use { case (repo, _) =>
+      for {
+        _      <- write(repo / "src" / "Big.java", "x" * 100)
+        lookup <- CheckoutSources
+                    .instance(repo, maxFileBytes = 50)
+                    .flatMap(_(metadata(repo.toNioPath.toUri.toString)))
+                    .flatMap(_.read("src/Big.java"))
+      } yield refused(lookup)
+    }
+  }
+
   pureTest("the summary names every file it could not fill") {
     val lines = IndexFill.describe(
       FillSummary(
