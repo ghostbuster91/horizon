@@ -181,4 +181,47 @@ object LspServerSuite extends SimpleIOSuite {
         expect.same(ExitCode.Success, code)
     }
   }
+
+  test("shutdown, exit, and immediate stdin EOF exits cleanly with 0") {
+    val frames = List(
+      s"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":$Initialize}""",
+      """{"jsonrpc":"2.0","id":2,"method":"shutdown"}""",
+      """{"jsonrpc":"2.0","method":"exit"}"""
+    )
+    // Wait for initialize + shutdown replies, then send exit and immediately close stdin.
+    for {
+      in   <- Queue.unbounded[IO, Option[String]]
+      out  <- Queue.unbounded[IO, Json]
+      input = fs2.Stream.fromQueueNoneTerminated(in).through(fs2.text.utf8.encode)
+      sink  = (bytes: fs2.Stream[IO, Byte]) =>
+               bytes.through(jsonrpclib.fs2.lsp.decodePayloads[IO]).foreach(p => out.offer(p.data))
+      server <- LspServer.serve(Api, input, sink).start
+      _      <- in.offer(Some(frame(frames(0))))
+      _      <- out.take.iterateUntil(_.hcursor.get[Int]("id").toOption.contains(1)).timeout(10.seconds)
+      _      <- in.offer(Some(frame(frames(1))))
+      _      <- out.take.iterateUntil(_.hcursor.get[Int]("id").toOption.contains(2)).timeout(10.seconds)
+      _      <- in.offer(Some(frame(frames(2))))
+      _      <- in.offer(None)
+      code   <- server.joinWithNever.timeout(10.seconds)
+    } yield expect.same(ExitCode.Success, code)
+  }
+
+  test("requests before initialize fail with -32002 and requests after shutdown fail with -32600") {
+    session { editor =>
+      for {
+        beforeInit <- editor.request(1, "workspace/symbol", """{"query":"Lib"}""")
+        _          <- editor.request(2, "initialize", Initialize)
+        _          <- editor.send("""{"jsonrpc":"2.0","id":3,"method":"shutdown"}""") *> editor.reply(3)
+        afterStop  <- editor.request(4, "workspace/symbol", """{"query":"Lib"}""")
+        _          <- editor.send("""{"jsonrpc":"2.0","method":"exit"}""")
+      } yield (beforeInit, afterStop)
+    }.map { case ((beforeInit, afterStop), code) =>
+      expect.same(Some(-32002), beforeInit.hcursor.downField("error").get[Int]("code").toOption) and
+        expect.same(
+          Some(-32600),
+          afterStop.hcursor.downField("error").get[Int]("code").toOption
+        ) and
+        expect.same(ExitCode.Success, code)
+    }
+  }
 }

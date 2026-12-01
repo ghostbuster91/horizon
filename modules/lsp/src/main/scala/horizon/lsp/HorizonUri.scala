@@ -27,12 +27,38 @@ object HorizonUri {
   def parse(raw: String): Option[HorizonUri] =
     raw match {
       case Shape(owner, name, sha, path) =>
-        val segments = path.split('/').toList.map(dec)
-        Option.when(segments.forall(s => s.nonEmpty && s != "." && s != ".."))(
-          HorizonUri(RepoSlug(dec(owner), dec(name)), sha.toLowerCase, segments.mkString("/"))
+        for {
+          decodedOwner <- dec(owner).filter(isSafeSegment)
+          decodedName  <- dec(name).filter(isSafeSegment)
+          segments     <- decodeSegments(path)
+        } yield HorizonUri(
+          RepoSlug(decodedOwner, decodedName),
+          sha.toLowerCase,
+          segments.mkString("/")
         )
       case _ => None
     }
 
-  private def dec(segment: String): String = URLDecoder.decode(segment.replace("+", "%2B"), UTF_8)
+  private def decodeSegments(path: String): Option[List[String]] = {
+    val raw = path.split("/", -1).toList
+    raw.foldRight(Option(List.empty[String])) { (seg, acc) =>
+      for {
+        tail    <- acc
+        decoded <- dec(seg).filter(isSafeSegment)
+      } yield decoded :: tail
+    }
+  }
+
+  /** Rejects empty segments, dot-segments, NUL bytes, and encoded path separators (`%2F`,
+    * `%5C`) that could smuggle traversal across `split('/')`.
+    */
+  private def isSafeSegment(segment: String): Boolean =
+    segment.nonEmpty &&
+      segment != "." &&
+      segment != ".." &&
+      !segment.exists(c => c == '/' || c == '\\' || c == '\u0000')
+
+  private def dec(segment: String): Option[String] =
+    try Some(URLDecoder.decode(segment.replace("+", "%2B"), UTF_8))
+    catch case _: IllegalArgumentException => None
 }

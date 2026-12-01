@@ -17,9 +17,14 @@ object PureSuite extends FunSuite {
   }
 
   test("malformed horizon: URIs are refused, path traversal included") {
+    val sha = "a" * 40
     expect.all(
       HorizonUri.parse("horizon://sbt/zinc/no-sha/x.scala").isEmpty,
-      HorizonUri.parse(s"horizon://sbt/zinc@${"a" * 40}/../x.scala").isEmpty,
+      HorizonUri.parse(s"horizon://sbt/zinc@$sha/../x.scala").isEmpty,
+      HorizonUri.parse(s"horizon://sbt/zinc@$sha/..%2F..%2Fetc%2Fpasswd").isEmpty,
+      HorizonUri.parse(s"horizon://sbt/zinc@$sha/bad%2").isEmpty,
+      HorizonUri.parse(s"horizon://sbt/zinc@$sha/bad%ZZ.scala").isEmpty,
+      HorizonUri.parse(s"horizon://sbt/zinc@$sha/trailing/").isEmpty,
       HorizonUri.parse("file:///tmp/x.scala").isEmpty
     )
   }

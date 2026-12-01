@@ -128,8 +128,10 @@ final class Navigator private (
         val doc = DocumentRef(workspace.slug, commit, path)
         (snapshotText(doc), bufferText(uri, workspace)).tupled.map {
           case (Some(indexed), Some(buffer)) =>
-            LineMap
-              .between(indexed.text, buffer)
+            val map =
+              if indexed.text.isEmpty then LineMap.identity
+              else LineMap.between(indexed.text, buffer)
+            map
               .toSnapshot(line)
               .map(Located(doc, _, character, Some(workspace)))
           case _ => None

@@ -70,6 +70,7 @@ object HorizonApi {
     * *files*, each with however many locations it holds.
     */
   private val PageSize: Int = 200
+  private val MaxPages: Int = 50
 
   def instance(client: Client[IO], base: Uri, token: Option[String]): HorizonApi[IO] =
     new HorizonApi[IO] {
@@ -155,7 +156,7 @@ object HorizonApi {
             )
           )
 
-        def loop(after: Option[String], acc: Vector[RemoteLocation]): IO[Drained] =
+        def loop(after: Option[String], pages: Int, acc: Vector[RemoteLocation]): IO[Drained] =
           run(query, base.add("after", after.asJson)).flatMap { data =>
             document(data).flatMap(at(_, field)) match {
               case None             => IO.pure(Drained(acc.toList, truncated = false))
@@ -167,16 +168,21 @@ object HorizonApi {
                   cursor <-
                     decode[Option[String]](connection.downField("pageInfo").downField("endCursor"))
                   all     = acc ++ nodes
+                  more    = hasNext && cursor.isDefined
                   result <-
-                    if all.size >= MaxLocations then
+                    if all.size > MaxLocations then
                       IO.pure(Drained(all.take(MaxLocations).toList, truncated = true))
-                    else if hasNext && cursor.isDefined then loop(cursor, all)
-                    else IO.pure(Drained(all.toList, truncated = false))
+                    else if all.size == MaxLocations then
+                      IO.pure(Drained(all.toList, truncated = more))
+                    else if more && nodes.nonEmpty && !after.contains(cursor.get) &&
+                      pages < MaxPages
+                    then loop(cursor, pages + 1, all)
+                    else IO.pure(Drained(all.toList, truncated = more))
                 } yield result
             }
           }
 
-        loop(None, Vector.empty)
+        loop(None, 1, Vector.empty)
       }
 
       def hover(doc: DocumentRef, line: Int, character: Int): IO[Option[HoverInfo]] =

@@ -10,7 +10,7 @@ import io.circe.{Codec, Decoder, Encoder, Json}
 import jsonrpclib.fs2.given
 import jsonrpclib.fs2.{CancelTemplate, FS2Channel}
 import jsonrpclib.smithy4sinterop.{ClientStub, ServerEndpoints}
-import jsonrpclib.{CallId, Message, ProtocolError}
+import jsonrpclib.{CallId, ErrorPayload, InputMessage, Message, OutputMessage, ProtocolError}
 import smithy4s.Nullable
 
 import horizon.client.WorkspaceRepo
@@ -49,19 +49,29 @@ object LspServer {
                       val in = input
                         .through(jsonrpclib.fs2.lsp.decodeMessages[IO])
                         .through(logUnreadable)
+                        // Apply document-sync and exit notifications synchronously in
+                        // arrival order before subsequent messages enter `FS2Channel`,
+                        // which otherwise supervises every notification concurrently
+                        // (causing didChange/didClose reordering and an exit-vs-EOF race).
+                        .evalFilter(handleOrderedNotifications(_, ready, exited, shutDown))
                         .through(channel.inputOrBounce)
                         .compile
                         .drain
+                        .flatMap(_ => exited.tryGet.map(_.getOrElse(ExitCode.Error)))
                       val out = channel.output
+                        .map(normalizeError)
                         .through(jsonrpclib.fs2.lsp.encodeMessages[IO])
                         .through(output)
                         .compile
                         .drain
                       // stdin closing without `exit` is the editor going away: an error
-                      // exit, as for an `exit` without `shutdown`.
+                      // exit, as for an `exit` without `shutdown`. When `exit` arrived
+                      // right before EOF, `exited` is already completed above with the
+                      // right code.
                       IO.race(IO.race(in, exited.get), out).map {
+                        case Left(Left(code))  => code
                         case Left(Right(code)) => code
-                        case _                 => ExitCode.Error
+                        case Right(_)          => ExitCode.Error
                       }
                     }
           } yield code
@@ -79,34 +89,59 @@ object LspServer {
   ): HorizonLanguageServer[IO] =
     new HorizonLanguageServer[IO] {
 
-      private def nav[A](use: Navigator => IO[A]): IO[A] = ready.get.flatMap(use)
+      private def nav[A](use: Navigator => IO[A]): IO[A] =
+        shutDown.get.flatMap {
+          case true  => IO.raiseError(LspError.InvalidRequest("server has been shut down"))
+          case false =>
+            ready.tryGet.flatMap {
+              case None            => IO.raiseError(LspError.ServerNotInitialized)
+              case Some(navigator) => use(navigator)
+            }
+        }
 
       private def show(kind: MessageType, message: String): IO[Unit] =
         client.windowShowMessage(ShowMessageParams(kind, message))
 
       def initializeOp(params: InitializeParams): IO[InitializeOpOutput] =
-        for {
-          repos     <- workspaceRoots(params).traverse(WorkspaceRepo.discover).map(_.flatten.distinct)
-          navigator <- Navigator.instance(api, repos, show(MessageType.WARNING, _))
-          _         <- ready.complete(navigator)
-        } yield InitializeOpOutput(
-          InitializeResult(
-            capabilities = ServerCapabilities(
-              textDocumentSync = Some(TextDocumentSyncUnion.case1(TextDocumentSyncKind.FULL)),
-              hoverProvider = Some(BooleanOrHoverOptions.case0(true)),
-              definitionProvider = Some(BooleanOrDefinitionOptions.case0(true)),
-              implementationProvider = Some(BooleanOrImplementationOptions.case0(true)),
-              referencesProvider = Some(BooleanOrReferenceOptions.case0(true)),
-              workspaceSymbolProvider = Some(BooleanOrWorkspaceSymbolOptions.case0(true))
-            ),
-            serverInfo = Some(ServerInfo(name = "horizon"))
-          )
-        )
+        shutDown.get.flatMap {
+          case true  => IO.raiseError(LspError.InvalidRequest("server has been shut down"))
+          case false =>
+            ready.tryGet.flatMap {
+              case Some(_) => IO.raiseError(LspError.InvalidRequest("server already initialized"))
+              case None    =>
+                for {
+                  repos <-
+                    workspaceRoots(params).traverse(WorkspaceRepo.discover).map(_.flatten.distinct)
+                  navigator <- Navigator.instance(api, repos, show(MessageType.WARNING, _))
+                  accepted  <- ready.complete(navigator)
+                  _         <- IO.raiseUnless(accepted)(
+                         LspError.InvalidRequest("server already initialized")
+                       )
+                } yield InitializeOpOutput(
+                  InitializeResult(
+                    capabilities = ServerCapabilities(
+                      textDocumentSync =
+                        Some(TextDocumentSyncUnion.case1(TextDocumentSyncKind.FULL)),
+                      hoverProvider = Some(BooleanOrHoverOptions.case0(true)),
+                      definitionProvider = Some(BooleanOrDefinitionOptions.case0(true)),
+                      implementationProvider = Some(BooleanOrImplementationOptions.case0(true)),
+                      referencesProvider = Some(BooleanOrReferenceOptions.case0(true)),
+                      workspaceSymbolProvider = Some(BooleanOrWorkspaceSymbolOptions.case0(true))
+                    ),
+                    serverInfo = Some(ServerInfo(name = "horizon"))
+                  )
+                )
+            }
+        }
 
       def initialized(params: InitializedParams): IO[Unit] = IO.unit
 
       // Nothing to flush; `exit` ends the session.
-      def shutdownOp(): IO[Unit] = shutDown.set(true)
+      def shutdownOp(): IO[Unit] =
+        shutDown.getAndSet(true).flatMap {
+          case true  => IO.raiseError(LspError.InvalidRequest("server already shut down"))
+          case false => IO.unit
+        }
 
       // LSP: exit with 0 after `shutdown`, 1 without.
       def exit(): IO[Unit] =
@@ -170,6 +205,88 @@ object LspServer {
           )
         )
     }
+
+  private val ServerNotInitializedPrefix = "LSP_NOT_INITIALIZED:"
+  private val InvalidRequestPrefix       = "LSP_INVALID_REQUEST:"
+
+  private object LspError {
+    val ServerNotInitialized: RuntimeException =
+      RuntimeException(s"$ServerNotInitializedPrefix server not initialized")
+    def InvalidRequest(detail: String): RuntimeException =
+      RuntimeException(s"$InvalidRequestPrefix $detail")
+  }
+
+  /** Handles `exit` and document-sync notifications inline on the input stream so they run
+    * strictly in wire order and never race stdin EOF or each other; returns `false` when
+    * handled so `FS2Channel` does not run them a second time.
+    */
+  private def handleOrderedNotifications(
+      entry: Either[ProtocolError, Message],
+      ready: Deferred[IO, Navigator],
+      exited: Deferred[IO, ExitCode],
+      shutDown: Ref[IO, Boolean]
+  ): IO[Boolean] = entry match {
+    case Right(InputMessage.NotificationMessage("exit", _)) =>
+      shutDown.get
+        .flatMap(clean => exited.complete(if clean then ExitCode.Success else ExitCode.Error))
+        .as(false)
+    case Right(InputMessage.NotificationMessage("textDocument/didOpen", payload)) =>
+      val c = payload.data.hcursor.downField("textDocument")
+      (c.get[String]("uri"), c.get[String]("text")).tupled match {
+        case Right((uri, text)) =>
+          ready.tryGet.flatMap(_.traverse_(_.opened(uri, text))).as(false)
+        case Left(err) =>
+          Console[IO]
+            .errorln(s"horizon lsp: ignoring malformed didOpen: ${err.getMessage}")
+            .as(false)
+      }
+    case Right(InputMessage.NotificationMessage("textDocument/didChange", payload)) =>
+      val c    = payload.data.hcursor
+      val uri  = c.downField("textDocument").get[String]("uri")
+      val text = c
+        .downField("contentChanges")
+        .as[List[Json]]
+        .map(_.lastOption.flatMap(_.hcursor.get[String]("text").toOption))
+      (uri, text).tupled match {
+        case Right((u, Some(t))) =>
+          ready.tryGet.flatMap(_.traverse_(_.changed(u, t))).as(false)
+        case Right((_, None)) => IO.pure(false)
+        case Left(err)        =>
+          Console[IO]
+            .errorln(s"horizon lsp: ignoring malformed didChange: ${err.getMessage}")
+            .as(false)
+      }
+    case Right(InputMessage.NotificationMessage("textDocument/didClose", payload)) =>
+      payload.data.hcursor.downField("textDocument").get[String]("uri") match {
+        case Right(uri) =>
+          ready.tryGet.flatMap(_.traverse_(_.closed(uri))).as(false)
+        case Left(err) =>
+          Console[IO]
+            .errorln(s"horizon lsp: ignoring malformed didClose: ${err.getMessage}")
+            .as(false)
+      }
+    case _ => IO.pure(true)
+  }
+
+  /** Translates jsonrpclib's catch-all `code = 0` error payloads into standard LSP /
+    * JSON-RPC error codes (`-32002`, `-32600`, `-32603`).
+    */
+  private def normalizeError(message: Message): Message = message match {
+    case OutputMessage.ErrorMessage(callId, ErrorPayload(0, detail, data)) =>
+      val stripped = detail.stripPrefix("ServerInternalError: ")
+      if stripped.startsWith(ServerNotInitializedPrefix) then
+        OutputMessage.ErrorMessage(
+          callId,
+          ErrorPayload(-32002, stripped.stripPrefix(ServerNotInitializedPrefix).trim, data)
+        )
+      else if stripped.startsWith(InvalidRequestPrefix) then
+        OutputMessage.ErrorMessage(
+          callId,
+          ErrorPayload(-32600, stripped.stripPrefix(InvalidRequestPrefix).trim, data)
+        )
+      else OutputMessage.ErrorMessage(callId, ErrorPayload(-32603, stripped, data))
+    case other => other
+  }
 
   /** LSP's `$/cancelRequest { id }`: jsonrpclib cancels the fiber answering `id`. */
   private final case class CancelParams(id: CallId)

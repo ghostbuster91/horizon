@@ -22,11 +22,19 @@ local config = vim.deepcopy(defaults)
 
 local function horizon_client()
   local clients = (vim.lsp.get_clients or vim.lsp.get_active_clients)({ name = "horizon" })
-  return clients[1]
+  for _, client in ipairs(clients) do
+    if not client:is_stopped() then
+      return client
+    end
+  end
+  return nil
 end
 
 local function git_root(bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then
+    return nil
+  end
   local found = vim.fs.find(".git", { upward = true, path = vim.fs.dirname(name) })[1]
   return found and vim.fs.dirname(found) or nil
 end
@@ -68,10 +76,14 @@ local function read_remote(bufnr, uri)
   if lines[#lines] == "" then
     table.remove(lines)
   end
-  vim.bo[bufnr].modifiable = true
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  for i, line in ipairs(lines) do
+    lines[i] = line:gsub("\r$", "")
+  end
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].swapfile = false
+  vim.bo[bufnr].modifiable = true
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.bo[bufnr].modified = false
   vim.bo[bufnr].modifiable = false
   vim.bo[bufnr].readonly = true
   local language_id = response.result.languageId
