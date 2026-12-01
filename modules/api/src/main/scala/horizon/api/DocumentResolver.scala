@@ -3,9 +3,9 @@ package horizon.api
 import cats.effect.IO
 import zio.query.ZQuery
 
+import horizon.api.datasources.{DocumentBlobRequest, DocumentTextRequest}
 import horizon.db.{DocumentId, SnapshotId}
-import horizon.objects.ObjectUri
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
+import horizon.occurrence.OccurrenceBlobContents
 import horizon.scip.index.ScipOccurrence
 import horizon.scip.{RepoId, ScipSymbol}
 
@@ -61,7 +61,7 @@ object DocumentResolver {
     Document(
       path = handle.relativePath,
       language = handle.language,
-      text = ZQuery.fromZIO(Bridge.task(loadText(handle, env))(using env.resources.ioRuntime)),
+      text = textQuery(handle, env),
       occurrences = args => occurrencesQuery(handle, args, env),
       symbol = args => withSymbolAt(handle, env, args.line, args.character)(ZQuery.succeed(_)),
       hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),
@@ -94,39 +94,29 @@ object DocumentResolver {
   /** The text `horizon upload` sent with the index (ADR 0014), or empty when it sent none
     * for this file, which the snapshot records as a `missing_source_text` warning.
     */
-  private def loadText(handle: DocumentHandle, env: Env): IO[String] =
+  private def textQuery(
+      handle: DocumentHandle,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, String] =
     handle.sourceUri match {
-      case None      => IO.pure("")
+      case None      => ZQuery.succeed("")
       case Some(uri) =>
-        for {
-          parsed <-
-            IO.fromEither(ObjectUri.parse(uri).left.map(e => IllegalStateException(e.message)))
-          bytes <- env.resources.objects.get(parsed)
-          text  <- IO.fromEither(
-                    SourceText.decode(bytes).left.map(e => IllegalStateException(e.message))
-                  )
-        } yield text
-    }
-
-  private def loadBlob(handle: DocumentHandle, env: Env): IO[Option[OccurrenceBlobContents]] =
-    handle.occurrenceBlobUri match {
-      case None      => IO.pure(None)
-      case Some(uri) =>
-        for {
-          parsed <-
-            IO.fromEither(ObjectUri.parse(uri).left.map(e => IllegalStateException(e.message)))
-          bytes   <- env.resources.objects.get(parsed)
-          decoded <- IO.fromEither(
-                       OccurrenceBlob.decode(bytes).left.map(e => IllegalStateException(e.toString))
-                     )
-        } yield Some(decoded)
+        ViewerContext.access.flatMap(access =>
+          env.documentTextDataSource.query(DocumentTextRequest(uri, access))
+        )
     }
 
   private def blobQuery(
       handle: DocumentHandle,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[OccurrenceBlobContents]] =
-    ZQuery.fromZIO(Bridge.task(loadBlob(handle, env))(using env.resources.ioRuntime))
+    handle.occurrenceBlobUri match {
+      case None      => ZQuery.succeed(None)
+      case Some(uri) =>
+        ViewerContext.access.flatMap(access =>
+          env.documentBlobDataSource.query(DocumentBlobRequest(uri, access))
+        )
+    }
 
   /** The occurrences on `[startLine, endLine]`. A document with no blob (a `release`
     * snapshot keeps definitions only, spec §3) answers with its definitions, which Postgres

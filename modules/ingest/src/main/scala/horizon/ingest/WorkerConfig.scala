@@ -78,7 +78,7 @@ object WorkerConfig {
       // One session per job doing a long transaction (spec §4): a handful of concurrent
       // jobs is the realistic ceiling for one worker process, unlike the API's many
       // short-lived queries.
-      DbConfig.fromEnv(defaultMaxSessions = 4),
+      DbConfig.fromEnv(defaultMaxSessions = 4, defaultReadTimeout = 5.minutes),
       S3Config.fromEnv,
       env("HORIZON_S3_PROVISION_BUCKET").as[Boolean].default(true),
       env("HORIZON_WORKER_ID"),

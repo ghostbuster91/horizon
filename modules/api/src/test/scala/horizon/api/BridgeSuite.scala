@@ -25,6 +25,22 @@ object BridgeSuite extends SimpleIOSuite {
     } yield expect(outcome.isCanceled)
   }
 
+  test("interrupting a ZIO fiber cancels the bridged IO and awaits its finalizer") {
+    for {
+      started   <- Deferred[IO, Unit]
+      finalized <- Deferred[IO, Unit]
+      task       = Bridge.task(started.complete(()) *> IO.never.onCancel(finalized.complete(()).void))
+      _         <- Bridge.toIO(
+             for {
+               fiber <- task.fork
+               _     <- Bridge.task(started.get.timeout(5.seconds))
+               _     <- fiber.interrupt
+             } yield ()
+           )
+      done <- finalized.tryGet
+    } yield expect(done.isDefined)
+  }
+
   test("a failed ZIO task fails the IO with the same error") {
     Bridge
       .toIO(ZIO.fail(RuntimeException("boom")))

@@ -4,6 +4,8 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 
+import scala.concurrent.duration.*
+
 import cats.syntax.all.*
 import ciris.*
 
@@ -64,7 +66,12 @@ final case class DbConfig(
       * queries. They are the same binary in two roles (spec §4), so the roles configure
       * this differently rather than sharing a number.
       */
-    maxSessions: Int = 10
+    maxSessions: Int = 10,
+    /** Upper bound on waiting for a Postgres TCP socket read. Without one, a silently
+      * dropped idle connection (RDS failover, NAT timeout) hangs Skunk's read and
+      * uncancelable session recycler indefinitely.
+      */
+    readTimeout: FiniteDuration = 60.seconds
 ) {
 
   /** The same [[tls]] as Skunk gets, in pgjdbc's terms. Without a root certificate,
@@ -97,7 +104,10 @@ object DbConfig {
     * A setting that would be ignored is refused instead (a root certificate with TLS off, a
     * password with IAM authentication), because whoever set it expected it to be used.
     */
-  def fromEnv(defaultMaxSessions: Int): ConfigValue[Effect, DbConfig] =
+  def fromEnv(
+      defaultMaxSessions: Int,
+      defaultReadTimeout: FiniteDuration = 60.seconds
+  ): ConfigValue[Effect, DbConfig] =
     (
       env("HORIZON_DB_HOST").default("localhost"),
       env("HORIZON_DB_PORT").as[Int].default(5432),
@@ -105,8 +115,9 @@ object DbConfig {
       env("HORIZON_DB_USER").default("horizon"),
       authFromEnv,
       tlsFromEnv,
-      env("HORIZON_DB_MAX_SESSIONS").as[Int].default(defaultMaxSessions)
-    ).parTupled.flatMap { case (host, port, database, user, auth, tls, maxSessions) =>
+      env("HORIZON_DB_MAX_SESSIONS").as[Int].default(defaultMaxSessions),
+      env("HORIZON_DB_READ_TIMEOUT").as[FiniteDuration].default(defaultReadTimeout)
+    ).parTupled.flatMap { case (host, port, database, user, auth, tls, maxSessions, readTimeout) =>
       (auth, tls) match {
         case (DbAuth.Iam(_), DbTls.Disabled) =>
           ConfigValue.failed(
@@ -114,7 +125,18 @@ object DbConfig {
               "HORIZON_DB_AUTH is iam, which needs TLS, but HORIZON_DB_SSL_MODE is disable"
             )
           )
-        case _ => ConfigValue.default(DbConfig(host, port, database, user, auth, tls, maxSessions))
+        case _ if maxSessions <= 0 =>
+          ConfigValue.failed(
+            ConfigError(s"HORIZON_DB_MAX_SESSIONS must be > 0, got $maxSessions")
+          )
+        case _ if readTimeout <= Duration.Zero =>
+          ConfigValue.failed(
+            ConfigError(s"HORIZON_DB_READ_TIMEOUT must be > 0, got $readTimeout")
+          )
+        case _ =>
+          ConfigValue.default(
+            DbConfig(host, port, database, user, auth, tls, maxSessions, readTimeout)
+          )
       }
     }
 

@@ -48,7 +48,8 @@ object GraphQLApi {
   private val CiAllowedRootFields: Set[String] =
     Set("createIndexUpload", "finalizeIndexUpload", "ingestJob")
 
-  private def fieldCost(field: Field): Double = 1.0
+  private def fieldCost(field: Field): Double =
+    if field.name == "text" then 50.0 else 1.0
 
   def build(
       env: Env,

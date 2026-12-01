@@ -1,6 +1,7 @@
 package horizon.db
 
 import cats.effect.{IO, Resource}
+import fs2.io.net.SocketOption
 import org.typelevel.otel4s.metrics.Meter
 import org.typelevel.otel4s.trace.Tracer
 import skunk.Session
@@ -53,6 +54,8 @@ object Sessions {
         .withPort(config.port)
         .withDatabase(config.database)
         .withSSL(ssl)
+        .withSocketOptions(List(SocketOption.noDelay(true), SocketOption.keepAlive(true)))
+        .withReadTimeout(config.readTimeout)
         .withCredentials(passwords.next.map(Session.Credentials(config.user, _)))
     }
 }

@@ -4,7 +4,9 @@ import zio.query.DataSource
 
 import horizon.api.datasources.{
   DefinitionRequest,
+  DocumentBlobRequest,
   DocumentMetaRequest,
+  DocumentTextRequest,
   SymbolDefinitionsRequest,
   SymbolImplementationsRequest,
   SymbolMetaRequest,
@@ -23,6 +25,8 @@ final case class Env(
     symbolMetaDataSource: DataSource[Any, SymbolMetaRequest],
     definitionDataSource: DataSource[Any, DefinitionRequest],
     documentMetaDataSource: DataSource[Any, DocumentMetaRequest],
+    documentTextDataSource: DataSource[Any, DocumentTextRequest],
+    documentBlobDataSource: DataSource[Any, DocumentBlobRequest],
     symbolDefinitionsDataSource: DataSource[Any, SymbolDefinitionsRequest],
     symbolRelationshipsDataSource: DataSource[Any, SymbolRelationshipsRequest],
     symbolReferencesDataSource: DataSource[Any, SymbolReferencesRequest],
@@ -37,6 +41,8 @@ object Env {
       horizon.api.datasources.SymbolMetaDataSource.live(resources.pool),
       horizon.api.datasources.DefinitionDataSource.live(resources.pool),
       horizon.api.datasources.DocumentMetaDataSource.live(resources.pool),
+      horizon.api.datasources.DocumentTextDataSource.live(resources.objects),
+      horizon.api.datasources.DocumentBlobDataSource.live(resources.objects),
       horizon.api.datasources.SymbolDefinitionsDataSource.live(resources.pool),
       horizon.api.datasources.SymbolRelationshipsDataSource.live(resources.pool),
       horizon.api.datasources.SymbolReferencesDataSource.live(resources.pool),
