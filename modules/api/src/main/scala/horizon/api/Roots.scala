@@ -125,7 +125,11 @@ object Roots {
                        FROM symbol_document sd
                        JOIN snapshot s ON s.id = sd.snapshot_id
                        JOIN repo r ON r.id = s.repo_id
-                      WHERE sd.symbol_id = sym.id
+                      -- `symbol_document` has no index on `symbol_id` alone; include the
+                      -- denormalized `symbol_key` so Postgres probes `symbol_document_by_key`
+                      -- instead of sequentially scanning all 16 partitions.
+                      WHERE sd.symbol_key = sym.symbol_key
+                        AND sd.symbol_id = sym.id
                         AND s.status = 'ready'
                         AND ${RepoAccess.visible("r")}
                    )
