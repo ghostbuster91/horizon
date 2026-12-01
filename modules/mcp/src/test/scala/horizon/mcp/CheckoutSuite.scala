@@ -15,11 +15,15 @@ import horizon.client.RepoSlug
 object CheckoutSuite extends SimpleIOSuite {
 
   test("a checkout names its origin, walks HEAD's first parents and reads only its own files") {
-    fs2.io.file.Files[IO].tempDirectory.use { dir =>
+    fs2.io.file.Files[IO].tempDirectory.use { parent =>
       for {
         commits <- IO.blocking {
-                     val root = dir.toNioPath.toRealPath()
-                     val git  = Git.init().setDirectory(root.toFile).setInitialBranch("main").call()
+                     val base    = parent.toNioPath.toRealPath()
+                     val root    = base.resolve("repo")
+                     val outside = base.resolve("outside-secret.txt")
+                     JFiles.createDirectories(root)
+                     JFiles.writeString(outside, "secret\n", UTF_8)
+                     val git = Git.init().setDirectory(root.toFile).setInitialBranch("main").call()
                      try {
                        val config = git.getRepository.getConfig
                        config.setString(
@@ -44,20 +48,32 @@ object CheckoutSuite extends SimpleIOSuite {
                        val first  = commit("one\n")
                        val second = commit("two\n")
                        JFiles.writeString(root.resolve("src/Main.java"), "uncommitted\n", UTF_8)
+                       JFiles.createSymbolicLink(root.resolve("src/LinkOutside.java"), outside)
+                       JFiles.createSymbolicLink(
+                         root.resolve("src/LinkGit.java"),
+                         root.resolve(".git/config")
+                       )
                        List(second, first)
                      } finally git.close()
                    }
-        found     <- Checkout.discover(dir.toNioPath.resolve("src"))
+        found     <- Checkout.discover(parent.toNioPath.resolve("repo/src"))
         local     <- IO.fromOption(found)(AssertionError("no checkout found"))
         ancestry  <- local.ancestry
         main      <- local.read("src/Main.java")
         missing   <- local.read("src/Gone.java")
         escaped   <- local.read("../outside.txt")
+        symlink   <- local.read("src/LinkOutside.java")
+        gitDirect <- local.read(".git/config")
+        gitLink   <- local.read("src/LinkGit.java")
+        nulPath   <- local.read("src/Main\u0000.java")
         directory <- local.read("src")
       } yield expect.same(RepoSlug("acme", "billing"), local.repository) and
         expect.same(commits, ancestry) and
         expect.same(Some("uncommitted\n"), main) and
-        expect.same((None, None, None), (missing, escaped, directory))
+        expect.same(
+          (None, None, None, None, None, None, None),
+          (missing, escaped, symlink, gitDirect, gitLink, nulPath, directory)
+        )
     }
   }
 

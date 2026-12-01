@@ -23,4 +23,14 @@ object PureSuite extends FunSuite {
       HorizonUri.parse("file:///tmp/x.scala").isEmpty
     )
   }
+
+  test("Navigator.languageId sanitizes extensionless paths and unsafe server values") {
+    expect.all(
+      Navigator.languageId("src/Foo.scala", None) == "scala",
+      Navigator.languageId("src/Makefile", None) == "plaintext",
+      Navigator.languageId("src/Foo.java", Some("../evil")) == "plaintext",
+      Navigator.languageId("src/Foo.java", Some("foo/bar")) == "plaintext",
+      Navigator.languageId("src/Foo.cpp", Some("c++")) == "c++"
+    )
+  }
 }

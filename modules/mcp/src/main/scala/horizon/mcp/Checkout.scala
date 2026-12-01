@@ -1,8 +1,9 @@
 package horizon.mcp
 
-import java.nio.file.Path as JPath
+import java.nio.file.{InvalidPathException, Path as JPath}
 
 import cats.effect.IO
+import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 
 import horizon.client.{RepoSlug, WorkspaceRepo}
@@ -38,15 +39,28 @@ object Checkout {
 
       def ancestry: IO[List[String]] = WorkspaceRepo.headAncestry(workspace)
 
-      def read(path: String): IO[Option[String]] = {
-        val file = workspace.root.resolve(path.stripPrefix("/")).normalize
-        if !file.startsWith(workspace.root) then IO.pure(None)
-        else {
-          val onDisk = Path.fromNioPath(file)
-          Files[IO]
-            .isRegularFile(onDisk)
-            .ifM(Files[IO].readUtf8(onDisk).compile.string.map(Some(_)), IO.pure(None))
+      def read(path: String): IO[Option[String]] =
+        Either.catchOnly[InvalidPathException](
+          workspace.root.resolve(path.stripPrefix("/")).normalize
+        ) match {
+          case Left(_)                                         => IO.pure(None)
+          case Right(file) if !file.startsWith(workspace.root) => IO.pure(None)
+          case Right(file)                                     =>
+            val rootPath      = Path.fromNioPath(workspace.root)
+            val candidatePath = Path.fromNioPath(file)
+            (Files[IO].realPath(rootPath), Files[IO].realPath(candidatePath))
+              .flatMapN { (realRoot, realFile) =>
+                val inGit = realRoot.relativize(realFile).names.exists(_.toString == ".git")
+                if !realFile.startsWith(realRoot) || inGit then IO.pure(None)
+                else
+                  Files[IO]
+                    .isRegularFile(realFile)
+                    .ifM(
+                      Files[IO].readUtf8(realFile).compile.string.map(Some(_)),
+                      IO.pure(None)
+                    )
+              }
+              .handleError(_ => None)
         }
-      }
     }
 }

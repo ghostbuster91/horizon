@@ -126,7 +126,7 @@ final class Navigator private (
       case None         => IO.pure(None)
       case Some(commit) =>
         val doc = DocumentRef(workspace.slug, commit, path)
-        (snapshotText(doc), bufferText(uri)).tupled.map {
+        (snapshotText(doc), bufferText(uri, workspace)).tupled.map {
           case (Some(indexed), Some(buffer)) =>
             LineMap
               .between(indexed.text, buffer)
@@ -137,19 +137,29 @@ final class Navigator private (
     }
 
   /** The open buffer, or the file on disk for a request about a file the editor has not
-    * opened (a reference list's entry, say).
+    * opened (a reference list's entry, say). Symlinks resolving outside the workspace or
+    * into `.git` are refused.
     */
-  private def bufferText(uri: String): IO[Option[String]] =
+  private def bufferText(uri: String, workspace: WorkspaceRepo): IO[Option[String]] =
     buffers.get.map(_.get(uri)).flatMap {
       case some @ Some(_) => IO.pure(some)
       case None           =>
         Navigator.filePath(uri).flatTraverse { file =>
-          fs2.io.file
-            .Files[IO]
-            .readUtf8(fs2.io.file.Path.fromNioPath(file))
-            .compile
-            .string
-            .map(Option(_))
+          val rootPath      = fs2.io.file.Path.fromNioPath(workspace.root)
+          val candidatePath = fs2.io.file.Path.fromNioPath(file)
+          (fs2.io.file.Files[IO].realPath(rootPath), fs2.io.file.Files[IO].realPath(candidatePath))
+            .flatMapN { (realRoot, realFile) =>
+              val inGit = realRoot.relativize(realFile).names.exists(_.toString == ".git")
+              if !realFile.startsWith(realRoot) || inGit then IO.pure(None)
+              else
+                fs2.io.file
+                  .Files[IO]
+                  .isRegularFile(realFile)
+                  .ifM(
+                    fs2.io.file.Files[IO].readUtf8(realFile).compile.string.map(Option(_)),
+                    IO.pure(None)
+                  )
+            }
             .handleError(_ => None)
         }
     }
@@ -226,14 +236,24 @@ object Navigator {
       .filter(u => Option(u.getScheme).contains("file"))
       .flatMap(u => Either.catchNonFatal(Paths.get(u).toAbsolutePath.normalize).toOption)
 
-  /** An LSP language id: the index's own language name when it has one, else by extension. */
-  def languageId(path: String, indexed: Option[String]): String =
-    indexed.map(_.toLowerCase).filter(_.nonEmpty).getOrElse {
-      path.substring(path.lastIndexOf('.') + 1).toLowerCase match {
+  private val SafeLanguageId = "^[a-zA-Z0-9_+-]+$".r
+
+  /** An LSP language id: the index's own language name when it has one, else by extension,
+    * restricted to safe identifier characters (no path separators or dots that could
+    * traverse editor filetype scripts).
+    */
+  def languageId(path: String, indexed: Option[String]): String = {
+    val raw = indexed.map(_.toLowerCase).filter(_.nonEmpty).getOrElse {
+      val fileName = path.substring(path.lastIndexOf('/') + 1)
+      val dot      = fileName.lastIndexOf('.')
+      val ext      = if dot > 0 then fileName.substring(dot + 1).toLowerCase else ""
+      ext match {
         case "scala" | "sbt" | "sc" => "scala"
         case "java"                 => "java"
         case "kt" | "kts"           => "kotlin"
         case other                  => other
       }
     }
+    if SafeLanguageId.matches(raw) then raw else "plaintext"
+  }
 }

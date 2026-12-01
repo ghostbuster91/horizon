@@ -74,7 +74,10 @@ local function read_remote(bufnr, uri)
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].modifiable = false
   vim.bo[bufnr].readonly = true
-  vim.bo[bufnr].filetype = response.result.languageId
+  local language_id = response.result.languageId
+  if type(language_id) == "string" and language_id:match("^[%w_%+%-]+$") then
+    vim.bo[bufnr].filetype = language_id
+  end
   vim.lsp.buf_attach_client(bufnr, client.id)
 end
 
