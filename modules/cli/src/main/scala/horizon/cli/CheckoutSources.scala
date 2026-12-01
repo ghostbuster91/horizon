@@ -2,6 +2,7 @@ package horizon.cli
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.{AccessDeniedException, InvalidPathException, NoSuchFileException}
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -36,10 +37,17 @@ object CheckoutSources {
   def instance(sourceRoot: Path): IO[ScipMetadata => IO[SourceTexts[IO]]] =
     Files[IO]
       .realPath(sourceRoot)
-      .adaptError { case _: java.nio.file.NoSuchFileException =>
+      .adaptError { case _: NoSuchFileException =>
         CliException(s"--source-root does not exist: $sourceRoot")
       }
-      .map(root => metadata => forProjectRoot(root, metadata.projectRoot))
+      .flatMap { root =>
+        Files[IO].isDirectory(root).flatMap {
+          case true =>
+            IO.pure((metadata: ScipMetadata) => forProjectRoot(root, metadata.projectRoot))
+          case false =>
+            IO.raiseError(CliException(s"--source-root is not a directory: $sourceRoot"))
+        }
+      }
 
   /** The top level of the git repository containing the working directory, or the
     * working directory itself when it is in none. `.git` may be a directory or, in a
@@ -59,8 +67,9 @@ object CheckoutSources {
     fileUri(projectRoot) match {
       case Left(reason) => IO.pure(refusingAll(reason))
       case Right(path)  =>
-        Files[IO].isDirectory(path).map { exists =>
-          Checkout(root, if exists then path else root)
+        Files[IO].isDirectory(path).flatMap {
+          case true  => Files[IO].realPath(path).map(Checkout(root, _))
+          case false => IO.pure(Checkout(root, root))
         }
     }
 
@@ -77,30 +86,55 @@ object CheckoutSources {
 
   private final case class Checkout(root: Path, base: Path) extends SourceTexts[IO] {
 
-    override def read(relativePath: String): IO[SourceLookup] = {
-      val relative = Path(relativePath)
-      if relative.isAbsolute then IO.pure(SourceLookup.Refused("absolute path"))
-      else {
-        val candidate = (base / relative).normalize
-        Files[IO].exists(candidate).flatMap {
-          case false => IO.pure(SourceLookup.Missing)
-          case true  =>
-            Files[IO].realPath(candidate).flatMap { real =>
-              if !real.startsWith(root) then
-                IO.pure(SourceLookup.Refused(s"resolves outside the source root $root"))
-              else
-                Files[IO].isRegularFile(real).flatMap {
-                  case false => IO.pure(SourceLookup.Refused("not a regular file"))
-                  case true  =>
-                    Files[IO]
-                      .readAll(real)
-                      .compile
-                      .to(Array)
-                      .map(bytes => SourceLookup.Found(String(bytes, StandardCharsets.UTF_8)))
-                }
+    override def read(relativePath: String): IO[SourceLookup] =
+      parsePath(relativePath) match {
+        case Left(reason)                           => IO.pure(SourceLookup.Refused(reason))
+        case Right(relative) if relative.isAbsolute =>
+          IO.pure(SourceLookup.Refused("absolute path"))
+        case Right(relative) =>
+          val candidate = (base / relative).normalize
+          // Check lexical confinement before touching the filesystem so paths outside
+          // `root` are always refused without revealing whether the target exists.
+          if !candidate.startsWith(root) then
+            IO.pure(SourceLookup.Refused(s"resolves outside the source root $root"))
+          else if containsGitSegment(root, candidate) then
+            IO.pure(SourceLookup.Refused("inside .git metadata"))
+          else readConfined(candidate)
+      }
+
+    private def readConfined(candidate: Path): IO[SourceLookup] =
+      Files[IO]
+        .realPath(candidate)
+        .flatMap { real =>
+          if !real.startsWith(root) then
+            IO.pure(SourceLookup.Refused(s"resolves outside the source root $root"))
+          else if containsGitSegment(root, real) then
+            IO.pure(SourceLookup.Refused("inside .git metadata"))
+          else
+            Files[IO].isRegularFile(real).flatMap {
+              case false => IO.pure(SourceLookup.Refused("not a regular file"))
+              case true  =>
+                Files[IO]
+                  .readAll(real)
+                  .compile
+                  .to(Array)
+                  .map(bytes => SourceLookup.Found(String(bytes, StandardCharsets.UTF_8)))
             }
         }
-      }
-    }
+        .recover {
+          case _: NoSuchFileException   => SourceLookup.Missing
+          case _: AccessDeniedException => SourceLookup.Refused("permission denied")
+        }
+
+    private def parsePath(raw: String): Either[String, Path] =
+      Either
+        .catchOnly[InvalidPathException](Path(raw))
+        .leftMap(_ => "invalid path")
+
+    /** Refuses `.git` (e.g. `.git/config`, where `actions/checkout` persists `GITHUB_TOKEN`)
+      * anywhere under the source root, including submodule `.git` entries and symlinks.
+      */
+    private def containsGitSegment(root: Path, target: Path): Boolean =
+      root.relativize(target).names.exists(_.toString == ".git")
   }
 }

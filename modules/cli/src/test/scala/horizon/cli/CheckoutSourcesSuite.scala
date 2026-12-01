@@ -30,9 +30,39 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
-  test("dot-dot out of the source root is refused, even when the target exists") {
+  test("dot-dot out of the source root is refused, even when the target exists or does not") {
     checkout.use { case (repo, outside) =>
-      lookup(repo, repo, s"../${outside.fileName}/secret.txt").map(refused)
+      for {
+        existing <- lookup(repo, repo, s"../${outside.fileName}/secret.txt")
+        missing  <- lookup(repo, repo, s"../${outside.fileName}/does-not-exist.txt")
+      } yield refused(existing) and refused(missing)
+    }
+  }
+
+  test("files inside .git (direct or via symlink) are refused") {
+    checkout.use { case (repo, _) =>
+      for {
+        _      <- Files[IO].createDirectories(repo / ".git")
+        _      <- write(repo / ".git" / "config", "[http]\n\textraheader = AUTHORIZATION: basic xxx\n")
+        _      <- Files[IO].createSymbolicLink(repo / "src" / "GitConfig.java", repo / ".git" / "config")
+        direct <- lookup(repo, repo, ".git/config")
+        link   <- lookup(repo, repo, "src/GitConfig.java")
+      } yield refused(direct) and refused(link)
+    }
+  }
+
+  test("an invalid path (e.g. containing NUL) is refused rather than crashing") {
+    checkout.use { case (repo, _) =>
+      lookup(repo, repo, "src/A\u0000.java").map(refused)
+    }
+  }
+
+  test("a source root that is a regular file fails the upload") {
+    checkout.use { case (repo, _) =>
+      CheckoutSources.instance(repo / "src" / "A.java").attempt.map {
+        case Left(CliException(message)) => expect(message.contains("not a directory"))
+        case other                       => failure(s"expected a CliException, got $other")
+      }
     }
   }
 
