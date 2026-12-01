@@ -45,14 +45,16 @@ extension (objects: ObjectStore[IO]) {
 final class ObservingObjectStore(
     underlying: ObjectStore[IO],
     onPut: String => IO[Unit] = _ => IO.unit,
-    onRead: ObjectUri => IO[Unit] = _ => IO.unit
+    onRead: ObjectUri => IO[Unit] = _ => IO.unit,
+    onStat: String => IO[Unit] = _ => IO.unit
 ) extends ObjectStore[IO] {
   override def put(key: String, bytes: ByteVector): IO[ObjectUri] =
     onPut(key) *> underlying.put(key, bytes)
   override def get(uri: ObjectUri): IO[ByteVector]    = underlying.get(uri)
   override def read(uri: ObjectUri): Stream[IO, Byte] =
     Stream.exec(onRead(uri)) ++ underlying.read(uri)
-  override def stat(key: String): IO[Option[StoredObject]]                             = underlying.stat(key)
+  override def stat(key: String): IO[Option[StoredObject]] =
+    onStat(key) *> underlying.stat(key)
   override def presignPut(key: String, expiresIn: FiniteDuration): IO[PresignedUpload] =
     underlying.presignPut(key, expiresIn)
   override def deletePrefix(prefix: String): IO[Int] = underlying.deletePrefix(prefix)

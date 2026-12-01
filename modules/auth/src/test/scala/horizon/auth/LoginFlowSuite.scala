@@ -1,6 +1,6 @@
 package horizon.auth
 
-import cats.effect.IO
+import cats.effect.{IO, Ref, Resource}
 import weaver.SimpleIOSuite
 
 /** End-to-end through [[LoginFlow]], against a real database and a hand-written
@@ -33,7 +33,7 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("start persists the attempt and returns an authorize URL carrying the state") {
     val harness = AuthHarness.create("login_flow_start")
     harness.withSession { session =>
-      val flow = LoginFlow.instance(stubOAuth(), session, harness.cipher)
+      val flow = LoginFlow.instance(stubOAuth(), Resource.pure(session), harness.cipher)
       flow.start.map(url =>
         expect(url.renderString.startsWith("https://ghe.example.com/authorize?state="))
       )
@@ -43,7 +43,12 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("completing a valid callback issues a session for the GHE viewer") {
     val harness = AuthHarness.create("login_flow_happy")
     harness.withSession { session =>
-      val flow = LoginFlow.instance(stubOAuth(acceptCode = "good-code"), session, harness.cipher)
+      val flow =
+        LoginFlow.instance(
+          stubOAuth(acceptCode = "good-code"),
+          Resource.pure(session),
+          harness.cipher
+        )
       for {
         url       <- flow.start
         state      = url.params("state")
@@ -62,7 +67,7 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("completing with the wrong state is rejected without ever calling GHE") {
     val harness = AuthHarness.create("login_flow_unknown_state")
     harness.withSession { session =>
-      val flow = LoginFlow.instance(stubOAuth(), session, harness.cipher)
+      val flow = LoginFlow.instance(stubOAuth(), Resource.pure(session), harness.cipher)
       for {
         _      <- flow.start
         result <- flow.complete("a-state-nobody-started", "any-code")
@@ -73,7 +78,12 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("a state can only complete a login once") {
     val harness = AuthHarness.create("login_flow_replay")
     harness.withSession { session =>
-      val flow = LoginFlow.instance(stubOAuth(acceptCode = "good-code"), session, harness.cipher)
+      val flow =
+        LoginFlow.instance(
+          stubOAuth(acceptCode = "good-code"),
+          Resource.pure(session),
+          harness.cipher
+        )
       for {
         url    <- flow.start
         state   = url.params("state")
@@ -86,7 +96,12 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("GHE rejecting the code surfaces as a typed login error") {
     val harness = AuthHarness.create("login_flow_rejected")
     harness.withSession { session =>
-      val flow = LoginFlow.instance(stubOAuth(acceptCode = "good-code"), session, harness.cipher)
+      val flow =
+        LoginFlow.instance(
+          stubOAuth(acceptCode = "good-code"),
+          Resource.pure(session),
+          harness.cipher
+        )
       for {
         url    <- flow.start
         state   = url.params("state")
@@ -98,7 +113,12 @@ object LoginFlowSuite extends SimpleIOSuite {
   test("logging in twice with the same GHE identity reuses the one app_user row") {
     val harness = AuthHarness.create("login_flow_same_user_twice")
     harness.withSession { session =>
-      val flow     = LoginFlow.instance(stubOAuth(acceptCode = "good-code"), session, harness.cipher)
+      val flow =
+        LoginFlow.instance(
+          stubOAuth(acceptCode = "good-code"),
+          Resource.pure(session),
+          harness.cipher
+        )
       val sessions = UserSessions.sql(session, harness.cipher)
       for {
         urlA    <- flow.start
@@ -108,6 +128,38 @@ object LoginFlowSuite extends SimpleIOSuite {
         authA   <- sessions.authenticate(resultA.toOption.get.cookieValue)
         authB   <- sessions.authenticate(resultB.toOption.get.cookieValue)
       } yield expect.same(authA.map(_.userId), authB.map(_.userId))
+    }
+  }
+
+  test("complete releases the database session before calling GHE") {
+    val harness = AuthHarness.create("login_flow_no_db_during_ghe")
+    harness.withSession { session =>
+      for {
+        active   <- Ref.of[IO, Int](0)
+        observed <- Ref.of[IO, List[Int]](Nil)
+        tracked   = Resource.make(active.update(_ + 1).as(session))(_ => active.update(_ - 1))
+        oauth     = new GheOAuth[IO] {
+                  def authorizeUrl(state: String, challenge: String): org.http4s.Uri =
+                    org.http4s.Uri.unsafeFromString(
+                      s"https://ghe.example.com/authorize?state=$state"
+                    )
+                  def exchangeCode(
+                      code: String,
+                      verifier: String
+                  ): IO[Either[GheOAuthError, GheTokenResponse]] =
+                    active.get
+                      .flatMap(n => observed.update(_ :+ n))
+                      .as(Right(GheTokenResponse("ghu_stub", "bearer", "repo")))
+                  def fetchViewer(accessToken: String): IO[GheViewer] =
+                    active.get
+                      .flatMap(n => observed.update(_ :+ n))
+                      .as(GheViewer(55L, "octocat"))
+                }
+        flow    = LoginFlow.instance(oauth, tracked, harness.cipher)
+        url    <- flow.start
+        result <- flow.complete(url.params("state"), "good-code")
+        during <- observed.get
+      } yield expect.all(result.isRight, during == List(0, 0))
     }
   }
 }

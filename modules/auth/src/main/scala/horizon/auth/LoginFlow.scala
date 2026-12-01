@@ -2,7 +2,7 @@ package horizon.auth
 
 import scala.concurrent.duration.*
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import org.http4s.Uri
 import skunk.Session
 
@@ -13,9 +13,8 @@ import skunk.Session
   */
 final class LoginFlow private (
     oauth: GheOAuth[IO],
-    attempts: OAuthAttempts,
-    users: AppUsers,
-    sessions: UserSessions,
+    sessions: Resource[IO, Session[IO]],
+    cipher: TokenCipher,
     attemptTtl: FiniteDuration,
     sessionTtl: FiniteDuration
 ) {
@@ -29,11 +28,11 @@ final class LoginFlow private (
     for {
       state    <- RandomTokens.bytes(32).map(RandomTokens.encode)
       verifier <- Pkce.generateVerifier
-      _        <- attempts.start(state, verifier, attemptTtl)
+      _        <- sessions.use(OAuthAttempts.sql(_).start(state, verifier, attemptTtl))
     } yield oauth.authorizeUrl(state, Pkce.challengeFor(verifier))
 
   def complete(state: String, code: String): IO[Either[LoginError, SessionToken]] =
-    attempts.consume(state).flatMap {
+    sessions.use(OAuthAttempts.sql(_).consume(state)).flatMap {
       case None           => IO.pure(Left(LoginError.UnknownOrExpiredState))
       case Some(verifier) => exchange(code, verifier)
     }
@@ -50,12 +49,19 @@ final class LoginFlow private (
   private def issueSession(token: GheTokenResponse): IO[SessionToken] =
     for {
       viewer <- oauth.fetchViewer(token.accessToken)
-      userId <- users.upsert(viewer.id, viewer.login)
       // GHE's token response spells `scope` as a comma-separated list, unlike the
       // space-separated list the authorize request sends — a quirk of its API, not a
       // choice made here.
-      scopes   = token.scope.split(',').filter(_.nonEmpty).toList
-      session <- sessions.create(userId, token.accessToken, scopes, sessionTtl)
+      scopes = token.scope.split(',').filter(_.nonEmpty).toList
+      // Acquire a DB session only after all outbound GHE calls have completed.
+      session <- sessions.use { db =>
+                   for {
+                     userId  <- AppUsers.sql(db).upsert(viewer.id, viewer.login)
+                     created <- UserSessions
+                                  .sql(db, cipher)
+                                  .create(userId, token.accessToken, scopes, sessionTtl)
+                   } yield created
+                 }
     } yield session
 }
 
@@ -68,16 +74,15 @@ object LoginFlow {
     */
   def instance(
       oauth: GheOAuth[IO],
-      session: Session[IO],
+      sessions: Resource[IO, Session[IO]],
       cipher: TokenCipher,
       attemptTtl: FiniteDuration = 10.minutes,
       sessionTtl: FiniteDuration = 7.days
   ): LoginFlow =
     new LoginFlow(
       oauth,
-      OAuthAttempts.sql(session),
-      AppUsers.sql(session),
-      UserSessions.sql(session, cipher),
+      sessions,
+      cipher,
       attemptTtl,
       sessionTtl
     )

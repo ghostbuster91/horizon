@@ -30,9 +30,7 @@ object LoginRoutes {
     HttpRoutes.of[Task] {
       case GET -> Root / "login" =>
         Bridge
-          .task(resources.pool.use(session => loginFlow(resources, session).start))(using
-            resources.ioRuntime
-          )
+          .task(loginFlow(resources).start)(using resources.ioRuntime)
           .flatMap { uri =>
             val stateCookie = uri.params.get("state").map { state =>
               ResponseCookie(
@@ -57,9 +55,7 @@ object LoginRoutes {
         if !matches then Forbidden("OAuth state mismatch").map(clearStateCookie(_, secureCookies))
         else
           Bridge
-            .task(
-              resources.pool.use(session => loginFlow(resources, session).complete(state, code))
-            )(using resources.ioRuntime)
+            .task(loginFlow(resources).complete(state, code))(using resources.ioRuntime)
             .flatMap {
               case Left(error)    => Forbidden(describe(error)).map(clearStateCookie(_, secureCookies))
               case Right(session) =>
@@ -132,11 +128,8 @@ object LoginRoutes {
       )
     )
 
-  private def loginFlow(
-      resources: AppResources,
-      session: skunk.Session[cats.effect.IO]
-  ): LoginFlow =
-    LoginFlow.instance(resources.gheOAuth, session, resources.sessionCipher)
+  private def loginFlow(resources: AppResources): LoginFlow =
+    LoginFlow.instance(resources.gheOAuth, resources.pool, resources.sessionCipher)
 
   private def describe(error: LoginError): String = error match {
     case LoginError.UnknownOrExpiredState => "login attempt expired or was not recognized"

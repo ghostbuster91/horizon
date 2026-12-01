@@ -4,6 +4,7 @@ import java.util.UUID
 
 import scala.concurrent.duration.*
 
+import cats.effect.{IO, Ref, Resource}
 import scodec.bits.ByteVector
 import weaver.SimpleIOSuite
 
@@ -108,6 +109,38 @@ object IndexUploadsSuite extends SimpleIOSuite {
       harness <- IngestHarness.create("uploads_unknown")
       result  <- withUploads(harness)(_.finalize(UploadId(UUID.randomUUID())))
     } yield expect(result == Left(FinalizeError.UploadNotFound))
+  }
+
+  test("finalize releases the database session before calling object storage stat") {
+    for {
+      harness  <- IngestHarness.create("uploads_stat_no_db")
+      active   <- Ref.of[IO, Int](0)
+      observed <- Ref.of[IO, List[Int]](Nil)
+      objects   = ObservingObjectStore(
+                  harness.objects,
+                  onStat = _ => active.get.flatMap(n => observed.update(_ :+ n))
+                )
+      res <- Sessions.single(harness.database.config).use { session =>
+               val tracked =
+                 Resource.make(active.update(_ + 1).as(session))(_ => active.update(_ - 1))
+               val uploads = IndexUploads.instance(tracked, objects)
+               for {
+                 created <- uploads.create(
+                              repo,
+                              "6" * 40,
+                              "refs/heads/main",
+                              SnapshotKind.BranchHead,
+                              "scip-java",
+                              bytes.size,
+                              ttl
+                            )
+                 key     = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
+                 _      <- harness.objects.put(key, bytes)
+                 result <- uploads.finalize(created.id)
+               } yield result
+             }
+      during <- observed.get
+    } yield expect.all(res.isRight, during == List(0))
   }
 
   private def withUploads[A](

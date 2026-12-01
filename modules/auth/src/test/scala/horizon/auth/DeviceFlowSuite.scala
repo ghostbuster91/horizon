@@ -2,7 +2,7 @@ package horizon.auth
 
 import scala.concurrent.duration.*
 
-import cats.effect.{IO, Ref}
+import cats.effect.{IO, Ref, Resource}
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.circe.CirceEntityCodec.*
@@ -137,7 +137,7 @@ object DeviceFlowSuite extends SimpleIOSuite {
                     ),
                     seen
                   )
-        flow    = DeviceFlow.instance(device, oauth, session, harness.cipher)
+        flow    = DeviceFlow.instance(device, oauth, Resource.pure(session), harness.cipher)
         start  <- flow.start.map(_.toOption.get)
         first  <- flow.poll(start.handle)
         second <- flow.poll(start.handle)
@@ -171,7 +171,7 @@ object DeviceFlowSuite extends SimpleIOSuite {
       for {
         seen   <- Ref.of[IO, List[String]](Nil)
         device <- stubDevice(List(GheDevicePoll.Pending), seen)
-        flow    = DeviceFlow.instance(device, oauth, session, harness.cipher)
+        flow    = DeviceFlow.instance(device, oauth, Resource.pure(session), harness.cipher)
         // A box sealed with the right key but not a device handle: say, a session's sealed
         // GHE token lifted from the database.
         foreign <- harness.cipher
@@ -199,11 +199,56 @@ object DeviceFlowSuite extends SimpleIOSuite {
                     IO.pure(Right(code.copy(expiresIn = 0.seconds)))
                   def poll(deviceCode: String): IO[GheDevicePoll] = device.poll(deviceCode)
                 }
-        flow    = DeviceFlow.instance(short, oauth, session, harness.cipher)
+        flow    = DeviceFlow.instance(short, oauth, Resource.pure(session), harness.cipher)
         start  <- flow.start.map(_.toOption.get)
         result <- flow.poll(start.handle)
         polled <- seen.get
       } yield expect.all(result == DevicePollResult.Expired, polled.isEmpty)
+    }
+  }
+
+  test("start and outbound GHE calls never hold a database session") {
+    val harness = AuthHarness.create("device_flow_no_db_during_ghe")
+    harness.withSession { session =>
+      for {
+        active   <- Ref.of[IO, Int](0)
+        acquired <- Ref.of[IO, Int](0)
+        observed <- Ref.of[IO, List[Int]](Nil)
+        tracked   = Resource.make(active.update(_ + 1) *> acquired.update(_ + 1).as(session))(_ =>
+                    active.update(_ - 1)
+                  )
+        device = new GheDeviceAuth[IO] {
+                   def requestDeviceCode: IO[Either[GheOAuthError, GheDeviceCode]] =
+                     active.get.flatMap(n => observed.update(_ :+ n)).as(Right(code))
+                   def poll(deviceCode: String): IO[GheDevicePoll] =
+                     active.get
+                       .flatMap(n => observed.update(_ :+ n))
+                       .as(
+                         GheDevicePoll.Granted(GheTokenResponse("ghu_dev", "bearer", "read:user"))
+                       )
+                 }
+        checkingOAuth = new GheOAuth[IO] {
+                          def authorizeUrl(state: String, challenge: String): Uri = ???
+                          def exchangeCode(
+                              code: String,
+                              verifier: String
+                          ): IO[Either[GheOAuthError, GheTokenResponse]]      = ???
+                          def fetchViewer(accessToken: String): IO[GheViewer] =
+                            active.get
+                              .flatMap(n => observed.update(_ :+ n))
+                              .as(GheViewer(88L, "devuser2"))
+                        }
+        flow         = DeviceFlow.instance(device, checkingOAuth, tracked, harness.cipher)
+        start       <- flow.start.map(_.toOption.get)
+        afterStart  <- acquired.get
+        _           <- flow.poll(start.handle)
+        duringGhe   <- observed.get
+        totalLeases <- acquired.get
+      } yield expect.all(
+        afterStart == 0,
+        duringGhe == List(0, 0, 0),
+        totalLeases == 1
+      )
     }
   }
 }

@@ -5,7 +5,7 @@ import java.util.UUID
 
 import scala.concurrent.duration.FiniteDuration
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import skunk.*
 import skunk.codec.all.*
 import skunk.data.Completion
@@ -23,7 +23,7 @@ import horizon.scip.RepoId
   * own `DEFAULT gen_random_uuid()` — the object key is derived from it
   * ([[ObjectKeys.rawUpload]]), so the id has to exist before the row does.
   */
-final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]) {
+final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: ObjectStore[IO]) {
 
   /** Resolves or creates the repo, reserves an id, and hands back a presigned PUT.
     *
@@ -42,27 +42,31 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
       ttl: FiniteDuration
   ): IO[CreatedUpload] =
     for {
-      repoId   <- SnapshotWriter.sql(session, objects).upsertRepo(repo)
       id       <- IO(UploadId(UUID.randomUUID()))
       retention =
         if kind == SnapshotKind.Release then RawUploadRetention.Permanent
         else RawUploadRetention.Expiring
       key        = ObjectKeys.rawUpload(retention, id.value)
       presigned <- objects.presignPut(key, ttl)
-      _         <- session.execute(IndexUploadsStatements.insert)(
-             (
-               id,
-               repoId,
-               commitSha,
-               ref,
-               kind,
-               toolName,
-               sizeBytes,
-               key,
-               UploadState.AwaitingUpload,
-               presigned.expiresAt
-             )
-           )
+      _         <- sessions.use { session =>
+             for {
+               repoId <- SnapshotWriter.sql(session, objects).upsertRepo(repo)
+               _      <- session.execute(IndexUploadsStatements.insert)(
+                      (
+                        id,
+                        repoId,
+                        commitSha,
+                        ref,
+                        kind,
+                        toolName,
+                        sizeBytes,
+                        key,
+                        UploadState.AwaitingUpload,
+                        presigned.expiresAt
+                      )
+                    )
+             } yield ()
+           }
     } yield CreatedUpload(id, presigned)
 
   /** Everything a worker needs to turn an upload into a `SnapshotRequest` (spec §4): the
@@ -70,11 +74,11 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
     * needs both and the join costs nothing extra.
     */
   def load(id: UploadId): IO[UploadRow] =
-    session.unique(IndexUploadsStatements.loadForWorker)(id)
+    sessions.use(_.unique(IndexUploadsStatements.loadForWorker)(id))
 
   /** Nullable variant for callers handling untrusted client-supplied upload ids. */
   def loadOption(id: UploadId): IO[Option[UploadRow]] =
-    session.option(IndexUploadsStatements.loadForWorker)(id)
+    sessions.use(_.option(IndexUploadsStatements.loadForWorker)(id))
 
   /** The size check spec §6 describes: the signature covers `host` alone, so the one thing
     * that proves the upload is *complete* is a `stat` whose size agrees with what was
@@ -84,7 +88,7 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
     * retries (spec §4 item 5): finalizing an already-finalized upload returns the job that
     * exists rather than creating a second one.
     *
-    * The `stat` — an S3 HEAD round trip — runs with no transaction open, so a slow or
+    * The `stat` — an S3 HEAD round trip — runs with no database session held, so a slow or
     * stalled call to object storage never holds a database connection or a row lock.
     * Nothing it reads needs transactional consistency with what follows: the actual
     * transition is the guarded `UPDATE` in [[markFinalized]] below, which only touches
@@ -92,19 +96,26 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
     * finalize, abandonment) while the `stat` was in flight.
     */
   def finalize(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
-    session.option(IndexUploadsStatements.loadForFinalize)(id).flatMap {
-      case None         => IO.pure(Left(FinalizeError.UploadNotFound))
-      case Some(status) =>
-        status.state match {
-          case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
-          case UploadState.Finalized      => reuse(id)
-          case UploadState.AwaitingUpload =>
-            if status.expired then IO.pure(Left(FinalizeError.Expired))
-            else checkAndFinalize(id, status)
+    sessions
+      .use { session =>
+        session.option(IndexUploadsStatements.loadForFinalize)(id).flatMap {
+          case None         => IO.pure(Left(Left(FinalizeError.UploadNotFound)))
+          case Some(status) =>
+            status.state match {
+              case UploadState.Abandoned      => IO.pure(Left(Left(FinalizeError.AlreadyAbandoned)))
+              case UploadState.Finalized      => reuse(session, id).map(Left(_))
+              case UploadState.AwaitingUpload =>
+                if status.expired then IO.pure(Left(Left(FinalizeError.Expired)))
+                else IO.pure(Right(status))
+            }
         }
-    }
+      }
+      .flatMap {
+        case Left(done)    => IO.pure(done)
+        case Right(status) => checkAndFinalize(id, status)
+      }
 
-  private def reuse(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
+  private def reuse(session: Session[IO], id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
     session.unique(IndexUploadsStatements.selectJobIdByUpload)(id).map(Right(_))
 
   private def checkAndFinalize(
@@ -118,27 +129,32 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
           Left(FinalizeError.SizeMismatch(declared = status.sizeBytes, actual = stored.sizeBytes))
         )
       case Some(_) =>
-        session.transaction.use { _ =>
-          session.execute(IndexUploadsStatements.markFinalized)(id).flatMap {
-            case Completion.Update(rows) if rows > 0 => enqueue(id).map(Right(_))
-            // Lost a race with a concurrent finalize (or abandonment): the guarded
-            // `UPDATE` touched nothing, so re-read the row to tell "someone else already
-            // finalized this — reuse their job" from "it was abandoned out from under us".
-            case _ => reconcile(id)
+        sessions.use { session =>
+          session.transaction.use { _ =>
+            session.execute(IndexUploadsStatements.markFinalized)(id).flatMap {
+              case Completion.Update(rows) if rows > 0 => enqueue(session, id).map(Right(_))
+              // Lost a race with a concurrent finalize (or abandonment): the guarded
+              // `UPDATE` touched nothing, so re-read the row to tell "someone else already
+              // finalized this — reuse their job" from "it was abandoned out from under us".
+              case _ => reconcile(session, id)
+            }
           }
         }
     }
 
-  private def reconcile(id: UploadId): IO[Either[FinalizeError, IngestJobId]] =
+  private def reconcile(
+      session: Session[IO],
+      id: UploadId
+  ): IO[Either[FinalizeError, IngestJobId]] =
     session.unique(IndexUploadsStatements.loadForFinalize)(id).flatMap { status =>
       status.state match {
-        case UploadState.Finalized      => reuse(id)
+        case UploadState.Finalized      => reuse(session, id)
         case UploadState.Abandoned      => IO.pure(Left(FinalizeError.AlreadyAbandoned))
         case UploadState.AwaitingUpload => IO.pure(Left(FinalizeError.Expired))
       }
     }
 
-  private def enqueue(id: UploadId): IO[IngestJobId] =
+  private def enqueue(session: Session[IO], id: UploadId): IO[IngestJobId] =
     session.option(IndexUploadsStatements.insertJob)(id).flatMap {
       case Some(jobId) => IO.pure(jobId)
       case None        => session.unique(IndexUploadsStatements.selectJobIdByUpload)(id)
@@ -146,8 +162,11 @@ final class IndexUploads private (session: Session[IO], objects: ObjectStore[IO]
 }
 
 object IndexUploads {
+  def instance(sessions: Resource[IO, Session[IO]], objects: ObjectStore[IO]): IndexUploads =
+    new IndexUploads(sessions, objects)
+
   def sql(session: Session[IO], objects: ObjectStore[IO]): IndexUploads =
-    new IndexUploads(session, objects)
+    instance(Resource.pure(session), objects)
 }
 
 final case class CreatedUpload(id: UploadId, presigned: PresignedUpload)

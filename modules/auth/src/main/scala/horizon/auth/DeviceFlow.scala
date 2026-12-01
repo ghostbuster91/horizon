@@ -5,7 +5,7 @@ import java.time.Instant
 
 import scala.concurrent.duration.*
 
-import cats.effect.{Clock, IO}
+import cats.effect.{Clock, IO, Resource}
 import scodec.bits.ByteVector
 import skunk.Session
 
@@ -43,8 +43,7 @@ enum DevicePollResult {
 final class DeviceFlow private (
     device: GheDeviceAuth[IO],
     oauth: GheOAuth[IO],
-    users: AppUsers,
-    sessions: UserSessions,
+    sessions: Resource[IO, Session[IO]],
     cipher: TokenCipher,
     sessionTtl: FiniteDuration
 ) {
@@ -86,10 +85,17 @@ final class DeviceFlow private (
   private def issueSession(token: GheTokenResponse): IO[DevicePollResult] =
     for {
       viewer <- oauth.fetchViewer(token.accessToken)
-      userId <- users.upsert(viewer.id, viewer.login)
       // Comma-separated in the token response, as in the browser flow (see LoginFlow).
-      scopes   = token.scope.split(',').filter(_.nonEmpty).toList
-      session <- sessions.create(userId, token.accessToken, scopes, sessionTtl)
+      scopes = token.scope.split(',').filter(_.nonEmpty).toList
+      // Acquire a DB session only after all outbound GHE calls have completed.
+      session <- sessions.use { db =>
+                   for {
+                     userId  <- AppUsers.sql(db).upsert(viewer.id, viewer.login)
+                     created <- UserSessions
+                                  .sql(db, cipher)
+                                  .create(userId, token.accessToken, scopes, sessionTtl)
+                   } yield created
+                 }
     } yield DevicePollResult.Granted(session, viewer.login)
 }
 
@@ -103,15 +109,14 @@ object DeviceFlow {
   def instance(
       device: GheDeviceAuth[IO],
       oauth: GheOAuth[IO],
-      session: Session[IO],
+      sessions: Resource[IO, Session[IO]],
       cipher: TokenCipher,
       sessionTtl: FiniteDuration = DefaultSessionTtl
   ): DeviceFlow =
     new DeviceFlow(
       device,
       oauth,
-      AppUsers.sql(session),
-      UserSessions.sql(session, cipher),
+      sessions,
       cipher,
       sessionTtl
     )

@@ -79,32 +79,29 @@ object IngestResolver {
       args: CreateIndexUploadArgs,
       env: Env
   ): IO[IndexUpload] = {
-    val input = args.input
+    val input   = args.input
+    val uploads = IndexUploads.instance(env.resources.pool, env.resources.objects)
     for {
-      _       <- validateCreateInput(input)
-      created <- env.resources.pool.use { session =>
-                   val uploads = IndexUploads.sql(session, env.resources.objects)
-                   // Authorize *before* touching the `repo` table: `upsertRepo` updates
-                   // visibility on conflict, so running it beforehand would let an
-                   // unauthorized caller rewrite a repo's visibility even when
-                   // authorization rejects the request.
-                   authorizeUpload(env, session, viewer.identity, input).flatMap { visibility =>
-                     uploads.create(
-                       RepoCoordinates(
-                         org = input.repo.org,
-                         name = input.repo.name,
-                         defaultBranch = input.repo.defaultBranch,
-                         visibility = visibility
-                       ),
-                       input.commitSha,
-                       input.ref,
-                       Mappings.snapshotKind(input.kind),
-                       input.toolName,
-                       input.sizeBytes,
-                       PresignTtl
-                     )
-                   }
-                 }
+      _ <- validateCreateInput(input)
+      // Authorize *before* touching the `repo` table (and without holding a DB session
+      // across outbound GHE / JWKS HTTP calls): `upsertRepo` updates visibility on
+      // conflict, so running it beforehand would let an unauthorized caller rewrite a
+      // repo's visibility even when authorization rejects the request.
+      visibility <- authorizeUpload(env, viewer.identity, input)
+      created    <- uploads.create(
+                   RepoCoordinates(
+                     org = input.repo.org,
+                     name = input.repo.name,
+                     defaultBranch = input.repo.defaultBranch,
+                     visibility = visibility
+                   ),
+                   input.commitSha,
+                   input.ref,
+                   Mappings.snapshotKind(input.kind),
+                   input.toolName,
+                   input.sizeBytes,
+                   PresignTtl
+                 )
     } yield IndexUpload(
       created.id.value.toString,
       created.presigned.url,
@@ -119,42 +116,38 @@ object IngestResolver {
       viewer: ViewerContext,
       args: FinalizeIndexUploadArgs,
       env: Env
-  ): IO[IngestJob] =
+  ): IO[IngestJob] = {
+    val uploads = IndexUploads.instance(env.resources.pool, env.resources.objects)
     for {
       uploadId <- parseUploadId(args.uploadId)
-      job      <- env.resources.pool.use { session =>
-               val uploads = IndexUploads.sql(session, env.resources.objects)
-               for {
-                 row <- uploads.loadOption(uploadId).flatMap {
-                          case Some(found) => IO.pure(found)
-                          case None        =>
-                            IO.raiseError(
-                              GraphQLError(describe(horizon.ingest.FinalizeError.UploadNotFound))
-                            )
-                        }
-                 expected = s"${row.repo.org}/${row.repo.name}"
-                 _       <- authorizeUploader(env, session, viewer.identity, row.repoId, expected)
-                 result  <- uploads.finalize(uploadId)
-                 jobId   <- result match {
-                            case Right(id)     => IO.pure(id)
-                            case Left(failure) => IO.raiseError(GraphQLError(describe(failure)))
-                          }
-                 loaded <- loadJobRow(session, jobId)
-               } yield loaded
+      row      <- uploads.loadOption(uploadId).flatMap {
+               case Some(found) => IO.pure(found)
+               case None        =>
+                 IO.raiseError(
+                   GraphQLError(describe(horizon.ingest.FinalizeError.UploadNotFound))
+                 )
              }
+      expected = s"${row.repo.org}/${row.repo.name}"
+      _       <- authorizeUploader(env, viewer.identity, row.repoId, expected)
+      result  <- uploads.finalize(uploadId)
+      jobId   <- result match {
+                 case Right(id)     => IO.pure(id)
+                 case Left(failure) => IO.raiseError(GraphQLError(describe(failure)))
+               }
+      job    <- env.resources.pool.use(loadJobRow(_, jobId))
       result <- job match {
-                  case Some(row) => IO.pure(toJob(row, env))
-                  case None      =>
+                  case Some(loaded) => IO.pure(toJob(loaded, env))
+                  case None         =>
                     IO.raiseError(GraphQLError("ingest job vanished immediately after creation"))
                 }
     } yield result
+  }
 
   /** Who may upload for the repository `input` names, and how visible that repository is:
     * each uploader's answer to both comes from GHE, never from the mutation (ADR 0018).
     */
   private def authorizeUpload(
       env: Env,
-      session: skunk.Session[IO],
       identity: RequestIdentity,
       input: CreateIndexUploadInput
   ): IO[Visibility] = {
@@ -166,15 +159,18 @@ object IngestResolver {
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
           case Right(claims) => IO.pure(claims.repositoryVisibility)
           case Left(oidc)    =>
-            session.option(Statements.findRepoId)((org, name)).flatMap {
-              case Some(repoId) =>
-                verifyUploadToken(session, token, repoId, expectedRepo, oidc) *>
-                  visibilityFromGhe(env, input.gheToken, org, name)
-              case None =>
-                IO.raiseError(
-                  GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
-                )
-            }
+            env.resources.pool
+              .use { session =>
+                session.option(Statements.findRepoId)((org, name)).flatMap {
+                  case Some(repoId) =>
+                    verifyUploadToken(session, token, repoId, expectedRepo, oidc)
+                  case None =>
+                    IO.raiseError(
+                      GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
+                    )
+                }
+              }
+              .productR(visibilityFromGhe(env, input.gheToken, org, name))
         }
       case RequestIdentity.Human(human) => pushable(env, human, org, name).map(_.visibility)
       case RequestIdentity.Anonymous    => IO.raiseError(NoCredential)
@@ -184,7 +180,6 @@ object IngestResolver {
   /** [[authorizeUpload]]'s authorization alone, for an upload that already has its repo. */
   private def authorizeUploader(
       env: Env,
-      session: skunk.Session[IO],
       identity: RequestIdentity,
       repoId: RepoId,
       expectedRepo: String
@@ -193,7 +188,8 @@ object IngestResolver {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
           case Right(_)   => IO.unit
-          case Left(oidc) => verifyUploadToken(session, token, repoId, expectedRepo, oidc)
+          case Left(oidc) =>
+            env.resources.pool.use(verifyUploadToken(_, token, repoId, expectedRepo, oidc))
         }
       case RequestIdentity.Human(human) =>
         expectedRepo.split('/') match {
@@ -325,26 +321,24 @@ object IngestResolver {
       case (RequestIdentity.Anonymous, _) => IO.pure(None)
       case (_, None)                      => IO.pure(None)
       case (identity, Some(id))           =>
-        env.resources.pool.use { session =>
-          loadJobRow(session, IngestJobId(id)).flatMap {
-            case None      => IO.pure(None)
-            case Some(row) =>
-              identity match {
-                case RequestIdentity.Human(_) =>
-                  IO.pure(
-                    Option.when(viewer.access.allows(row.repoId, row.repoVisibility))(
-                      toJob(row, env)
-                    )
+        env.resources.pool.use(loadJobRow(_, IngestJobId(id))).flatMap {
+          case None      => IO.pure(None)
+          case Some(row) =>
+            identity match {
+              case RequestIdentity.Human(_) =>
+                IO.pure(
+                  Option.when(viewer.access.allows(row.repoId, row.repoVisibility))(
+                    toJob(row, env)
                   )
-                case bearer: RequestIdentity.Bearer =>
-                  val expected = s"${row.repoOrg}/${row.repoName}"
-                  authorizeUploader(env, session, bearer, row.repoId, expected).attempt.map {
-                    case Right(_) => Some(toJob(row, env))
-                    case Left(_)  => None
-                  }
-                case RequestIdentity.Anonymous => IO.pure(None)
-              }
-          }
+                )
+              case bearer: RequestIdentity.Bearer =>
+                val expected = s"${row.repoOrg}/${row.repoName}"
+                authorizeUploader(env, bearer, row.repoId, expected).attempt.map {
+                  case Right(_) => Some(toJob(row, env))
+                  case Left(_)  => None
+                }
+              case RequestIdentity.Anonymous => IO.pure(None)
+            }
         }
     }
 

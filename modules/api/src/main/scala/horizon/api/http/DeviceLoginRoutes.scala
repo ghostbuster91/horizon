@@ -57,14 +57,12 @@ object DeviceLoginRoutes {
       use: DeviceFlow => cats.effect.IO[A]
   ): Task[A] =
     Bridge.task(
-      resources.pool.use(session =>
-        use(
-          DeviceFlow.instance(
-            resources.gheDeviceAuth,
-            resources.gheOAuth,
-            session,
-            resources.sessionCipher
-          )
+      use(
+        DeviceFlow.instance(
+          resources.gheDeviceAuth,
+          resources.gheOAuth,
+          resources.pool,
+          resources.sessionCipher
         )
       )
     )(using resources.ioRuntime)
