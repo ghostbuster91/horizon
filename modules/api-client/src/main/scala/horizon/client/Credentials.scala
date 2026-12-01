@@ -1,8 +1,10 @@
 package horizon.client
 
+import java.util.UUID
+
 import cats.effect.IO
 import cats.syntax.all.*
-import fs2.io.file.{Files, Flags, Path, PosixPermission, PosixPermissions}
+import fs2.io.file.{CopyFlag, CopyFlags, Files, Flags, Path, PosixPermission, PosixPermissions}
 import io.circe.Json
 import io.circe.parser.parse
 import io.circe.syntax.*
@@ -36,21 +38,27 @@ final class Credentials private (val file: Path) {
   def remove(url: String): IO[Unit] =
     all.flatMap(existing => write(existing.removed(Credentials.normalize(url))))
 
-  /** Written to a sibling created 0600 and then moved over the old file, so the token is
-    * never readable by anyone else, not even briefly, and a crash never leaves half a file.
+  /** Written to a unique 0600 sibling and atomically moved over the old file, so the token
+    * is never readable by anyone else, concurrent writes cannot clobber each other's temp
+    * file, and a crash never leaves half a file.
     */
   private def write(entries: Map[String, String]): IO[Unit] = {
-    val temp = file.resolveSibling(s"${file.fileName}.tmp")
     val body = Json.fromFields(entries.toList.sortBy(_._1).map((k, v) => k -> v.asJson)).spaces2
-    file.parent.traverse_(Files[IO].createDirectories) *>
-      Files[IO].deleteIfExists(temp) *>
-      Files[IO].createFile(temp, Some(Credentials.OwnerOnly)) *>
-      fs2.Stream
-        .emit(body + "\n")
-        .through(Files[IO].writeUtf8(temp, Flags.Write))
-        .compile
-        .drain *>
-      Files[IO].move(temp, file, fs2.io.file.CopyFlags(fs2.io.file.CopyFlag.ReplaceExisting))
+    for {
+      _ <-
+        file.parent.traverse_(dir => Files[IO].createDirectories(dir, Some(Credentials.OwnerDir)))
+      suffix <- IO(UUID.randomUUID().toString)
+      temp    = file.resolveSibling(s".${file.fileName}.$suffix.tmp")
+      _      <- (
+             Files[IO].createFile(temp, Some(Credentials.OwnerOnly)) *>
+               fs2.Stream
+                 .emit(body + "\n")
+                 .through(Files[IO].writeUtf8(temp, Flags.Write))
+                 .compile
+                 .drain *>
+               Files[IO].move(temp, file, CopyFlags(CopyFlag.ReplaceExisting, CopyFlag.AtomicMove))
+           ).onError(_ => Files[IO].deleteIfExists(temp).void.handleError(_ => ()))
+    } yield ()
   }
 }
 
@@ -58,6 +66,13 @@ object Credentials {
 
   private val OwnerOnly: PosixPermissions =
     PosixPermissions(PosixPermission.OwnerRead, PosixPermission.OwnerWrite)
+
+  private val OwnerDir: PosixPermissions =
+    PosixPermissions(
+      PosixPermission.OwnerRead,
+      PosixPermission.OwnerWrite,
+      PosixPermission.OwnerExecute
+    )
 
   /** The URL as a stable key: a trailing slash does not make a second login. */
   def normalize(url: String): String = url.trim.stripSuffix("/")

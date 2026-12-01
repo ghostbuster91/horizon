@@ -38,17 +38,22 @@ object WorkspaceRepo {
     * `origin` is not a URL that names an `owner/name`.
     */
   def discover(dir: JPath): IO[Option[WorkspaceRepo]] =
-    open(dir).use {
-      case None       => IO.pure(None)
-      case Some(repo) =>
-        IO.blocking {
-          val origin = Option(repo.getConfig.getString("remote", "origin", "url"))
-          for {
-            workTree <- Option(repo.getWorkTree)
-            slug     <- origin.flatMap(RemoteUrl.slug)
-          } yield WorkspaceRepo(workTree.toPath.toAbsolutePath.normalize, slug)
-        }
-    }
+    open(dir)
+      .use {
+        case None       => IO.pure(None)
+        case Some(repo) =>
+          IO.blocking {
+            if repo.isBare then None
+            else {
+              val origin = Option(repo.getConfig.getString("remote", "origin", "url"))
+              for {
+                workTree <- Option(repo.getWorkTree)
+                slug     <- origin.flatMap(RemoteUrl.slug)
+              } yield WorkspaceRepo(workTree.toPath.toAbsolutePath.normalize, slug)
+            }
+          }
+      }
+      .handleError(_ => None)
 
   /** The commit `HEAD` points at, `None` on an unborn branch. */
   def head(workspace: WorkspaceRepo): IO[Option[String]] =

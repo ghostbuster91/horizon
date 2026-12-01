@@ -38,7 +38,13 @@ object EditorCommands {
         ttl   <- IO.fromEither(c.get[Long]("expires_in"))
         hdl   <- IO.fromEither(c.get[String]("handle"))
         _     <- Console[IO].errorln(s"Open $uri and enter the code: $code")
-        exit  <- poll(http, url, hdl, every.seconds, ttl.seconds).flatMap {
+        exit  <- poll(
+                  http,
+                  url,
+                  hdl,
+                  clampInterval(every),
+                  ttl.max(1L).min(3600L).seconds
+                ).flatMap {
                   case Right((token, who)) =>
                     credentials.put(url.renderString, token) *>
                       Console[IO]
@@ -52,6 +58,9 @@ object EditorCommands {
       } yield exit
     }
 
+  private def clampInterval(seconds: Long): FiniteDuration =
+    seconds.max(1L).min(60L).seconds
+
   /** RFC 8628's client side: wait `interval` between polls, longer when told to slow down,
     * and give up when the code expires.
     */
@@ -61,10 +70,11 @@ object EditorCommands {
       handle: String,
       interval: FiniteDuration,
       remaining: FiniteDuration
-  ): IO[Either[String, (String, String)]] =
+  ): IO[Either[String, (String, String)]] = {
+    val wait = interval.max(1.second)
     if remaining <= Duration.Zero then IO.pure(Left("the code expired before it was entered"))
     else
-      IO.sleep(interval) *>
+      IO.sleep(wait) *>
         http
           .expect[Json](
             Request[IO](Method.POST, url / "auth" / "device" / "poll")
@@ -73,10 +83,13 @@ object EditorCommands {
           .flatMap { json =>
             val c = json.hcursor
             c.get[String]("status").getOrElse("failed") match {
-              case "pending"   => poll(http, url, handle, interval, remaining - interval)
+              case "pending"   => poll(http, url, handle, wait, remaining - wait)
               case "slow_down" =>
-                val next = c.get[Long]("interval").toOption.fold(interval + 5.seconds)(_.seconds)
-                poll(http, url, handle, next, remaining - interval)
+                val next = c
+                  .get[Long]("interval")
+                  .toOption
+                  .fold((wait + 5.seconds).min(60.seconds))(clampInterval)
+                poll(http, url, handle, next, remaining - wait)
               case "granted" =>
                 IO.fromEither((c.get[String]("token"), c.get[String]("login")).tupled).map(Right(_))
               case "expired" => IO.pure(Left("the code expired before it was entered"))
@@ -84,6 +97,7 @@ object EditorCommands {
               case _         => IO.pure(Left(c.get[String]("error").getOrElse("unknown error")))
             }
           }
+  }
 
   def logout(url: Uri): IO[ExitCode] =
     (client, Resource.eval(Credentials.default)).tupled.use { (http, credentials) =>
@@ -96,13 +110,18 @@ object EditorCommands {
               Request[IO](Method.POST, url / "logout")
                 .withHeaders(Authorization(HttpCredentials.Token(AuthScheme.Bearer, token)))
             )
-            .flatMap { status =>
+            .attempt
+            .flatMap { result =>
               credentials.remove(url.renderString) *>
                 Console[IO]
-                  .errorln(
-                    if status.isSuccess then s"Logged out of ${url.renderString}."
-                    else s"Forgot the session; Horizon answered ${status.code} to the revocation."
-                  )
+                  .errorln(result match {
+                    case Right(status) if status.isSuccess =>
+                      s"Logged out of ${url.renderString}."
+                    case Right(status) =>
+                      s"Forgot the session; Horizon answered ${status.code} to the revocation."
+                    case Left(failure) =>
+                      s"Forgot the local session; could not reach ${url.renderString} to revoke it (${failure.getMessage})."
+                  })
                   .as(ExitCode.Success)
             }
       }

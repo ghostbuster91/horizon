@@ -35,7 +35,10 @@ trait GraphQLClient[F[_]] {
 
 object GraphQLClient {
 
-  def endpoint(base: Uri): Uri = base.withPath(Uri.Path.unsafeFromString("/api/graphql"))
+  private val MaxErrorBytes: Long = 4096L
+
+  def endpoint(base: Uri): Uri =
+    base.withPath(base.path.dropEndsWithSlash) / "api" / "graphql"
 
   /** `token` is the `hzs_` session bearer `horizon login` stores; without one, requests go
     * out anonymous and see public repositories only.
@@ -59,11 +62,16 @@ object GraphQLClient {
           .withEntity(body)
         client.run(request).use { response =>
           if !response.status.isSuccess then
-            response.bodyText.compile.string.flatMap(text =>
-              IO.raiseError(
-                HorizonApiError(s"Horizon answered ${response.status.code}: ${text.take(300)}")
+            response.body
+              .take(MaxErrorBytes)
+              .through(fs2.text.utf8.decode)
+              .compile
+              .string
+              .flatMap(text =>
+                IO.raiseError(
+                  HorizonApiError(s"Horizon answered ${response.status.code}: ${text.take(300)}")
+                )
               )
-            )
           else
             response.as[Json].flatMap { json =>
               val errors   = json.hcursor.downField("errors").as[List[Json]].getOrElse(Nil)
