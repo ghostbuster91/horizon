@@ -121,7 +121,11 @@ object McpStdioSuite extends SimpleIOSuite {
             .flatMap(_.downField("content").downArray.get[String]("text").toOption)
             .exists(_.contains("repository"))
         ) and
-        expect(byId(messages, 2).exists(_.hcursor.downField("error").succeeded)) and
+        expect(
+          byId(messages, 2)
+            .flatMap(_.hcursor.downField("error").get[Int]("code").toOption)
+            .contains(-32602)
+        ) and
         expect(
           messages.exists(m =>
             m.hcursor
@@ -130,6 +134,28 @@ object McpStdioSuite extends SimpleIOSuite {
           )
         )
     }
+  }
+
+  test("closing stdin drains in-flight responses before serve exits") {
+    val lines = List(
+      """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_repositories","arguments":{"query":"zinc"}}}""",
+      """{"jsonrpc":"2.0","id":2,"method":"ping"}"""
+    )
+    for {
+      srv <- IO.fromEither(server.left.map(IllegalStateException(_)))
+      out <- Queue.unbounded[IO, String]
+      // Note: finite stream that closes immediately after the two requests (no Stream.never).
+      input = fs2.Stream.emits(lines.map(_ + "\n")).through(fs2.text.utf8.encode)
+      sink  = (bytes: fs2.Stream[IO, Byte]) =>
+               bytes
+                 .through(fs2.text.utf8.decode)
+                 .through(fs2.text.lines)
+                 .filter(_.nonEmpty)
+                 .foreach(out.offer)
+      _        <- McpStdio.serve(srv, input, sink).timeout(10.seconds)
+      drained  <- out.tryTakeN(None)
+      messages <- drained.traverse(line => IO.fromEither(parse(line)))
+    } yield expect.same(Set(1, 2), messages.flatMap(_.hcursor.get[Int]("id").toOption).toSet)
   }
 
   test("an unsupported protocol version is answered with the newest supported one") {

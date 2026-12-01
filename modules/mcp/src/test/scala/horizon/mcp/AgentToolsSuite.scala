@@ -338,4 +338,61 @@ object AgentToolsSuite extends SimpleIOSuite {
           )
       }
   }
+
+  test(
+    "multi-page find_references resolves checkout once, bounds first by limit, and stops on stuck cursors"
+  ) {
+    for {
+      calls <- cats.effect.Ref.of[IO, List[(String, Option[Int])]](Nil)
+      api    = new horizon.client.GraphQLClient[IO] {
+              def run(query: horizon.queries.PersistedQuery, vars: JsonObject) =
+                calls.update(_ :+ (query.operationName, int(vars, "first"))) *> {
+                  val raw = (query.operationName, str(vars, "after")) match {
+                    case ("McpNearestSnapshot", _) =>
+                      """{"repository":{"nearestSnapshot":{"commitSha":"h1"}}}"""
+                    case ("McpFileText", _) =>
+                      s"""{"repository":{"snapshot":{"commitSha":"h1","document":{"language":"java",
+                           |  "text":${io.circe.Json
+                          .fromString(indexedMain)
+                          .noSpaces}}}}}""".stripMargin
+                    case ("McpReferencesAt", None) =>
+                      s"""{"repository":{"snapshot":{"commitSha":"h1","document":{"symbol":{"references":{
+                           |  "totalCount":3,"groups":[],"nodes":[${location("A.java", 1)}],
+                           |  "pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}}}""".stripMargin
+                    case ("McpReferencesAt", Some("c1")) =>
+                      // Stuck server: repeats cursor with empty nodes; client must terminate.
+                      """{"repository":{"snapshot":{"commitSha":"h1","document":{"symbol":{"references":{
+                          |  "totalCount":3,"groups":[],"nodes":[],
+                          |  "pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}}}""".stripMargin
+                    case other => throw IllegalStateException(s"unexpected: $other")
+                  }
+                  IO.fromEither(io.circe.parser.parse(raw)).map(_.hcursor)
+                }
+            }
+      out <- AgentTools
+               .instance(api, Some(checkout))
+               .findReferences(5, None, Some(FilePosition("acme/billing", "Main.java", 5, 5)), None)
+      recorded <- calls.get
+    } yield expect.all(
+      recorded.count(_._1 == "McpNearestSnapshot") == 1,
+      recorded.count(_._1 == "McpFileText") == 1,
+      recorded.collect { case ("McpReferencesAt", first) => first } == List(Some(5), Some(4)),
+      out.locations.size == 1,
+      out.truncated
+    )
+  }
+
+  test("read_file rejects endLine before startLine and handles Int.MaxValue startLine") {
+    val api = StubGraphQL { case ("McpFileText", _) =>
+      """{"repository":{"snapshot":{"commitSha":"abc","document":{"language":null,"text":"a\nb\n"}}}}"""
+    }
+    val tools = AgentTools.instance(api, None)
+    (
+      tools.readFile("sbt/zinc", "X.scala", 5, None, Some(2)).attempt,
+      tools.readFile("sbt/zinc", "X.scala", Int.MaxValue, None, None)
+    ).mapN { (inverted, maxStart) =>
+      expect(inverted.left.exists(_.isInstanceOf[ToolInputError])) and
+        expect.same("", maxStart.content)
+    }
+  }
 }

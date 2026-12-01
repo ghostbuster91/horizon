@@ -120,6 +120,7 @@ object McpServer {
         annotations = Some(
           ToolAnnotations(
             readOnlyHint = Some(readOnly),
+            destructiveHint = Option.when(readOnly)(false),
             idempotentHint = Some(readOnly || endpoint.hints.has[Idempotent])
           )
         )

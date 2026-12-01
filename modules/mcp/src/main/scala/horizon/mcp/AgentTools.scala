@@ -30,10 +30,12 @@ object AgentTools {
   private val PageSize: Int = 200
 
   private val MaxLocations: Int   = 1000
+  private val MaxPages: Int       = 50
   private val MaxSymbolLines: Int = 200
 
-  /** read_file's default window, as much as an agent's own file reader returns at once. */
+  /** read_file's default and maximum window sizes. */
   val DefaultReadLines: Int = 2000
+  val MaxReadLines: Int     = 4000
 
   def instance(graphql: GraphQLClient[IO], checkout: Option[Checkout[IO]]): HorizonTools[IO] =
     new HorizonTools[IO] {
@@ -65,35 +67,50 @@ object AgentTools {
       ): IO[FindReferencesOutput] =
         (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
           val cap = limit.max(1).min(MaxLocations)
-          def loop(
-              after: Option[String],
-              files: Vector[FileReferenceCount],
-              locations: Vector[Location]
-          ): IO[FindReferencesOutput] =
-            symbolOf(named, McpQueries.References, McpQueries.ReferencesAt, page(after, exclude))
-              .map(_.downField("references"))
-              .flatMap { refs =>
-                for {
-                  totalCount <- decode[Int](refs.downField("totalCount"))
-                  pageFiles  <- decode[List[FileReferenceCount]](refs.downField("groups"))
-                  nodes      <- decode[List[Location]](refs.downField("nodes"))
-                  next       <- nextPage(refs)
-                  allFiles    = files ++ pageFiles
-                  all         = locations ++ nodes
-                  result     <-
-                    if all.size > cap then
-                      IO.pure(done(totalCount, allFiles, all.take(cap), truncated = true))
-                    else
-                      next match {
-                        case Some(cursor) if all.size < cap =>
-                          loop(Some(cursor), allFiles, all)
-                        case Some(_) => IO.pure(done(totalCount, allFiles, all, truncated = true))
-                        case None    => IO.pure(done(totalCount, allFiles, all, truncated = false))
-                      }
-                } yield result
-              }
+          // Resolve checkout ancestry, file text, and line map once before paginating so
+          // multi-page walks do not repeat JGit/GraphQL/HistogramDiff work per page.
+          resolveTarget(named).flatMap { resolved =>
+            def loop(
+                after: Option[String],
+                pages: Int,
+                files: Vector[FileReferenceCount],
+                locations: Vector[Location]
+            ): IO[FindReferencesOutput] = {
+              val first = (cap - locations.size).min(PageSize).max(1)
+              queryTarget(
+                resolved,
+                McpQueries.References,
+                McpQueries.ReferencesAt,
+                page(first, after, exclude)
+              )
+                .map(_.downField("references"))
+                .flatMap { refs =>
+                  for {
+                    totalCount <- decode[Int](refs.downField("totalCount"))
+                    pageFiles  <- decode[List[FileReferenceCount]](refs.downField("groups"))
+                    nodes      <- decode[List[Location]](refs.downField("nodes"))
+                    next       <- nextPage(refs)
+                    allFiles    = files ++ pageFiles
+                    all         = locations ++ nodes
+                    result     <-
+                      if all.size > cap then
+                        IO.pure(done(totalCount, allFiles, all.take(cap), truncated = true))
+                      else
+                        next match {
+                          case Some(cursor)
+                              if all.size < cap && nodes.nonEmpty && !after.contains(cursor) &&
+                                pages < MaxPages =>
+                            loop(Some(cursor), pages + 1, allFiles, all)
+                          case Some(_) => IO.pure(done(totalCount, allFiles, all, truncated = true))
+                          case None    =>
+                            IO.pure(done(totalCount, allFiles, all, truncated = false))
+                        }
+                  } yield result
+                }
+            }
 
-          loop(None, Vector.empty, Vector.empty)
+            loop(None, 1, Vector.empty, Vector.empty)
+          }
         }
 
       /** Only the files the returned locations are in, so the counts describe the list. */
@@ -119,32 +136,43 @@ object AgentTools {
           excludeRepository: Option[String]
       ): IO[FindImplementationsOutput] =
         (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
-          val cap                                                                               = limit.max(1).min(MaxLocations)
-          def loop(after: Option[String], acc: Vector[Location]): IO[FindImplementationsOutput] =
-            symbolOf(
-              named,
-              McpQueries.Implementations,
-              McpQueries.ImplementationsAt,
-              page(after, exclude)
-            )
-              .map(_.downField("implementations"))
-              .flatMap { impls =>
-                (decode[List[Location]](impls.downField("nodes")), nextPage(impls)).flatMapN {
-                  (nodes, next) =>
-                    val all = acc ++ nodes
-                    if all.size > cap then
-                      IO.pure(FindImplementationsOutput(all.take(cap).toList, truncated = true))
-                    else
-                      next match {
-                        case Some(cursor) if all.size < cap => loop(Some(cursor), all)
-                        case Some(_)                        =>
-                          IO.pure(FindImplementationsOutput(all.toList, truncated = true))
-                        case None =>
-                          IO.pure(FindImplementationsOutput(all.toList, truncated = false))
-                      }
+          val cap = limit.max(1).min(MaxLocations)
+          resolveTarget(named).flatMap { resolved =>
+            def loop(
+                after: Option[String],
+                pages: Int,
+                acc: Vector[Location]
+            ): IO[FindImplementationsOutput] = {
+              val first = (cap - acc.size).min(PageSize).max(1)
+              queryTarget(
+                resolved,
+                McpQueries.Implementations,
+                McpQueries.ImplementationsAt,
+                page(first, after, exclude)
+              )
+                .map(_.downField("implementations"))
+                .flatMap { impls =>
+                  (decode[List[Location]](impls.downField("nodes")), nextPage(impls)).flatMapN {
+                    (nodes, next) =>
+                      val all = acc ++ nodes
+                      if all.size > cap then
+                        IO.pure(FindImplementationsOutput(all.take(cap).toList, truncated = true))
+                      else
+                        next match {
+                          case Some(cursor)
+                              if all.size < cap && nodes.nonEmpty && !after.contains(cursor) &&
+                                pages < MaxPages =>
+                            loop(Some(cursor), pages + 1, all)
+                          case Some(_) =>
+                            IO.pure(FindImplementationsOutput(all.toList, truncated = true))
+                          case None =>
+                            IO.pure(FindImplementationsOutput(all.toList, truncated = false))
+                        }
+                  }
                 }
-              }
-          loop(None, Vector.empty)
+            }
+            loop(None, 1, Vector.empty)
+          }
         }
 
       def symbolsAt(
@@ -256,7 +284,14 @@ object AgentTools {
           document <- at(snapshot, "document").liftTo[IO](noFile(repo.render, path, commit))
           text     <- decode[String](document.downField("text"))
           onDisk   <- local.read(path)
-        } yield (commit, onDisk.fold(LineMap.identity)(LineMap.between(text, _)))
+        } yield (
+          commit,
+          // When the snapshot has no stored text (`missing_source_text`), fall back to the
+          // identity map rather than diffing `""` against the file on disk and claiming
+          // every line changed.
+          if text.isEmpty then LineMap.identity
+          else onDisk.fold(LineMap.identity)(LineMap.between(text, _))
+        )
 
       def readFile(
           repository: String,
@@ -264,9 +299,15 @@ object AgentTools {
           startLine: Int,
           revision: Option[String],
           endLine: Option[Int]
-      ): IO[ReadFileOutput] =
+      ): IO[ReadFileOutput] = {
+        val first = startLine.max(1)
         for {
-          repo     <- slug(repository)
+          repo <- slug(repository)
+          _    <- endLine.traverse_ { end =>
+                 ToolInputError(s"endLine ($end) is before startLine ($first)")
+                   .raiseError[IO, Unit]
+                   .whenA(end < first)
+               }
           answer   <- answering(repo, revision)
           data     <- graphql.run(McpQueries.FileText, fileVars(repo, answer.revision, path))
           snapshot <- snapshotOf(data, repository, answer.revision)
@@ -275,8 +316,9 @@ object AgentTools {
           text     <- decode[String](document.downField("text"))
           language <- decode[Option[String]](document.downField("language"))
           lines     = text.linesIterator.toVector
-          first     = startLine.max(1)
-          last      = endLine.getOrElse(first + DefaultReadLines - 1).min(lines.size)
+          maxLast   = (first.toLong + MaxReadLines - 1L).min(lines.size.toLong).toInt
+          defLast   = (first.toLong + DefaultReadLines - 1L).min(lines.size.toLong).toInt
+          last      = endLine.fold(defLast)(_.min(maxLast))
         } yield ReadFileOutput(
           repository = repo.render,
           commit = commit,
@@ -287,6 +329,7 @@ object AgentTools {
           totalLines = lines.size,
           content = numbered(lines, first, last)
         )
+      }
 
       def listFiles(
           repository: String,
@@ -302,7 +345,7 @@ object AgentTools {
                       "owner"    -> repo.owner.asJson,
                       "name"     -> repo.name.asJson,
                       "revision" -> answer.revision.asJson,
-                      "path"     -> path.map(_.stripPrefix("/")).filter(_.nonEmpty).asJson
+                      "path"     -> path.map(_.dropWhile(_ == '/')).filter(_.nonEmpty).asJson
                     )
                   )
           snapshot <- snapshotOf(data, repository, answer.revision)
@@ -369,9 +412,13 @@ object AgentTools {
           )
           .map(ListRepositoriesOutput(_))
 
-      private def page(after: Option[String], exclude: Option[RepoSlug]): JsonObject =
+      private def page(
+          first: Int,
+          after: Option[String],
+          exclude: Option[RepoSlug]
+      ): JsonObject =
         JsonObject(
-          "first"   -> PageSize.asJson,
+          "first"   -> first.asJson,
           "after"   -> after.asJson,
           "exclude" -> exclude.fold(Json.Null)(r =>
             Json.obj("owner" -> r.owner.asJson, "name" -> r.name.asJson)
@@ -387,32 +434,42 @@ object AgentTools {
           byPosition: PersistedQuery,
           variables: JsonObject
       ): IO[ACursor] =
+        resolveTarget(named).flatMap(queryTarget(_, byText, byPosition, variables))
+
+      private def resolveTarget(named: Target): IO[ResolvedTarget] =
         named match {
-          case Target.Text(symbol) =>
-            graphql
-              .run(byText, variables.add("text", symbol.asJson))
-              .flatMap(data => at(data, "symbol").liftTo[IO](unknownSymbol(symbol)))
+          case Target.Text(symbol)       => IO.pure(ResolvedTarget.Text(symbol))
           case Target.At(repo, position) =>
             answering(repo, position.revision).flatMap { answer =>
               answer.checkout match {
                 case None =>
-                  symbolAt(
-                    byPosition,
-                    variables,
-                    repo,
-                    answer.revision,
-                    position,
-                    position.line - 1
+                  IO.pure(
+                    ResolvedTarget.At(repo, answer.revision, position, position.line - 1)
                   )
                 case Some(local) =>
                   lineMap(local, repo, answer.revision, position.path).flatMap { (commit, map) =>
                     map
                       .toSnapshot(position.line - 1)
                       .liftTo[IO](changedLines(position.path, position.line, position.line, commit))
-                      .flatMap(symbolAt(byPosition, variables, repo, Some(commit), position, _))
+                      .map(line0 => ResolvedTarget.At(repo, Some(commit), position, line0))
                   }
               }
             }
+        }
+
+      private def queryTarget(
+          resolved: ResolvedTarget,
+          byText: PersistedQuery,
+          byPosition: PersistedQuery,
+          variables: JsonObject
+      ): IO[ACursor] =
+        resolved match {
+          case ResolvedTarget.Text(symbol) =>
+            graphql
+              .run(byText, variables.add("text", symbol.asJson))
+              .flatMap(data => at(data, "symbol").liftTo[IO](unknownSymbol(symbol)))
+          case ResolvedTarget.At(repo, revision, position, line0) =>
+            symbolAt(byPosition, variables, repo, revision, position, line0)
         }
 
       /** The `Symbol` at `position`'s column of the 0-based `line`, at `revision`. */
@@ -677,12 +734,22 @@ object AgentTools {
   /** A Horizon range (0-based, end-exclusive) as the tools number it (1-based, inclusive):
     * the exclusive 0-based end character is the inclusive 1-based end column.
     */
+  private enum ResolvedTarget {
+    case Text(symbol: String)
+    case At(repo: RepoSlug, revision: Option[String], position: FilePosition, line0: Int)
+  }
+
   private final case class Span(line: Int, column: Int, endLine: Int, endColumn: Int)
 
   private given Decoder[Span] =
-    Decoder.forProduct4("startLine", "startCharacter", "endLine", "endCharacter")(
-      (sl: Int, sc: Int, el: Int, ec: Int) => Span(sl + 1, sc + 1, el + 1, ec)
-    )
+    Decoder.forProduct4("startLine", "startCharacter", "endLine", "endCharacter") {
+      (sl: Int, sc: Int, el: Int, ec: Int) =>
+        val startLine = sl + 1
+        val startCol  = sc + 1
+        if el == sl && ec <= sc then Span(startLine, startCol, startLine, startCol)
+        else if el > sl && ec == 0 then Span(startLine, startCol, el, 1)
+        else Span(startLine, startCol, el + 1, ec.max(1))
+    }
 
   private given Decoder[SymbolHit] = Decoder.instance { c =>
     (
