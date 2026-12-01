@@ -110,7 +110,21 @@ object IngestResolver {
   }
 
   private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] =
-    IO.raiseWhen(input.sizeBytes <= 0)(GraphQLError("sizeBytes must be positive"))
+    for {
+      _ <- IO.raiseWhen(input.sizeBytes <= 0)(GraphQLError("sizeBytes must be positive"))
+      _ <- IO.raiseUnless(
+             horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.org) &&
+               horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.name)
+           )(GraphQLError("invalid repository org or name"))
+      _ <- input.gheToken match {
+             case Some(token) if token.isEmpty || token.exists(c => c <= 0x20 || c == 0x7f) =>
+               IO.raiseError(GraphQLError("invalid gheToken"))
+             case _ => IO.unit
+           }
+    } yield ()
+
+  private val FinalizeUnauthorized: GraphQLError =
+    GraphQLError("upload not found or not authorized")
 
   private def finalize(
       viewer: ViewerContext,
@@ -119,18 +133,22 @@ object IngestResolver {
   ): IO[IngestJob] = {
     val uploads = IndexUploads.instance(env.resources.pool, env.resources.objects)
     for {
+      // Reject anonymous callers before looking up the upload id so unauthenticated
+      // callers cannot probe whether a UUID exists.
+      _        <- IO.raiseWhen(viewer.identity == RequestIdentity.Anonymous)(NoCredential)
       uploadId <- parseUploadId(args.uploadId)
       row      <- uploads.loadOption(uploadId).flatMap {
                case Some(found) => IO.pure(found)
-               case None        =>
-                 IO.raiseError(
-                   GraphQLError(describe(horizon.ingest.FinalizeError.UploadNotFound))
-                 )
+               case None        => IO.raiseError(FinalizeUnauthorized)
              }
       expected = s"${row.repo.org}/${row.repo.name}"
-      _       <- authorizeUploader(env, viewer.identity, row.repoId, expected)
-      result  <- uploads.finalize(uploadId)
-      jobId   <- result match {
+      // Never leak the upload's owning repository name (or distinguish unknown upload
+      // from unauthorized) when authorization fails.
+      _ <- authorizeUploader(env, viewer.identity, row.repoId, expected).adaptError { case _ =>
+             FinalizeUnauthorized
+           }
+      result <- uploads.finalize(uploadId)
+      jobId  <- result match {
                  case Right(id)     => IO.pure(id)
                  case Left(failure) => IO.raiseError(GraphQLError(describe(failure)))
                }

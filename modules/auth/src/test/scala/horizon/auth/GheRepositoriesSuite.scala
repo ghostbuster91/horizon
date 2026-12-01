@@ -126,4 +126,14 @@ object GheRepositoriesSuite extends SimpleIOSuite {
     val body = Json.obj("full_name" -> "acme/widgets".asJson, "visibility" -> "secret".asJson)
     describe(body).attempt.map(result => expect(result.isLeft))
   }
+
+  test("describe rejects dot-segments and path separators without calling GHE") {
+    val refusing = Client.fromHttpApp(HttpApp[IO](_ => IO.raiseError(RuntimeException("called"))))
+    val lookup   = GheRepositoryLookup.instance(refusing, apiBase)
+    for {
+      parent <- lookup.describe("ghu_token", "..", "meta").attempt
+      dot    <- lookup.describe("ghu_token", "acme", ".").attempt
+      slash  <- lookup.describe("ghu_token", "acme/other", "widgets").attempt
+    } yield expect.all(parent.isLeft, dot.isLeft, slash.isLeft)
+  }
 }

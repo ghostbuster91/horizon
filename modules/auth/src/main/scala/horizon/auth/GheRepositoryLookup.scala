@@ -32,31 +32,42 @@ trait GheRepositoryLookup[F[_]] {
 
 object GheRepositoryLookup {
 
+  private val ValidSegment = "^[A-Za-z0-9._-]+$".r
+
+  /** Rejects path-traversal segments (`.`, `..`), slashes, whitespace, and control
+    * characters before they can be interpolated into a GHE REST path.
+    */
+  def isValidSegment(segment: String): Boolean =
+    segment.nonEmpty && segment != "." && segment != ".." && ValidSegment.matches(segment)
+
   def instance(client: Client[IO], apiBase: Uri): GheRepositoryLookup[IO] =
     new GheRepositoryLookup[IO] {
 
-      def describe(accessToken: String, owner: String, name: String): IO[Option[GheRepository]] = {
-        val path = s"/repos/$owner/$name"
-        client.run(GheRepositories.authorized(accessToken, apiBase / "repos" / owner / name)).use {
-          response =>
-            response.status match {
-              case Status.NotFound            => IO.pure(None)
-              case status if status.isSuccess =>
-                response
-                  .as[Json]
-                  .flatMap(json =>
-                    IO.fromEither(
-                      json
-                        .as(using repository)
-                        .left
-                        .map(failure => IllegalStateException(s"GHE $path: ${failure.message}"))
+      def describe(accessToken: String, owner: String, name: String): IO[Option[GheRepository]] =
+        if !isValidSegment(owner) || !isValidSegment(name) then
+          IO.raiseError(IllegalArgumentException(s"invalid repository name: $owner/$name"))
+        else {
+          val path = s"/repos/$owner/$name"
+          client.run(GheRepositories.authorized(accessToken, apiBase / "repos" / owner / name)).use {
+            response =>
+              response.status match {
+                case Status.NotFound            => IO.pure(None)
+                case status if status.isSuccess =>
+                  response
+                    .as[Json]
+                    .flatMap(json =>
+                      IO.fromEither(
+                        json
+                          .as(using repository)
+                          .left
+                          .map(failure => IllegalStateException(s"GHE $path: ${failure.message}"))
+                      )
                     )
-                  )
-                  .map(Some(_))
-              case status => IO.raiseError(IllegalStateException(s"GHE $path answered $status"))
-            }
+                    .map(Some(_))
+                case status => IO.raiseError(IllegalStateException(s"GHE $path answered $status"))
+              }
+          }
         }
-      }
     }
 
   /** `visibility` where GHE reports it; otherwise only `private`, which an older GHE also

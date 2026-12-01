@@ -282,4 +282,93 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     )
       .map(result => expect(result._1.errors.nonEmpty))
   }
+
+  test("createIndexUpload rejects path-traversal org or name before calling GHE") {
+    for {
+      parent <- create(human("ghu_alice"), "..", "meta", commit = 11)
+      slash  <- create(human("ghu_alice"), "acme", "a/b", commit = 12)
+    } yield expect.all(
+      parent._1.errors.exists(_.toString.contains("invalid repository")),
+      parent._2.isEmpty,
+      slash._1.errors.exists(_.toString.contains("invalid repository")),
+      slash._2.isEmpty
+    )
+  }
+
+  test(
+    "finalizeIndexUpload rejects anonymous callers before lookup and never leaks private repo names"
+  ) {
+    val secretRepo                                                                              = GheRepository("secret-org/secret-repo", Visibility.Private, canPush = true)
+    def runFinalize(viewer: ViewerContext, uploadId: String): IO[GraphQLResponse[CalibanError]] = {
+      val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
+      val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))
+      val query   = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
+      harness.resources
+        .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+        .use { resources =>
+          runZio(
+            GraphQLApi.build(Env.live(resources)).flatMap { api =>
+              ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
+                interpreter
+                  .provideEnvironment(ZEnvironment(viewer))
+                  .executeRequest(GraphQLRequest(query = Some(query)))
+              }
+            }
+          )
+        }
+    }
+
+    for {
+      created <- create(
+                   human("ghu_owner"),
+                   "secret-org",
+                   "secret-repo",
+                   Map(("ghu_owner", "secret-org/secret-repo") -> secretRepo),
+                   commit = 13
+                 )
+      uploadId = created._1.data.toString
+                   .split("uploadId\":\"")
+                   .drop(1)
+                   .head
+                   .takeWhile(_ != '"')
+      anonResp <- runFinalize(
+                    ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly),
+                    uploadId
+                  )
+      anonDirect <- {
+        val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
+        val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))
+        harness.resources.use { resources =>
+          runZio(
+            IngestResolver
+              .finalizeIndexUpload(FinalizeIndexUploadArgs(uploadId), Env.live(resources))
+              .run
+              .provideEnvironment(
+                ZEnvironment(ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly))
+              )
+              .either
+          )
+        }
+      }
+      otherHumanResp <- runFinalize(human("ghu_stranger"), uploadId)
+      otherBearer    <- runFinalize(bearer("wrong-token"), uploadId)
+      missingResp    <- runFinalize(human("ghu_stranger"), java.util.UUID.randomUUID().toString)
+    } yield {
+      val anonMsg   = anonResp.errors.map(_.toString).mkString
+      val humanMsg  = otherHumanResp.errors.map(_.toString).mkString
+      val bearerMsg = otherBearer.errors.map(_.toString).mkString
+      val missMsg   = missingResp.errors.map(_.toString).mkString
+      expect.all(
+        anonResp.errors.nonEmpty,
+        !anonMsg.contains("secret-org"),
+        anonDirect.left.exists(_.getMessage.contains("uploads need a credential")),
+        !humanMsg.contains("secret-org"),
+        !humanMsg.contains("secret-repo"),
+        !bearerMsg.contains("secret-org"),
+        !bearerMsg.contains("secret-repo"),
+        humanMsg == missMsg,
+        bearerMsg == missMsg
+      )
+    }
+  }
 }
