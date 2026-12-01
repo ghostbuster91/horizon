@@ -548,4 +548,125 @@ object NavigationApiSuite extends SimpleIOSuite {
         }
     }
   }
+
+  test("Symbol.implementations resolves implementors in leaf repositories (sentinel packages)") {
+    val iface    = "scip-java maven maven/com.leaf/api 1.0.0 com/leaf/Plugin#"
+    val leafImpl = "scip-java maven . . com/app/MyPlugin#"
+
+    database.withConnection { conn =>
+      val rows     = Rows(conn)
+      val apiRepo  = rows.repo("leaf-org", "api", "public")
+      val leafRepo = rows.repo("leaf-org", "app", "public")
+
+      val sApi = rows.snapshot(
+        apiRepo,
+        commitSha = Rows.sha(1401),
+        kind = "release",
+        ref = "refs/tags/v1.0.0"
+      )
+      val sLeaf = rows.snapshot(leafRepo, commitSha = Rows.sha(1402), ref = "refs/heads/main")
+
+      val dApi  = rows.document(sApi, "Plugin.java")
+      val dLeaf = rows.document(sLeaf, "MyPlugin.java")
+
+      val idIface = rows.symbol(iface, apiRepo)
+      val idLeaf  = rows.symbol(leafImpl, leafRepo)
+
+      rows.definition(idIface, sApi, dApi)
+      rows.definition(idLeaf, sLeaf, dLeaf)
+      rows.relationship(sLeaf, idLeaf, idIface, flags = 2)
+    }
+
+    for {
+      store <- InMemoryObjectStore.create
+      res   <- withEnv(store) { env =>
+               execute(
+                 env,
+                 s"""{
+                    |  symbol(text: "$iface") {
+                    |    implementations(first: 10) { nodes { repoName path } }
+                    |  }
+                    |}""".stripMargin
+               )
+             }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty) and
+        expect(s.contains("MyPlugin.java"), s)
+    }
+  }
+
+  test("Document.text and blob reads deduplicate through DataSources within one query") {
+    val sym             = "scip-java maven maven/com.dedup/lib 1.0.0 com/dedup/Dedup#"
+    val (snapId, docId) = database.withConnection { conn =>
+      val rows = Rows(conn)
+      val repo = rows.repo("dedup-org", "lib", "public")
+      val snap = rows.snapshot(repo, commitSha = Rows.sha(1501), ref = "refs/heads/main")
+      val doc  = rows.document(snap, "Dedup.java")
+      val id   = rows.symbol(sym, repo)
+      rows.definition(id, snap, doc)
+      (snap, doc)
+    }
+    val scipDoc = ScipDocument(
+      relativePath = "Dedup.java",
+      language = Some("java"),
+      occurrences = Vector(ScipOccurrence(ScipRange(0, 0, 0, 5), sym, 1, None)),
+      symbols = Vector.empty,
+      text = Some("class Dedup {}\n")
+    )
+
+    for {
+      backing <- InMemoryObjectStore.create
+      blobUri <- backing.put(
+                   ObjectKeys.occurrenceBlob(snapId, "Dedup.java"),
+                   OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
+                 )
+      sourceUri <- backing.put(
+                     ObjectKeys.sourceText(snapId, "Dedup.java"),
+                     SourceText.encode("class Dedup {}\n")
+                   )
+      _       = setBlobUri(docId, blobUri.render)
+      _       = setSourceUri(docId, sourceUri.render)
+      gets   <- Ref.of[IO, Map[String, Int]](Map.empty)
+      counted = new ObjectStore[IO] {
+                  override def uriOf(key: String): ObjectUri                      = backing.uriOf(key)
+                  override def put(key: String, bytes: ByteVector): IO[ObjectUri] =
+                    backing.put(key, bytes)
+                  override def get(uri: ObjectUri): IO[ByteVector] =
+                    gets.update(m => m.updated(uri.render, m.getOrElse(uri.render, 0) + 1)) *>
+                      backing.get(uri)
+                  override def read(uri: ObjectUri): Stream[IO, Byte]      = backing.read(uri)
+                  override def stat(key: String): IO[Option[StoredObject]] = backing.stat(key)
+                  override def presignPut(
+                      key: String,
+                      expiresIn: FiniteDuration
+                  ): IO[PresignedUpload]                             = backing.presignPut(key, expiresIn)
+                  override def deletePrefix(prefix: String): IO[Int] = backing.deletePrefix(prefix)
+                }
+      res <- withEnv(counted) { env =>
+               val query =
+                 """{
+                   |  repository(owner: "dedup-org", name: "lib") {
+                   |    snapshot(revision: "main") {
+                   |      document(path: "Dedup.java") {
+                   |        t1: text
+                   |        t2: text
+                   |        t3: text
+                   |        t4: text
+                   |        occurrences { isDefinition }
+                   |        hover(line: 0, character: 1) { displayName }
+                   |        definition(line: 0, character: 1) { path }
+                   |      }
+                   |    }
+                   |  }
+                   |}""".stripMargin
+               execute(env, query)
+             }
+      counts <- gets.get
+    } yield expect.all(
+      res.errors.isEmpty,
+      counts.get(sourceUri.render).contains(1),
+      counts.get(blobUri.render).contains(1)
+    )
+  }
 }

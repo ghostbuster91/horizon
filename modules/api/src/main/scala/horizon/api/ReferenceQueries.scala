@@ -172,15 +172,17 @@ object ImplementationsResolver {
             .query(SymbolImplementationsRequest(meta.symbolKey, args, access))
             .flatMap { result =>
               ZQuery
-                .foreach(result.page)(id =>
+                .foreach(result.page)(impl =>
                   env.definitionDataSource
-                    .query(DefinitionRequest(id, fromSnapshot = None, access))
+                    .query(
+                      DefinitionRequest(impl.symbolId, fromSnapshot = impl.fromSnapshot, access)
+                    )
                     .flatMap(LocationBuilder.ofResolved(_, env))
                 )
                 .map { locations =>
                   LocationConnection(
                     locations.flatten,
-                    Pagination.pageInfo(result.page, result.hasMore, args.after)(_.value)
+                    Pagination.pageInfo(result.page, result.hasMore, args.after)(_.symbolId.value)
                   )
                 }
             }
