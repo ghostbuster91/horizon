@@ -1,5 +1,8 @@
 package horizon.api
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+
 import caliban.*
 import caliban.execution.{ExecutionRequest, Field}
 import caliban.parsing.Parser
@@ -10,6 +13,7 @@ import caliban.wrappers.CostEstimation.maxCost
 import caliban.wrappers.Wrappers.{maxDepth, maxFields}
 import caliban.wrappers.{ApolloPersistedQueries, Wrapper}
 import cats.effect.IO
+import scodec.bits.ByteVector
 import zio.{Task, UIO, ZIO}
 
 /** Assembles spec §6's schema and spec §6's "operational rules — not optional" around it,
@@ -49,7 +53,8 @@ object GraphQLApi {
   def build(
       env: Env,
       persistedQueries: Map[String, String] = Map.empty,
-      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited
+      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited,
+      bearerRateLimiter: RateLimiter[IO, ByteVector] = RateLimiter.unlimited
   ): Task[GraphQL[ViewerContext]] =
     staticPersistence(persistedQueries).map { persistence =>
       val api = graphQL[ViewerContext, Query, Mutation, Unit](
@@ -63,7 +68,7 @@ object GraphQLApi {
         .withWrapper(maxCost(MaxCost, skipForPersistedQueries = false)(fieldCost))
         .withWrapper(ciOperationGate)
         .withWrapper(ApolloPersistedQueries.wrapper(persistence))
-        .withWrapper(adHocGate(env, adHocRateLimiter))
+        .withWrapper(adHocGate(env, adHocRateLimiter, bearerRateLimiter))
     }
 
   /** Pre-registered persisted-query store only: untrusted callers must never be able to
@@ -99,7 +104,8 @@ object GraphQLApi {
     */
   private def adHocGate(
       env: Env,
-      rateLimiter: AdHocRateLimiter[IO]
+      rateLimiter: AdHocRateLimiter[IO],
+      bearerRateLimiter: RateLimiter[IO, ByteVector]
   ): Wrapper.OverallWrapper[ViewerContext] =
     new Wrapper.OverallWrapper[ViewerContext] {
       override val priority: Int = 100
@@ -133,7 +139,28 @@ object GraphQLApi {
                           )
                         )
                     }
-                case RequestIdentity.Bearer(_) => f(request)
+                case RequestIdentity.Bearer(token) =>
+                  val key = ByteVector.view(
+                    MessageDigest.getInstance("SHA-256").digest(token.getBytes(UTF_8))
+                  )
+                  Bridge
+                    .task(bearerRateLimiter.allow(key))(using env.resources.ioRuntime)
+                    .catchAll(_ => ZIO.succeed(true))
+                    .flatMap {
+                      case true  => f(request)
+                      case false =>
+                        ZIO.succeed(
+                          GraphQLResponse(
+                            Value.NullValue,
+                            List(
+                              CalibanError.ValidationError(
+                                "CI bearer rate limit exceeded; try again shortly.",
+                                ""
+                              )
+                            )
+                          )
+                        )
+                    }
                 case RequestIdentity.Anonymous =>
                   ZIO.succeed(
                     GraphQLResponse(
@@ -152,9 +179,9 @@ object GraphQLApi {
     }
 
   /** Restricts `Bearer` callers (whose token is validated per-repository inside
-    * [[IngestResolver]]) to the CI ingest control-plane operations so an attacker cannot
-    * bypass [[adHocGate]] on navigation queries simply by sending an arbitrary
-    * `Authorization: Bearer ...` header.
+    * [[IngestResolver]]) to a single CI ingest control-plane operation per request so an
+    * attacker cannot bypass [[adHocGate]] on navigation queries or bundle hundreds of
+    * aliased ingest fields to amplify Argon2id/OIDC verification.
     */
   private val ciOperationGate: Wrapper.ValidationWrapper[ViewerContext] =
     new Wrapper.ValidationWrapper[ViewerContext] {
@@ -167,8 +194,15 @@ object GraphQLApi {
               viewer.identity match {
                 case RequestIdentity.Bearer(_) =>
                   val roots = executionRequest.field.fields.map(_.name)
-                  if roots.nonEmpty && roots.forall(CiAllowedRootFields.contains) then
+                  if roots.size == 1 && CiAllowedRootFields.contains(roots.head) then
                     ZIO.succeed(executionRequest)
+                  else if roots.nonEmpty && roots.forall(CiAllowedRootFields.contains) then
+                    ZIO.fail(
+                      CalibanError.ValidationError(
+                        "CI bearer requests may only invoke one ingest control-plane field per request.",
+                        ""
+                      )
+                    )
                   else
                     ZIO.fail(
                       CalibanError.ValidationError(

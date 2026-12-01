@@ -1,14 +1,15 @@
 package horizon.api.http
 
+import cats.effect.IO
 import io.circe.syntax.*
 import io.circe.{Decoder, Json}
-import org.http4s.HttpRoutes
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.Http4sDsl
+import org.http4s.{DecodeFailure, HttpRoutes, Request, Response}
 import zio.Task
 import zio.interop.catz.*
 
-import horizon.api.{AppResources, Bridge}
+import horizon.api.{AppResources, Bridge, RateLimiter}
 import horizon.auth.{DeviceFlow, DevicePollResult, LoginError}
 
 /** ADR 0010's editor login over HTTP: `horizon login` starts a device authorization here and
@@ -23,6 +24,28 @@ import horizon.auth.{DeviceFlow, DevicePollResult, LoginError}
   */
 object DeviceLoginRoutes {
 
+  final case class RateLimiters(
+      startPerClient: RateLimiter[IO, String],
+      startGlobal: RateLimiter[IO, Unit],
+      pollPerClient: RateLimiter[IO, String]
+  )
+
+  object RateLimiters {
+    val unlimited: RateLimiters =
+      RateLimiters(
+        startPerClient = RateLimiter.unlimited,
+        startGlobal = RateLimiter.unlimited,
+        pollPerClient = RateLimiter.unlimited
+      )
+
+    def default: IO[RateLimiters] =
+      for {
+        startPerClient <- RateLimiter.instance[String](permitsPerMinute = 15, burst = 5)
+        startGlobal    <- RateLimiter.instance[Unit](permitsPerMinute = 60, burst = 20)
+        pollPerClient  <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 15)
+      } yield RateLimiters(startPerClient, startGlobal, pollPerClient)
+  }
+
   private final case class PollRequest(handle: String)
 
   private given Decoder[PollRequest] = Decoder.forProduct1("handle")(PollRequest.apply)
@@ -30,28 +53,62 @@ object DeviceLoginRoutes {
   private val dsl = Http4sDsl[Task]
   import dsl.*
 
-  def routes(resources: AppResources): HttpRoutes[Task] =
+  def routes(
+      resources: AppResources,
+      rateLimiters: RateLimiters = RateLimiters.unlimited
+  ): HttpRoutes[Task] =
     HttpRoutes.of[Task] {
-      case POST -> Root / "auth" / "device" / "start" =>
-        run(resources)(_.start).flatMap {
-          case Right(start) =>
-            Ok(
-              Json.obj(
-                "user_code"        -> start.userCode.asJson,
-                "verification_uri" -> start.verificationUri.asJson,
-                "interval"         -> start.interval.toSeconds.asJson,
-                "expires_in"       -> start.expiresIn.toSeconds.asJson,
-                "handle"           -> start.handle.asJson
-              )
-            )
-          case Left(error) => BadGateway(Json.obj("error" -> describe(error).asJson))
+      case req @ POST -> Root / "auth" / "device" / "start" =>
+        val client = clientKey(req)
+        allowStart(resources, rateLimiters, client).flatMap {
+          case false => throttled
+          case true  =>
+            run(resources)(_.start).flatMap {
+              case Right(start) =>
+                Ok(
+                  Json.obj(
+                    "user_code"        -> start.userCode.asJson,
+                    "verification_uri" -> start.verificationUri.asJson,
+                    "interval"         -> start.interval.toSeconds.asJson,
+                    "expires_in"       -> start.expiresIn.toSeconds.asJson,
+                    "handle"           -> start.handle.asJson
+                  )
+                )
+              case Left(error) => BadGateway(Json.obj("error" -> describe(error).asJson))
+            }
         }
 
       case req @ POST -> Root / "auth" / "device" / "poll" =>
-        req.as[PollRequest].flatMap(body => run(resources)(_.poll(body.handle))).flatMap { result =>
-          Ok(pollJson(result))
+        val client = clientKey(req)
+        Bridge.task(rateLimiters.pollPerClient.allow(client))(using resources.ioRuntime).flatMap {
+          case false => throttled
+          case true  =>
+            req.attemptAs[PollRequest].value.flatMap {
+              case Left(_: DecodeFailure) =>
+                BadRequest(Json.obj("error" -> "expected JSON body with handle".asJson))
+              case Right(body) =>
+                run(resources)(_.poll(body.handle)).flatMap(result => Ok(pollJson(result)))
+            }
         }
     }
+
+  private def clientKey(req: Request[Task]): String =
+    req.remoteAddr.map(_.toUriString).getOrElse("unknown")
+
+  private def allowStart(
+      resources: AppResources,
+      rateLimiters: RateLimiters,
+      client: String
+  ): Task[Boolean] =
+    Bridge.task(
+      rateLimiters.startPerClient.allow(client).flatMap {
+        case false => IO.pure(false)
+        case true  => rateLimiters.startGlobal.allow(())
+      }
+    )(using resources.ioRuntime)
+
+  private def throttled: Task[Response[Task]] =
+    TooManyRequests(Json.obj("error" -> "rate limit exceeded; try again shortly".asJson))
 
   private def run[A](resources: AppResources)(
       use: DeviceFlow => cats.effect.IO[A]

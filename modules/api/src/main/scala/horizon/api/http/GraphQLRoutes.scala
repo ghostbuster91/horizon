@@ -7,10 +7,19 @@ import cats.effect.IO
 import org.http4s.dsl.Http4sDsl
 import org.http4s.headers.Location
 import org.http4s.{HttpRoutes, Request, Uri}
+import scodec.bits.ByteVector
 import zio.interop.catz.*
 import zio.{Task, ZIO}
 
-import horizon.api.{AdHocRateLimiter, AppResources, Env, GraphQLApi, RequestIdentity, ViewerContext}
+import horizon.api.{
+  AdHocRateLimiter,
+  AppResources,
+  Env,
+  GraphQLApi,
+  RateLimiter,
+  RequestIdentity,
+  ViewerContext
+}
 
 /** Spec §6's schema, as the two routes `Http4sAdapter` builds directly from a
   * `GraphQLInterpreter` — mounted under `/api/graphql` and `/graphiql` by
@@ -35,10 +44,11 @@ object GraphQLRoutes {
       env: Env,
       apiPath: String,
       persistedQueries: Map[String, String] = Map.empty,
-      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited
+      adHocRateLimiter: AdHocRateLimiter[IO] = AdHocRateLimiter.unlimited,
+      bearerRateLimiter: RateLimiter[IO, ByteVector] = RateLimiter.unlimited
   ): Task[Mounted] =
     for {
-      api         <- GraphQLApi.build(env, persistedQueries, adHocRateLimiter)
+      api         <- GraphQLApi.build(env, persistedQueries, adHocRateLimiter, bearerRateLimiter)
       interpreter <- ZIO.fromEither(api.interpreterEither)
     } yield mount(interpreter, resources, apiPath)
 

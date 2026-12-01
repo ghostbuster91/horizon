@@ -14,6 +14,7 @@ import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
 import org.http4s.server.middleware.ErrorAction
 import org.slf4j.LoggerFactory
+import scodec.bits.ByteVector
 import skunk.Session
 import zio.interop.catz.*
 import zio.{Task, ZIO}
@@ -74,7 +75,9 @@ object Main extends IOApp {
                    config.adHocRateLimitPerMinute,
                    config.adHocRateLimitBurst
                  )
-      _ <- resources(config).use { appResources =>
+      bearerLimiter <- RateLimiter.instance[ByteVector](permitsPerMinute = 120, burst = 30)
+      deviceLimiter <- DeviceLoginRoutes.RateLimiters.default
+      _             <- resources(config).use { appResources =>
              val env                = Env.live(appResources)
              val server: Task[Unit] =
                GraphQLRoutes
@@ -83,9 +86,10 @@ object Main extends IOApp {
                    env,
                    GraphQLRoutes.DefaultApiPath,
                    persistedQueries = PersistedQueries,
-                   adHocRateLimiter = limiter
+                   adHocRateLimiter = limiter,
+                   bearerRateLimiter = bearerLimiter
                  )
-                 .flatMap(mounted => serve(config, appResources, mounted))
+                 .flatMap(mounted => serve(config, appResources, mounted, deviceLimiter))
              IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
                Bridge.toIO(server)
            }
@@ -99,12 +103,13 @@ object Main extends IOApp {
   private def serve(
       config: ApiConfig,
       appResources: AppResources,
-      mounted: GraphQLRoutes.Mounted
+      mounted: GraphQLRoutes.Mounted,
+      deviceLimiter: DeviceLoginRoutes.RateLimiters
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
     val rootRoutes      = HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
-      DeviceLoginRoutes.routes(appResources)
+      DeviceLoginRoutes.routes(appResources, deviceLimiter)
     val routes: HttpRoutes[Task] = Router(
       s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql,
       "/graphiql"                         -> mounted.graphiql,

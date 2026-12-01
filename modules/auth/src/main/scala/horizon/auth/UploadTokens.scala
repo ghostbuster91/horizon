@@ -76,12 +76,14 @@ final class UploadTokens private (session: Session[IO]) {
         session.option(UploadTokensStatements.loadForVerify)(Sha256.of(secret)).flatMap {
           case None      => IO.pure(None)
           case Some(row) =>
-            if !Argon2Hasher.verify(secret, Argon2Hasher.Hash(row.salt, row.hash)) then
-              IO.pure(None)
-            else
-              session
-                .option(UploadTokensStatements.repoBound)((row.id, repoId))
-                .map(_.map(_ => row.id))
+            IO.blocking(Argon2Hasher.verify(secret, Argon2Hasher.Hash(row.salt, row.hash)))
+              .flatMap {
+                case false => IO.pure(None)
+                case true  =>
+                  session
+                    .option(UploadTokensStatements.repoBound)((row.id, repoId))
+                    .map(_.map(_ => row.id))
+              }
         }
     }
 

@@ -12,7 +12,7 @@ import weaver.SimpleIOSuite
 import zio.interop.catz.*
 import zio.{Runtime, Task, Unsafe, ZEnvironment}
 
-import horizon.api.http.{CorsPolicy, HealthRoutes, LoginRoutes}
+import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, HealthRoutes, LoginRoutes}
 import horizon.auth.{AuthenticatedSession, UserId}
 
 /** Tests for operational HTTP routes and guards: `/healthz`, `/readyz`, per-user ad-hoc
@@ -240,6 +240,105 @@ object OperationalRoutesSuite extends SimpleIOSuite {
         ci == RequestIdentity.Bearer("an-upload-token"),
         logout.status == Status.NoContent,
         after == RequestIdentity.Anonymous
+      )
+    }
+  }
+
+  test("GraphQLApi rate-limits CI bearer tokens and rejects multi-root aliased CI queries") {
+    val bearer1 = ViewerContext(RequestIdentity.Bearer("tok-a"), RepoAccess.publicOnly)
+    val bearer2 = ViewerContext(RequestIdentity.Bearer("tok-b"), RepoAccess.publicOnly)
+    val single  = GraphQLRequest(query = Some("""{ ingestJob(id: "1") { id } }"""))
+    val aliased = GraphQLRequest(
+      query = Some("""{ a: ingestJob(id: "1") { id } b: ingestJob(id: "2") { id } }""")
+    )
+
+    harness.withEnv { env =>
+      for {
+        bearerLimiter <-
+          RateLimiter.instance[scodec.bits.ByteVector](permitsPerMinute = 60, burst = 1)
+        results <-
+          runZio {
+            GraphQLApi
+              .build(env, bearerRateLimiter = bearerLimiter)
+              .flatMap(api => zio.ZIO.fromEither(api.interpreterEither))
+              .flatMap { interpreter =>
+                for {
+                  first <-
+                    interpreter.provideEnvironment(ZEnvironment(bearer1)).executeRequest(single)
+                  second <-
+                    interpreter.provideEnvironment(ZEnvironment(bearer1)).executeRequest(single)
+                  other <-
+                    interpreter.provideEnvironment(ZEnvironment(bearer2)).executeRequest(aliased)
+                } yield (first, second, other)
+              }
+          }
+      } yield {
+        val (first, second, other) = results
+        expect.all(
+          first.errors.isEmpty,
+          second.errors.exists(_.msg.contains("rate limit")),
+          other.errors.exists(_.msg.contains("one ingest control-plane field"))
+        )
+      }
+    }
+  }
+
+  test("DeviceLoginRoutes rate-limits /start and /poll and returns 400 on malformed JSON") {
+    import scala.concurrent.duration.*
+    import horizon.auth.{GheDeviceAuth, GheDeviceCode, GheDevicePoll, GheOAuthError}
+
+    val stubDevice = new GheDeviceAuth[IO] {
+      def requestDeviceCode: IO[Either[GheOAuthError, GheDeviceCode]] =
+        IO.pure(
+          Right(
+            GheDeviceCode(
+              deviceCode = "dev-code",
+              userCode = "ABCD-1234",
+              verificationUri = "https://ghe.example.com/login/device",
+              expiresIn = 15.minutes,
+              interval = 5.seconds
+            )
+          )
+        )
+      def poll(deviceCode: String): IO[GheDevicePoll] = IO.pure(GheDevicePoll.Pending)
+    }
+
+    harness.withResources { resources =>
+      for {
+        startPerClient <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 1)
+        startGlobal    <- RateLimiter.instance[Unit](permitsPerMinute = 60, burst = 10)
+        pollPerClient  <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 2)
+        limiters        = DeviceLoginRoutes.RateLimiters(startPerClient, startGlobal, pollPerClient)
+        app             =
+          DeviceLoginRoutes.routes(resources.copy(gheDeviceAuth = stubDevice), limiters).orNotFound
+        start1 <-
+          runZio(app.run(Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/start"))))
+        start2 <-
+          runZio(app.run(Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/start"))))
+        badPoll <- runZio(
+                     app.run(
+                       Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/poll"))
+                         .withEntity("not-json")
+                     )
+                   )
+        okPoll <- runZio(
+                    app.run(
+                      Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/poll"))
+                        .withEntity("""{"handle":"bad"}""")
+                    )
+                  )
+        throttledPoll <- runZio(
+                           app.run(
+                             Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/poll"))
+                               .withEntity("""{"handle":"bad"}""")
+                           )
+                         )
+      } yield expect.all(
+        start1.status == Status.Ok,
+        start2.status == Status.TooManyRequests,
+        badPoll.status == Status.BadRequest,
+        okPoll.status == Status.Ok,
+        throttledPoll.status == Status.TooManyRequests
       )
     }
   }
