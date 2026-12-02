@@ -5,6 +5,9 @@ import java.nio.file.Paths
 import cats.effect.IO
 import cats.effect.std.Console
 import cats.syntax.all.*
+import mcptraits.McpServerApi
+import modelcontextprotocol.CallToolResult
+import smithy4s.Document
 
 import horizon.client.GraphQLClient
 import horizon.mcp.tools.HorizonTools
@@ -33,11 +36,11 @@ object AgentServer {
       |both ends. A location's `commit` is the indexed commit it belongs to: pass it as
       |`revision` to read_file to read the code around it.""".stripMargin
 
-  /** Serves from the checkout containing the working directory, when there is one: the
-    * directory an agent starts its MCP servers in is the project it works on. stdout is the
-    * protocol, so the note about it goes to stderr.
+  /** The tools as an MCP server, answering from the checkout containing the working
+    * directory when there is one: the directory an agent starts its MCP servers in is the
+    * project it works on. stdout may be the protocol, so the note about it goes to stderr.
     */
-  def run(graphql: GraphQLClient[IO], version: String): IO[Unit] =
+  def server(graphql: GraphQLClient[IO], version: String): IO[McpServerApi[IO]] =
     IO.blocking(Paths.get("").toAbsolutePath.normalize).flatMap(Checkout.discover).flatMap {
       checkout =>
         checkout.traverse_(local =>
@@ -52,6 +55,19 @@ object AgentServer {
               )(using HorizonTools)
               .left
               .map(IllegalStateException(_))
-          ).flatMap(McpStdio.serve)
+          )
     }
+
+  /** `horizon mcp`: [[server]] over MCP's stdio transport. */
+  def run(graphql: GraphQLClient[IO], version: String): IO[Unit] =
+    server(graphql, version).flatMap(McpStdio.serve)
+
+  /** `horizon mcp <tool>`: one call, as an agent would make it. */
+  def call(
+      graphql: GraphQLClient[IO],
+      version: String,
+      tool: String,
+      arguments: Document
+  ): IO[CallToolResult] =
+    server(graphql, version).flatMap(_.callTool(tool, Some(arguments), None, None))
 }

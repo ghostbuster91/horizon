@@ -99,21 +99,23 @@ object McpServer {
       .map(_.map(tool => tool.tool.name -> tool).to(ListMap))
   }
 
-  private def compileTool[Op[_, _, _, _, _], I, E, O, SI, SO](
-      endpoint: Endpoint[Op, I, E, O, SI, SO],
-      run: Op[I, E, O, SI, SO] => IO[O]
-  ): Either[String, CompiledTool] =
+  /** The tools a service serves, without an implementation: what a client lists. Fails as
+    * [[instance]] does, naming the shape that has no JSON Schema here.
+    */
+  def tools[Alg[_[_, _, _, _, _]]](using service: Service[Alg]): Either[String, List[Tool]] =
+    service.endpoints.toList.traverse(describeTool(_))
+
+  private def describeTool[Op[_, _, _, _, _], I, E, O, SI, SO](
+      endpoint: Endpoint[Op, I, E, O, SI, SO]
+  ): Either[String, Tool] =
     for {
       hint   <- endpoint.hints.get[McpTool].toRight(s"${endpoint.id.show} is not an @mcpTool")
       input  <- JsonSchemas.toolSchema(endpoint.input)
       output <- JsonSchemas.toolSchema(endpoint.output)
     } yield {
-      val name     = hint.name.getOrElse(endpoint.id.name)
-      val decode   = Document.Decoder.fromSchema(endpoint.input)
-      val encode   = Document.Encoder.fromSchema(endpoint.output)
       val readOnly = endpoint.hints.has[Readonly]
-      val tool     = Tool(
-        name = name,
+      Tool(
+        name = hint.name.getOrElse(endpoint.id.name),
         inputSchema = input,
         outputSchema = Some(output),
         description = JsonSchemas.describe(endpoint.hints),
@@ -125,6 +127,16 @@ object McpServer {
           )
         )
       )
+    }
+
+  private def compileTool[Op[_, _, _, _, _], I, E, O, SI, SO](
+      endpoint: Endpoint[Op, I, E, O, SI, SO],
+      run: Op[I, E, O, SI, SO] => IO[O]
+  ): Either[String, CompiledTool] =
+    describeTool(endpoint).map { tool =>
+      val name   = tool.name
+      val decode = Document.Decoder.fromSchema(endpoint.input)
+      val encode = Document.Encoder.fromSchema(endpoint.output)
       CompiledTool(
         tool,
         arguments =>

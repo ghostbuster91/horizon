@@ -7,9 +7,12 @@ import cats.syntax.all.*
 import com.monovore.decline.{Argument, Command, Opts}
 import fs2.io.file.Path
 import org.http4s.Uri
+import smithy4s.Document
 
 import horizon.auth.UploadTokenId
 import horizon.db.SnapshotKind
+import horizon.mcp.McpServer
+import horizon.mcp.tools.HorizonTools
 
 final case class RepoSlug(org: String, name: String) {
   def render: String = s"$org/$name"
@@ -36,6 +39,11 @@ enum CliCommand {
   case Logout(url: Uri)
   case Lsp(url: Option[Uri])
   case Mcp(url: Option[Uri])
+
+  /** One MCP tool call from the command line (`horizon mcp <tool> ...`), arguments as the
+    * tool's input schema shapes them.
+    */
+  case McpCall(url: Option[Uri], tool: String, arguments: Document)
 }
 
 final case class UploadOptions(
@@ -342,11 +350,20 @@ object CliCommands {
       "Run the language server on stdin/stdout (cross-repository navigation, ADR 0010)."
     )(horizonUrl.orNone.map(CliCommand.Lsp(_)))
 
+  /** With a tool name, one call of that tool, printed as JSON; without, the server. The
+    * tools are listed from the model, so a schema it cannot derive leaves only the server,
+    * which then fails at startup naming the shape (and `JsonSchemasSuite` fails first).
+    */
   private val mcpCmd: Opts[CliCommand] =
     Opts.subcommand(
       "mcp",
-      "Run the MCP server for coding agents on stdin/stdout (cross-repository code search, ADR 0011)."
-    )(horizonUrl.orNone.map(CliCommand.Mcp(_)))
+      "Run the MCP server for coding agents on stdin/stdout (cross-repository code search, ADR 0011), or call one of its tools: `horizon mcp <tool> --help`."
+    )(
+      McpServer
+        .tools(using HorizonTools)
+        .fold(_ => Opts.never, McpToolCommands.opts(_, horizonUrl.orNone))
+        .orElse(horizonUrl.orNone.map(CliCommand.Mcp(_)))
+    )
 
   val opts: Opts[CliCommand] =
     apiCmd

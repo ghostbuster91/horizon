@@ -23,6 +23,7 @@ import horizon.db.Sessions
   *   - `horizon login|logout` — an editor session via GHE's device flow (ADR 0010)
   *   - `horizon lsp` — the language server, on stdin/stdout (ADR 0010)
   *   - `horizon mcp` — the MCP server for coding agents, on stdin/stdout (ADR 0011)
+  *   - `horizon mcp <tool>` — one call of an MCP tool, its result printed as JSON
   */
 object Main
     extends CommandIOApp(
@@ -51,6 +52,8 @@ object Main
     case CliCommand.Logout(url)         => EditorCommands.logout(url)
     case CliCommand.Lsp(url)            => EditorCommands.lsp(url)
     case CliCommand.Mcp(url)            => EditorCommands.mcp(url)
+    case CliCommand.McpCall(url, tool, arguments) =>
+      EditorCommands.mcpCall(url, tool, arguments)
   }
 
   private def runUpload(options: UploadOptions): IO[ExitCode] =

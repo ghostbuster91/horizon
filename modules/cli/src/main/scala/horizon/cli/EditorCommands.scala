@@ -11,7 +11,9 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.Authorization
+import modelcontextprotocol.ContentBlock
 import org.http4s.{AuthScheme, Credentials as HttpCredentials, Method, Request, Uri}
+import smithy4s.Document
 
 import horizon.client.{Credentials, GraphQLClient}
 import horizon.lsp.{HorizonApi, LspServer}
@@ -139,6 +141,21 @@ object EditorCommands {
   def mcp(url: Option[Uri]): IO[ExitCode] =
     connect("mcp", url) { (http, base, token) =>
       AgentServer.run(GraphQLClient.instance(http, base, token), version).as(ExitCode.Success)
+    }
+
+  /** One tool call, made as an agent makes it (the working directory's checkout included):
+    * the result's JSON on stdout, or the tool's error on stderr with a failing exit.
+    */
+  def mcpCall(url: Option[Uri], tool: String, arguments: Document): IO[ExitCode] =
+    connect("mcp", url) { (http, base, token) =>
+      AgentServer
+        .call(GraphQLClient.instance(http, base, token), version, tool, arguments)
+        .flatMap { result =>
+          val text = result.content.collect { case ContentBlock.TextCase(t) => t.text }.mkString("\n")
+          if result.isError.contains(true) then
+            Console[IO].errorln(s"horizon mcp $tool: $text").as(ExitCode.Error)
+          else Console[IO].println(text).as(ExitCode.Success)
+        }
     }
 
   /** The build's version, from the jar manifest sbt writes; `dev` when run from classes. */

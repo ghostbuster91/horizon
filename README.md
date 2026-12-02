@@ -181,6 +181,19 @@ horizon login --url https://horizon.example.com
 claude mcp add horizon -- horizon mcp             # Claude Code; other clients: run `horizon mcp`
 ```
 
+Every tool is also a command, for a person or a script: `horizon mcp <tool>` makes the
+call an agent would make and prints the result as JSON. Required arguments are
+positional; the rest are flags named after the tool's arguments (`--exclude-repository`,
+and `--at-line`, `--at-column`, ... for a position). `horizon mcp <tool> --help` lists
+them.
+
+```sh
+horizon mcp search_symbols Greeter                # find the SCIP symbol string by name
+horizon mcp find_references 'semanticdb maven maven/com.acme/mylib 1.2.3 com/acme/Greeter#greet().'
+horizon mcp symbols_at acme/billing src/main/java/com/acme/Main.java 12
+horizon mcp read_file acme/mylib src/main/java/com/acme/Greeter.java | jq -r .content
+```
+
 | Tool | What it answers |
 | --- | --- |
 | `search_symbols` | Symbols whose name contains a query, in every repository you can see |

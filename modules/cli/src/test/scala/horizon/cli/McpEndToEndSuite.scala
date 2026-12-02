@@ -480,4 +480,54 @@ object McpEndToEndSuite extends IOSuite {
     call[ReadFileOutput](agents.human, "read_file", """{"repository":"acme/nope","path":"x"}""")
       .map(out => expect(out.left.exists(_.contains("list_repositories")), out.toString))
   }
+
+  /** `horizon mcp <words>`: parsed as the CLI parses it, then called as an agent calls it. */
+  private def fromCli[O](tools: McpServerApi[IO], words: String*)(using
+      schema: Schema[O]
+  ): IO[O] =
+    CliCommands.command.parse("mcp" +: words, env = Map.empty) match {
+      case Right(CliCommand.McpCall(None, name, arguments)) =>
+        ok[O](tools, name, smithy4s.json.Json.writeDocumentAsPrettyString(arguments))
+      case other => IO.raiseError(AssertionError(s"not a tool call: $other"))
+    }
+
+  test("the CLI's find_references takes the symbol positionally") { agents =>
+    fromCli[FindReferencesOutput](
+      agents.human,
+      "find_references",
+      LibGreet,
+      "--exclude-repository",
+      s"$Org/consumer"
+    ).map(out =>
+      expect.same(List(location(billing, billingMain, billingOldGreet)), out.locations)
+    )
+  }
+
+  test("the CLI's describe_symbol takes a position as flattened --at-* flags") { agents =>
+    val span = billingMain.span(billingFormatCall)
+    fromCli[DescribeSymbolOutput](
+      agents.human,
+      "describe_symbol",
+      "--at-repository",
+      s"$Org/billing",
+      "--at-path",
+      billingMain.path,
+      "--at-line",
+      (span.startLine + 1).toString,
+      "--at-column",
+      (span.startCharacter + 1).toString
+    ).map(out => expect.same(SentinelFormat, out.symbol))
+  }
+
+  test("the CLI's symbols_at takes its required members positionally, integers parsed") {
+    agents =>
+      val line = consumerGreet1.line + 1
+      fromCli[SymbolsAtOutput](
+        agents.human,
+        "symbols_at",
+        s"$Org/consumer",
+        appJava.path,
+        line.toString
+      ).map(out => expect(out.occurrences.exists(_.symbol == LibGreet), out.toString))
+  }
 }

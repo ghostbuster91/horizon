@@ -63392,6 +63392,7 @@
     "modules/cli/src/main/scala/horizon/cli/EditorCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/IndexFill.scala",
     "modules/cli/src/main/scala/horizon/cli/Main.scala",
+    "modules/cli/src/main/scala/horizon/cli/McpToolCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/UploadClient.scala",
     "modules/db/src/main/scala/horizon/db/Codecs.scala",
     "modules/db/src/main/scala/horizon/db/DbConfig.scala",

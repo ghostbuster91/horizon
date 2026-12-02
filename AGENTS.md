@@ -168,7 +168,9 @@ scip  →  scipIndex  →  occurrenceBlob
   `McpQueries` persisted queries and converts Horizon's 0-based, end-exclusive ranges to the
   tools' 1-based, inclusive ones. `Checkout` is the git repository `horizon mcp` started in:
   calls about it with no `revision` are answered from its newest indexed ancestor, with the
-  lines of `at`/`symbols_at` translated through `LineMap`. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
+  lines of `at`/`symbols_at` translated through `LineMap`. `horizon mcp <tool>` makes one call from
+  the command line: `cli`'s `McpToolCommands` derives a decline subcommand per tool from the
+  tool's input schema (`McpServer.tools`), so a new tool needs no CLI change. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
   (0.19) on the CLI classpath, so they move together.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,

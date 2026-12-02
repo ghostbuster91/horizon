@@ -306,4 +306,60 @@ object CliCommandsSuite extends SimpleIOSuite {
                .attempt
     } yield expect.all(ok == "signed.oidc.jwt", bad.isLeft)
   }
+
+  private def mcp(words: String*) = CliCommands.command.parse("mcp" +: words, env = Map.empty)
+
+  pureTest("mcp with no tool is the server") {
+    expect.same(Right(CliCommand.Mcp(None)), mcp())
+  }
+
+  pureTest("every MCP tool is a subcommand of mcp") {
+    val tools = horizon.mcp.McpServer.tools(using horizon.mcp.tools.HorizonTools).toOption.get
+    expect(tools.size >= 10) and
+      forEach(tools)(tool =>
+        expect(mcp(tool.name, "--help").left.exists(_.toString.contains(tool.name)), tool.name)
+      )
+  }
+
+  pureTest("mcp <tool> shapes the tool's arguments: positionals, kebab-case flags, integers") {
+    expect.same(
+      Right(
+        CliCommand.McpCall(
+          Some(Uri.unsafeFromString("https://h")),
+          "symbols_at",
+          smithy4s.Document.obj(
+            "repository" -> smithy4s.Document.fromString("acme/widgets"),
+            "path"       -> smithy4s.Document.fromString("src/A.java"),
+            "line"       -> smithy4s.Document.fromLong(12L),
+            "endLine"    -> smithy4s.Document.fromLong(14L)
+          )
+        )
+      ),
+      mcp("symbols_at", "acme/widgets", "src/A.java", "12", "--end-line", "14", "--url", "https://h")
+    )
+  }
+
+  pureTest("mcp <tool> with no required member takes its first one positionally, optionally") {
+    val symbol = "semanticdb maven jdk 21 java/lang/String#"
+    expect.same(
+      Right(
+        CliCommand.McpCall(
+          None,
+          "find_references",
+          smithy4s.Document.obj("symbol" -> smithy4s.Document.fromString(symbol))
+        )
+      ),
+      mcp("find_references", symbol)
+    ) and
+      expect.same(
+        Right(CliCommand.McpCall(None, "list_repositories", smithy4s.Document.obj())),
+        mcp("list_repositories")
+      )
+  }
+
+  pureTest("mcp <tool> rejects a malformed integer, naming the flag") {
+    expect(
+      mcp("find_references", "--at-line", "x").left.exists(_.toString.contains("--at-line"))
+    )
+  }
 }
