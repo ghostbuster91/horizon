@@ -12,7 +12,7 @@ import weaver.SimpleIOSuite
 import zio.interop.catz.*
 import zio.{Runtime, Task, Unsafe, ZEnvironment}
 
-import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, HealthRoutes, LoginRoutes}
+import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, HealthRoutes, HomeRoutes, LoginRoutes}
 import horizon.auth.{AuthenticatedSession, UserId}
 
 /** Tests for operational HTTP routes and guards: `/healthz`, `/readyz`, per-user ad-hoc
@@ -67,6 +67,22 @@ object OperationalRoutesSuite extends SimpleIOSuite {
         downBody.contains("postgres unreachable")
       )
     }
+  }
+
+  test("HomeRoutes serves the landing page on / without a session, as text/html behind a CSP") {
+    // Mounted the way Main mounts it, so the Router's prefix handling of "/" is covered too.
+    val routes = org.http4s.server.Router("/" -> HomeRoutes.routes).orNotFound
+    for {
+      resp <- runZio(routes.run(Request[Task](Method.GET, Uri.unsafeFromString("/"))))
+      body <- runZio(resp.bodyText.compile.string)
+      miss <- runZio(routes.run(Request[Task](Method.GET, Uri.unsafeFromString("/nope"))))
+    } yield expect.all(
+      resp.status == Status.Ok,
+      resp.contentType.exists(_.mediaType.isText),
+      resp.headers.get(ci"Content-Security-Policy").isDefined,
+      body.contains("href=\"/login\""),
+      miss.status == Status.NotFound
+    )
   }
 
   test("AdHocRateLimiter isolates per-user buckets and throttles once burst is exhausted") {

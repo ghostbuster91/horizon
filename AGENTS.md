@@ -45,7 +45,7 @@ devShell; config is `HORIZON_*` env vars, listed in the README):
 
 ```sh
 sbt "cli/run worker"   # runs migrations, provisions the S3 bucket — start it before the api
-sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), /login, /callback, /healthz, /readyz
+sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /login, /callback, /healthz, /readyz
 sbt "cli/run repo register --repo org/name"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"

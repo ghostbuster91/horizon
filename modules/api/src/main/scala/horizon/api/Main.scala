@@ -19,7 +19,14 @@ import skunk.Session
 import zio.interop.catz.*
 import zio.{Task, ZIO}
 
-import horizon.api.http.{CorsPolicy, DeviceLoginRoutes, GraphQLRoutes, HealthRoutes, LoginRoutes}
+import horizon.api.http.{
+  CorsPolicy,
+  DeviceLoginRoutes,
+  GraphQLRoutes,
+  HealthRoutes,
+  HomeRoutes,
+  LoginRoutes
+}
 import horizon.auth.{
   GheActionsOidc,
   GheDeviceAuth,
@@ -107,7 +114,8 @@ object Main extends IOApp {
       deviceLimiter: DeviceLoginRoutes.RateLimiters
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
-    val rootRoutes      = HealthRoutes.routes(appResources) <+>
+    val rootRoutes      = HomeRoutes.routes <+>
+      HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
       DeviceLoginRoutes.routes(appResources, deviceLimiter)
     val routes: HttpRoutes[Task] = Router(
