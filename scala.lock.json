@@ -63361,6 +63361,7 @@
     "modules/api/src/main/scala/horizon/api/http/DeviceLoginRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/GraphQLRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/HealthRoutes.scala",
+    "modules/api/src/main/scala/horizon/api/http/HomeRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/LoginRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/ViewerLayer.scala",
     "modules/auth/src/main/scala/horizon/auth/AppUsers.scala",
