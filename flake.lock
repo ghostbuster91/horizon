@@ -18,7 +18,29 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "scala-cli-nix": "scala-cli-nix"
+      }
+    },
+    "scala-cli-nix": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796219812,
+        "narHash": "sha256-fRjjXVVlxlSwW5rtxVfmeQ1ve0tU/ke/R6xavyRgdcM=",
+        "owner": "ghostbuster91",
+        "repo": "scala-cli-nix",
+        "rev": "a4e7b428973d94e5ba0d30337b90dbf5f900168d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ghostbuster91",
+        "ref": "sbt-support",
+        "repo": "scala-cli-nix",
+        "type": "github"
       }
     }
   },
