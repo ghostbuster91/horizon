@@ -172,6 +172,44 @@ object IngestWorkerSuite extends SimpleIOSuite {
     } yield expect.all(row._1 == "queued", row._2 == 0, row._3.isEmpty)
   }
 
+  test("runOnce stops early on the next heartbeat if another worker took over the claim") {
+    for {
+      harness   <- IngestHarness.create("worker_claim_lost")
+      _         <- enqueue(harness, "7" * 40)
+      seenCalls <- Ref.of[IO, Int](0)
+      observing  = ObservingObjectStore(
+                    harness.objects,
+                    onPut = key =>
+                      IO.whenA(key.contains("/sources/")) {
+                        seenCalls.updateAndGet(_ + 1).flatMap { n =>
+                          // On the 5th document (before the 10th triggers updateProgress),
+                          // simulate the job being reaped and reclaimed by another worker.
+                          IO.whenA(n == 5) {
+                            Sessions.single(harness.database.config).use { session =>
+                              session
+                                .execute(
+                                  sql"""UPDATE ingest_job
+                                            SET claimed_by = 'worker-2', attempts = attempts + 1""".command
+                                )
+                                .void
+                            }
+                          }
+                        }
+                      }
+                  )
+      claimed   <- run(harness, Some(observing))
+      totalPuts <- seenCalls.get
+      row       <- harness.one(
+               sql"SELECT status, claimed_by, attempts FROM ingest_job"
+                 .query(text *: text.opt *: int4)
+             )
+    } yield expect.all(
+      claimed,
+      totalPuts == 10,
+      row == ("running", Some("worker-2"), 2)
+    )
+  }
+
   private def run(harness: IngestHarness, objects: Option[ObjectStore[IO]] = None): IO[Boolean] =
     Sessions
       .pooled(harness.database.config)

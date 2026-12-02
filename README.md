@@ -267,7 +267,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_DB_SSL_MODE` | `api`, `worker`, admin | `verify-full` (TLS, certificate and hostname checked); `disable` for plain TCP |
 | `HORIZON_DB_SSL_ROOT_CERT` | `api`, `worker`, admin | unset: the JVM trust store. A PEM file of authorities, e.g. the RDS bundle |
 | `HORIZON_DB_MAX_SESSIONS` | `api`, `worker`, admin | `20` api, `4` worker, `1` admin |
-| `HORIZON_DB_READ_TIMEOUT` | `api`, `worker`, admin | `60s`; `5m` worker |
+| `HORIZON_DB_READ_TIMEOUT` | `api`, `worker`, admin | `60s`; `5m` worker. How long a request may wait for Postgres to answer before its connection is dropped, so it bounds a hang on a database that vanished (a failover). An idle connection has no limit |
 | `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`; without keys, the SDK's default credentials chain |
 | `HORIZON_S3_PATH_STYLE` | `api`, `worker` | `true` when `HORIZON_S3_ENDPOINT` is set, `false` otherwise (AWS default) |
 | `HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS` | `worker` | `30` |

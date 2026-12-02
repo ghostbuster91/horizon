@@ -122,6 +122,10 @@ scip  →  scipIndex  →  occurrenceBlob
   plan but nixpkgs marks it insecure/abandoned, hence `garage_2` in `flake.nix`.
 - **`db`** — only the Flyway migrations (`src/main/resources/db/migration`) plus Skunk
   session plumbing. No query logic lives here; the schema is the thing under test.
+  `Sessions` assembles sessions from Skunk's parts rather than `Session.Builder`, so that
+  every connection's socket is a `ReplyDeadlineSocket` with tuned keepalive (ADR 0019).
+  Do not go back to the builder or to Skunk's `readTimeout`: that timeout also fails idle
+  pooled sessions.
 - **`ingest`** — where everything meets: turns an aggregated index into a snapshot
   (`SnapshotIngest`/`SnapshotWriter`), and runs the job queue that gets it there
   (`IndexUploads`, `IngestJobs`, `IngestWorker`).

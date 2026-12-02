@@ -2,7 +2,10 @@ package horizon.db
 
 import javax.net.ssl.SSLHandshakeException
 
+import scala.concurrent.duration.*
+
 import cats.effect.IO
+import fs2.concurrent.SignallingRef
 import skunk.codec.all.*
 import skunk.implicits.*
 import weaver.SimpleIOSuite
@@ -72,5 +75,36 @@ object DbTlsSuite extends SimpleIOSuite {
       skunk <- skunkSays(config)
       jdbc  <- migrate(config)
     } yield expect(skunk.isLeft, skunk.toString) and expect(jdbc.isLeft, jdbc.toString)
+  }
+
+  test("verify-full fails after the read timeout when a silent peer stops answering") {
+    val readTimeout = 1.second
+    val backendPid  = sql"SELECT pg_backend_pid()".query(int4)
+    val baseConfig  = server.config("localhost", verified)
+    SignallingRef[IO, Boolean](false)
+      .flatMap { silent =>
+        SessionsSuite.silencingProxy(baseConfig.port, silent).use { proxyPort =>
+          val config =
+            baseConfig.copy(port = proxyPort, maxSessions = 1, readTimeout = readTimeout)
+          Sessions.pooled(config).use { pool =>
+            for {
+              before   <- pool.use(_.unique(backendPid))
+              _        <- silent.set(true)
+              inFlight <- pool.use(_.unique(backendPid)).attempt.timed
+              startup  <- pool.use(_.unique(backendPid)).attempt.timed
+              _        <- silent.set(false)
+              after    <- pool.use(_.unique(backendPid))
+            } yield expect(SessionsSuite.timedOut(inFlight._2), inFlight._2.toString) and
+              expect(
+                inFlight._1 >= readTimeout && inFlight._1 < 10.seconds,
+                inFlight._1.toString
+              ) and
+              expect(SessionsSuite.timedOut(startup._2), startup._2.toString) and
+              expect(startup._1 < 10.seconds, startup._1.toString) and
+              expect(after != before)
+          }
+        }
+      }
+      .timeout(1.minute)
   }
 }

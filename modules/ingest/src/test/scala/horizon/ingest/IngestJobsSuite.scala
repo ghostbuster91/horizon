@@ -71,9 +71,8 @@ object IngestJobsSuite extends SimpleIOSuite {
           enqueue(harness, session, "2" * 40) *> realSnapshot(harness, session, "2" * 40)
         }
       claimed <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a queued job")))
-      _       <- withSession(harness)(session =>
-             IngestJobs.sql(session).markReady(claimed.id, snapshotId, 7)
-           )
+      _       <-
+        withSession(harness)(session => IngestJobs.sql(session).markReady(claimed, snapshotId, 7))
       row <- jobRow(harness, claimed.id)
     } yield expect.all(row._1 == "ready", row._2.contains(snapshotId), row._3 == 7)
   }
@@ -167,7 +166,8 @@ object IngestJobsSuite extends SimpleIOSuite {
                       WHERE id = ${Codecs.ingestJobId}""".command
              )(claimed.id)
            )
-      _     <- withSession(harness)(session => IngestJobs.sql(session).updateProgress(claimed.id, 12))
+      updated <-
+        withSession(harness)(session => IngestJobs.sql(session).updateProgress(claimed, 12))
       row   <- jobRow(harness, claimed.id)
       fresh <- withSession(harness)(
                  _.unique(
@@ -175,7 +175,7 @@ object IngestJobsSuite extends SimpleIOSuite {
                            FROM ingest_job WHERE id = ${Codecs.ingestJobId}""".query(bool)
                  )(claimed.id)
                )
-    } yield expect.all(row._1 == "running", row._3 == 12, fresh)
+    } yield expect.all(updated, row._1 == "running", row._3 == 12, fresh)
   }
 
   test("release returns a running job to queued without consuming an attempt") {
@@ -183,7 +183,7 @@ object IngestJobsSuite extends SimpleIOSuite {
       harness   <- IngestHarness.create("jobs_release")
       _         <- withSession(harness)(session => enqueue(harness, session, "7" * 40))
       claimed   <- claim(harness, "worker-1").map(_.getOrElse(unexpected("expected a queued job")))
-      _         <- withSession(harness)(session => IngestJobs.sql(session).release(claimed.id))
+      _         <- withSession(harness)(session => IngestJobs.sql(session).release(claimed))
       reclaimed <- claim(harness, "worker-2").map(
                      _.getOrElse(unexpected("expected released job to be claimable"))
                    )
@@ -226,6 +226,57 @@ object IngestJobsSuite extends SimpleIOSuite {
       maxRow._1 == "failed",
       maxRow._4.contains("worker lease expired"),
       freshRow._1 == "running"
+    )
+  }
+
+  test("a claim that was reaped and claimed again no longer changes the job") {
+    for {
+      harness    <- IngestHarness.create("jobs_lost_claim")
+      snapshotId <-
+        withSession(harness) { session =>
+          enqueue(harness, session, "b" * 40) *> realSnapshot(harness, session, "b" * 40)
+        }
+      stalled <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a queued job")))
+      _       <- withSession(harness)(
+             _.execute(
+               sql"""UPDATE ingest_job
+                        SET claimed_at = now() - interval '30 minutes'
+                      WHERE id = ${Codecs.ingestJobId}""".command
+             )(stalled.id)
+           )
+      _ <- withSession(harness)(session =>
+             IngestJobs.sql(session).reclaimStale(leaseTimeout = 15.minutes, maxAttempts = 5)
+           )
+      // The same worker id on purpose: two fibers of one worker can hold the old and the
+      // new claim, so the attempt count has to tell them apart.
+      current <- claim(harness, "worker").map(_.getOrElse(unexpected("expected a requeued job")))
+      updated <- withSession(harness) { session =>
+                   val jobs = IngestJobs.sql(session)
+                   for {
+                     stillHeld <- jobs.updateProgress(stalled, 99)
+                     _         <-
+                       jobs.markFailed(stalled, RuntimeException("late failure"), maxAttempts = 5)
+                     _ <- jobs.release(stalled)
+                     _ <- jobs.markReady(stalled, snapshotId, 99)
+                   } yield stillHeld
+                 }
+      row    <- jobRow(harness, current.id)
+      holder <- withSession(harness)(
+                  _.unique(
+                    sql"""SELECT claimed_by, attempts
+                           FROM ingest_job WHERE id = ${Codecs.ingestJobId}"""
+                      .query(text.opt *: int4)
+                  )(current.id)
+                )
+    } yield expect.all(
+      !updated,
+      current.id == stalled.id,
+      current.attempts == 2,
+      row._1 == "running",
+      row._2.isEmpty,
+      row._3 != 99,
+      row._4.contains("worker lease expired"),
+      holder == (Some("worker"), 2)
     )
   }
 

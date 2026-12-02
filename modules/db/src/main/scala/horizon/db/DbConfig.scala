@@ -67,9 +67,13 @@ final case class DbConfig(
       * this differently rather than sharing a number.
       */
     maxSessions: Int = 10,
-    /** Upper bound on waiting for a Postgres TCP socket read. Without one, a silently
-      * dropped idle connection (RDS failover, NAT timeout) hangs Skunk's read and
-      * uncancelable session recycler indefinitely.
+    /** How long a request may go unanswered before its connection is failed
+      * ([[ReplyDeadlineSocket]]). It never applies to an idle connection.
+      *
+      * It bounds a request written to a Postgres that vanished without closing the
+      * connection (a failover, a dropped NAT entry), which would otherwise wait as long as
+      * the kernel retransmits, about 15 minutes. A statement that legitimately runs longer
+      * fails, which is why the worker, whose statements are longer, sets more.
       */
     readTimeout: FiniteDuration = 60.seconds
 ) {
@@ -77,6 +81,10 @@ final case class DbConfig(
   /** The same [[tls]] as Skunk gets, in pgjdbc's terms. Without a root certificate,
     * pgjdbc's own default would read `~/.postgresql/root.crt`; `DefaultJavaSSLFactory`
     * makes it use the JVM's trust store, as Skunk does.
+    *
+    * The same [[Keepalive]] too, through [[KeepaliveSocketFactory]]. Not [[readTimeout]],
+    * though pgjdbc's `socketTimeout` would be just that: this URL is for migrations, whose
+    * statements may run as long as the table they change is big.
     */
   def jdbcUrl: String = {
     val parameters = tls match {
@@ -86,7 +94,8 @@ final case class DbConfig(
       case DbTls.VerifyFull(None) =>
         "sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
     }
-    s"jdbc:postgresql://$host:$port/$database?$parameters"
+    val keepalive = s"tcpKeepAlive=true&socketFactory=${classOf[KeepaliveSocketFactory].getName}"
+    s"jdbc:postgresql://$host:$port/$database?$parameters&$keepalive"
   }
 }
 

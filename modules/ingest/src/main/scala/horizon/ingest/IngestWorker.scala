@@ -6,6 +6,7 @@ import cats.effect.{IO, Outcome, Poll, Resource}
 import fs2.io.toInputStreamResource
 import skunk.*
 
+import horizon.db.IngestJobId
 import horizon.objects.{ObjectStore, ObjectStoreError, ObjectStoreException}
 import horizon.scip.index.{ScipIndexException, ScipIndexReader}
 
@@ -82,6 +83,9 @@ object IngestWorker {
       else lhs * rhs
   }
 
+  private final class ClaimLostException(id: IngestJobId)
+      extends RuntimeException(s"ingest job $id claim lost")
+
   private final class Instance(
       sessions: Resource[IO, Session[IO]],
       objects: ObjectStore[IO],
@@ -114,9 +118,10 @@ object IngestWorker {
 
       poll(work)
         .guaranteeCase {
-          case Outcome.Succeeded(_) => IO.unit
-          case Outcome.Errored(err) => fail(claimed, err).handleError(_ => ())
-          case Outcome.Canceled()   => release(claimed).handleError(_ => ())
+          case Outcome.Succeeded(_)                   => IO.unit
+          case Outcome.Errored(_: ClaimLostException) => IO.unit
+          case Outcome.Errored(err)                   => fail(claimed, err).handleError(_ => ())
+          case Outcome.Canceled()                     => release(claimed).handleError(_ => ())
         }
         .handleError(_ => ())
     }
@@ -134,8 +139,16 @@ object IngestWorker {
     private def ingestUpload(claimed: ClaimedJob, upload: UploadRow): IO[IngestSummary] = {
       val reportProgress: Int => IO[Unit] = count =>
         sessions
-          .use(session => IngestJobs.sql(session).updateProgress(claimed.id, count))
-          .handleError(_ => ())
+          .use(session => IngestJobs.sql(session).updateProgress(claimed, count))
+          .attempt
+          .flatMap {
+            // Postgres confirmed the claim no longer holds: stop ingesting instead of
+            // continuing work for a job another worker owns. Transient DB errors on a
+            // heartbeat are still ignored so a brief blip does not abort a healthy ingest.
+            case Right(false) => IO.raiseError(ClaimLostException(claimed.id))
+            case Right(true)  => IO.unit
+            case Left(_)      => IO.unit
+          }
       toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
         for {
           source <- ScipIndexReader.open(in)
@@ -154,7 +167,7 @@ object IngestWorker {
 
     private def complete(claimed: ClaimedJob, summary: IngestSummary): IO[Unit] =
       sessions.use(session =>
-        IngestJobs.sql(session).markReady(claimed.id, summary.snapshotId, summary.documents)
+        IngestJobs.sql(session).markReady(claimed, summary.snapshotId, summary.documents)
       )
 
     private def fail(claimed: ClaimedJob, error: Throwable): IO[Unit] = {
@@ -166,6 +179,6 @@ object IngestWorker {
     }
 
     private def release(claimed: ClaimedJob): IO[Unit] =
-      sessions.use(session => IngestJobs.sql(session).release(claimed.id))
+      sessions.use(session => IngestJobs.sql(session).release(claimed))
   }
 }

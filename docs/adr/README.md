@@ -24,6 +24,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0016](0016-verified-postgres-tls-and-optional-bucket-provisioning.md) | Verified TLS to Postgres, and bucket provisioning that is optional and non-destructive | Accepted |
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
 | [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted |
+| [0019](0019-postgres-connections-fail-on-silence-not-idleness.md) | Postgres connections fail on an unanswered request, never on idleness | Accepted |
 
 ## Conventions
 
