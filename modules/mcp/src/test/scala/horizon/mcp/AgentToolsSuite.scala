@@ -66,6 +66,17 @@ object AgentToolsSuite extends SimpleIOSuite {
     }
   }
 
+  test("a repository whose default branch is not indexed points at list_snapshots and revision") {
+    val api = StubGraphQL { case ("McpFiles", _) => """{"repository":{"snapshot":null}}""" }
+    AgentTools.instance(api, None).findFiles("acme/xyz", "Main", 10, None).attempt.map {
+      case Left(ToolInputError(message)) =>
+        expect(message.contains("default branch")) and
+          expect(message.contains("list_snapshots")) and
+          expect(message.contains("revision"))
+      case other => failure(s"expected a ToolInputError, got $other")
+    }
+  }
+
   test(
     "find_references follows pages up to the limit and keeps the counts of the files it returns"
   ) {

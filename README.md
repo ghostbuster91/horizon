@@ -189,7 +189,9 @@ claude mcp add horizon -- horizon mcp             # Claude Code; other clients: 
 | `find_implementations` | Implementations and overrides, at any depth |
 | `symbols_at` | The symbols on a line of an indexed file, which is how to get from code to a symbol |
 | `read_file`, `list_files` | Files of other repositories at an indexed commit |
+| `find_files` | Files of an indexed repository whose path contains a query |
 | `list_repositories` | What is indexed |
+| `list_snapshots` | The indexed commits of a repository, newest first, and which one answers your checkout |
 
 When started inside a git checkout, calls about that repository without a `revision` are
 answered from its newest indexed ancestor, with line numbers mapped to your checkout.
@@ -265,6 +267,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_DB_SSL_MODE` | `api`, `worker`, admin | `verify-full` (TLS, certificate and hostname checked); `disable` for plain TCP |
 | `HORIZON_DB_SSL_ROOT_CERT` | `api`, `worker`, admin | unset: the JVM trust store. A PEM file of authorities, e.g. the RDS bundle |
 | `HORIZON_DB_MAX_SESSIONS` | `api`, `worker`, admin | `20` api, `4` worker, `1` admin |
+| `HORIZON_DB_READ_TIMEOUT` | `api`, `worker`, admin | `60s`; `5m` worker |
 | `HORIZON_S3_BUCKET`, `HORIZON_S3_REGION`, `HORIZON_S3_ENDPOINT`, `HORIZON_S3_ACCESS_KEY_ID`, `HORIZON_S3_SECRET_ACCESS_KEY` | `api`, `worker` | region `garage`; without keys, the SDK's default credentials chain |
 | `HORIZON_S3_PATH_STYLE` | `api`, `worker` | `true` when `HORIZON_S3_ENDPOINT` is set, `false` otherwise (AWS default) |
 | `HORIZON_S3_RAW_UPLOAD_RETENTION_DAYS` | `worker` | `30` |
@@ -276,7 +279,10 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GHE_OIDC_AUDIENCE` | `api` | `horizon`, what `horizon upload --oidc-audience` asks for by default |
 | `HORIZON_GHE_API_BASE` | `api` | `$HORIZON_GHE_HOST/api/v3`; set `https://api.github.com` for github.com |
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
+| `HORIZON_WORKER_MAX_ATTEMPTS`, `HORIZON_WORKER_MIN_POLL_INTERVAL`, `HORIZON_WORKER_MAX_POLL_INTERVAL` | `worker` | `5`, `2s`, `30s` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
+| `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
+| `HORIZON_URL` | `upload`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 
 ### Actions OIDC
