@@ -59,6 +59,17 @@ module list is hand-maintained — a new dependency needing another JDK module (
 `jdeps --print-module-deps` over `lib/*.jar`) fails only at runtime, in the image. `cli` excludes
 `munit_3`, which twiddles-core (via Skunk) leaks into the compile scope.
 
+`nix build .#cli` (or `nix build github:ghostbuster91/horizon#cli`) builds the same
+binary as `result/bin/horizon` via scala-cli-nix (`derivation.nix`): real sbt runs offline
+in the sandbox against `scala.lock.json`, which pins every artifact by hash. **Rerun
+`scn lock-sbt` (on the devShell's PATH) after changing dependencies, plugins, modules or the
+set of source files** — an artifact missing from the lock fails the build, it is never
+fetched. The lock also scans `Compile / smithy4sAllExternalDependencies` (recorded in the
+lockfile as `scanKeys`), because smithy4s codegen resolves those itself at task time.
+`derivation.nix` names `modules/{lsp,mcp}/src/main/smithy` in `extraSourceDirs`: the
+lockfile lists only `.scala` sources, and Smithy4s codegen reads those directories — a new
+codegen input directory has to be added there.
+
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
 `objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).

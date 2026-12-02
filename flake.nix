@@ -2,17 +2,34 @@
   description = "Cross-repository code intelligence over SCIP indexes";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  # Builds the sbt project offline from `scala.lock.json` (see derivation.nix). The
+  # sbt-support branch is where `lock-sbt` / `buildSbtApp` live.
+  inputs.scala-cli-nix = {
+    url = "github:ghostbuster91/scala-cli-nix/sbt-support";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
-  outputs = { nixpkgs, ... }:
+  outputs = { nixpkgs, scala-cli-nix, ... }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
     in
     {
-      # Deliberately a devShell only, with no package output yet. Packaging an sbt build
-      # reproducibly needs a dependency lockfile, and there is nothing to ship until a
-      # module produces a binary — see docs/spec.md §4 for the eventual `api` / `worker`
-      # split.
+      # `nix build .#cli` → result/bin/horizon. Every dependency is pinned by
+      # `scala.lock.json`; regenerate it with `scn lock-sbt` (in the devShell) whenever
+      # build.sbt, project/ or the set of source files changes.
+      packages = eachSystem (system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            overlays = [ scala-cli-nix.overlays.default ];
+          };
+          cli = pkgs.callPackage ./derivation.nix { };
+        in {
+          inherit cli;
+          default = cli;
+        });
+
       devShells = eachSystem (system:
         let pkgs = import nixpkgs { inherit system; };
         in {
@@ -35,7 +52,13 @@
             # openssl makes the certificate authority and server certificate for the
             # TLS-only Postgres the db tests boot: what they check is that Horizon refuses
             # an unverified server, which needs a real chain and a real hostname mismatch.
-            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl ];
+            #
+            # `scn` (scala-cli-nix) regenerates scala.lock.json for `nix build .#cli`:
+            # `scn lock-sbt`. Its package exists only on the systems its scala-cli fork
+            # ships a binary for (x86_64-linux, aarch64-darwin).
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl ]
+              ++ pkgs.lib.optional (scala-cli-nix.packages.${system} ? default)
+                scala-cli-nix.packages.${system}.default;
             shellHook = ''
               echo "horizon dev shell — 'sbt test'"
             '';
