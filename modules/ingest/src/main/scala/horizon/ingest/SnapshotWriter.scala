@@ -81,17 +81,39 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     * does clean up is the superseded snapshot's object storage, which the delete's
     * `ON DELETE CASCADE` never touches: best-effort, because the database row is already
     * gone and is the source of truth for what is "ready" either way.
+    *
+    * Two snapshots are not an upload's to replace (ADR 0026). The key has no ref in it, so
+    * without this any job GHE starts for a commit, on whatever ref, would replace what
+    * another ref uploaded for it.
+    *
+    *   - One uploaded from a protected ref, unless this upload is from a protected ref
+    *     too, or from a tag ([[SnapshotRequest.replacesProtected]]). A branch that points
+    *     at the head of `main` does not replace what `main` uploaded.
+    *   - For a pull request's upload, whose commit GHE does not vouch for: any snapshot
+    *     but the pull request's own.
+    *
+    * Such a snapshot stands while it is ready *or still being written*: were an ingest in
+    * flight fair game, deleting its row on each of its job's attempts would fail the job
+    * for good and leave the replacement in its place. A `failed` or `superseded` one is no
+    * longer anybody's answer and is replaced like any other.
+    *
+    * The delete skips that row and the insert then meets it on the unique key, so the
+    * check and the write cannot be raced apart. The answer is [[SnapshotPlacement.Kept]],
+    * not a failure: the commit is indexed.
     */
-  def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotId] =
+  def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotPlacement] = {
+    val upload = (request.replacesProtected, request.fromPullRequest, request.ref)
+    val commit = (repo, request.commitSha, request.metadata.tool.name)
     session.transaction
       .use { _ =>
         for {
-          replaced <- all(
-                        SnapshotWriterStatements.deleteSnapshot,
-                        (repo, request.commitSha, request.metadata.tool.name)
-                      )
-          snapshot <- one(SnapshotWriterStatements.insertSnapshot, (repo, request))
-        } yield (replaced, snapshot)
+          replaced  <- all(SnapshotWriterStatements.deleteSnapshot, (upload, commit))
+          inserted  <- session.option(SnapshotWriterStatements.insertSnapshot)((repo, request))
+          placement <- inserted match {
+                         case Some(id) => IO.pure(SnapshotPlacement.Created(id))
+                         case None     => standing(request, upload, commit)
+                       }
+        } yield (replaced, placement)
       }
       .flatTap { (replaced, _) =>
         replaced.traverse_ { old =>
@@ -99,6 +121,28 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
         }
       }
       .map(_._2)
+  }
+
+  /** The row the insert met: the snapshot the delete left standing. If it is not one,
+    * another ingest of the same commit inserted in between, which fails this one to be
+    * retried, as the unique key always did.
+    */
+  private def standing(
+      request: SnapshotRequest,
+      upload: (Boolean, Boolean, String),
+      commit: (RepoId, String, String)
+  ): IO[SnapshotPlacement] =
+    session
+      .option(SnapshotWriterStatements.leftStanding)((commit, upload))
+      .flatMap {
+        case Some(id) => IO.pure(SnapshotPlacement.Kept(id))
+        case None     =>
+          IO.raiseError(
+            IllegalStateException(
+              s"commit ${request.commitSha} is being ingested by another job; retrying"
+            )
+          )
+      }
 
   /** Interns symbols, filling in metadata for the ones this document defines.
     *
@@ -299,16 +343,35 @@ final case class DocumentRow(
 
 private object SnapshotWriterStatements {
 
-  /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`
-    * is unique — so the caller can clean up that snapshot's object storage afterwards.
+  private val commitKey: Fragment[(RepoId, String, String)] =
+    sql"s.repo_id = ${Codecs.repoId} AND s.commit_sha = $text AND s.tool_name = $text"
+
+  /** Whether snapshot `s` stands against an upload (ADR 0026): it is somebody's answer, now
+    * or once its ingest finishes, and either it is from a protected ref and the upload may
+    * not replace those, or the upload is a pull request's and `s` is another ref's.
+    *
+    * The upload is `(replaces protected, from a pull request, its ref)`.
     */
-  val deleteSnapshot: Query[(RepoId, String, String), SnapshotId] =
-    sql"""DELETE FROM snapshot
-           WHERE repo_id = ${Codecs.repoId} AND commit_sha = $text AND tool_name = $text
-         RETURNING id""".query(Codecs.snapshotId)
+  private val standsAgainst: Fragment[(Boolean, Boolean, String)] =
+    sql"""(s.status IN ('pending', 'ingesting', 'ready')
+           AND ((s.from_protected_ref AND NOT $bool) OR ($bool AND s.ref <> $text)))"""
+
+  /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`
+    * is unique — so the caller can clean up that snapshot's object storage afterwards. A
+    * snapshot that [[standsAgainst]] the upload is left where it is.
+    */
+  val deleteSnapshot: Query[((Boolean, Boolean, String), (RepoId, String, String)), SnapshotId] =
+    sql"""DELETE FROM snapshot s
+           WHERE NOT $standsAgainst AND $commitKey
+         RETURNING s.id""".query(Codecs.snapshotId)
+
+  val leftStanding: Query[((RepoId, String, String), (Boolean, Boolean, String)), SnapshotId] =
+    sql"""SELECT s.id FROM snapshot s
+           WHERE $commitKey AND $standsAgainst""".query(Codecs.snapshotId)
 
   private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
-    (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *: Codecs.snapshotStatus)
+    (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *:
+      Codecs.snapshotStatus *: bool)
       .contramap { (repo, request) =>
         (
           repo,
@@ -319,14 +382,20 @@ private object SnapshotWriterStatements {
           request.metadata.tool.version,
           request.metadata.projectRoot,
           // Not `pending`: the row exists because a worker is writing to it right now.
-          SnapshotStatus.Ingesting
+          SnapshotStatus.Ingesting,
+          request.fromProtectedRef
         )
       }
 
+  /** No row when the commit still has one: [[deleteSnapshot]] left it standing, or another
+    * ingest of the same commit inserted first.
+    */
   val insertSnapshot: Query[(RepoId, SnapshotRequest), SnapshotId] =
     sql"""INSERT INTO snapshot
-            (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status)
+            (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status,
+             from_protected_ref)
           VALUES ($snapshotEncoder)
+          ON CONFLICT (repo_id, commit_sha, tool_name) DO NOTHING
           RETURNING id""".query(Codecs.snapshotId)
 
   private val symbolEncoder: Encoder[SymbolRow] =

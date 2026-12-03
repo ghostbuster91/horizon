@@ -46,9 +46,20 @@ final class IngestJobs private (session: Session[IO]) {
 
   /** The visibility flip's counterpart for a job: once this commits, `ingestJob(id)`
     * (spec §6) reports `ready` and the snapshot it produced.
+    *
+    * `note` is for a job that is ready without having ingested anything, because the
+    * commit's snapshot was not its upload's to replace (ADR 0026). It goes where the
+    * uploader already looks for what happened to its job, `last_error`.
     */
-  def markReady(job: ClaimedJob, snapshot: SnapshotId, documentsIngested: Int): IO[Unit] =
-    session.execute(IngestJobsStatements.markReady)((snapshot, documentsIngested, job)).void
+  def markReady(
+      job: ClaimedJob,
+      snapshot: SnapshotId,
+      documentsIngested: Int,
+      note: Option[String] = None
+  ): IO[Unit] =
+    session
+      .execute(IngestJobsStatements.markReady)((snapshot, documentsIngested, note, job))
+      .void
 
   /** Requeues under `maxAttempts` (with `retryDelay` backoff), or fails permanently when
     * `permanent` is set or `job.attempts >= maxAttempts`.
@@ -150,9 +161,10 @@ private object IngestJobsStatements {
              SET documents_ingested = $int4, claimed_at = now(), updated_at = now()
            WHERE $stillClaimed""".command
 
-  val markReady: Command[(SnapshotId, Int, ClaimedJob)] =
+  val markReady: Command[(SnapshotId, Int, Option[String], ClaimedJob)] =
     sql"""UPDATE ingest_job
              SET status = 'ready', snapshot_id = ${Codecs.snapshotId}, documents_ingested = $int4,
+                 last_error = COALESCE(${text.opt}, last_error),
                  claimed_by = NULL, claimed_at = NULL, updated_at = now()
            WHERE $stillClaimed""".command
 

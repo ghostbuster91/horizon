@@ -18,6 +18,17 @@ object CliCommandsSuite extends SimpleIOSuite {
 
   private val validSha = "a" * 40
 
+  pureTest("a ready job that ingested nothing says why; any other job has nothing to add") {
+    val kept = IngestJobStatus("7", "READY", 0, 1, Some("not ingested: kept"))
+    expect.all(
+      kept.nothingIngested == Some("not ingested: kept"),
+      // An earlier attempt's error on a job that then ingested, and a job still running.
+      kept.copy(documentsIngested = 26).nothingIngested.isEmpty,
+      kept.copy(status = "RUNNING").nothingIngested.isEmpty,
+      kept.copy(lastError = None).nothingIngested.isEmpty
+    )
+  }
+
   pureTest("parses server role subcommands: api and worker") {
     val api    = CliCommands.command.parse(List("api"))
     val worker = CliCommands.command.parse(List("worker"))
@@ -206,10 +217,43 @@ object CliCommandsSuite extends SimpleIOSuite {
     expect(parsed.exists {
       case CliCommand.Upload(opts) =>
         opts.repo == RepoSlug("acme", "service") &&
-        opts.commitSha == ("b" * 40) &&
+        opts.jobCommit == Some("b" * 40) &&
+        opts.commit.isEmpty &&
         opts.token.contains("secret-token")
       case _ => false
     })
+  }
+
+  pureTest("upload takes --commit only when given, and knows an Actions pull request's job") {
+    def parsed(env: Map[String, String], args: String*) =
+      CliCommands.command.parse(
+        List("upload", "--index", "build/index.scip", "--ref", "refs/heads/main") ++ args,
+        Map(
+          "HORIZON_URL"       -> "https://horizon.example.com",
+          "GITHUB_REPOSITORY" -> "acme/service"
+        ) ++
+          env
+      ) match {
+        case Right(CliCommand.Upload(opts)) =>
+          Some((opts.commit, opts.jobCommit, opts.pullRequest, opts.eventPath.map(_.toString)))
+        case _ => None
+      }
+    val payload                = Some("/runner/event.json")
+    def actions(event: String) =
+      Map(
+        "GITHUB_SHA"        -> ("C" * 40),
+        "GITHUB_EVENT_NAME" -> event,
+        "GITHUB_EVENT_PATH" -> "/runner/event.json"
+      )
+    expect.all(
+      // Jenkins, or someone's own machine: nothing but the checkout says which commit.
+      parsed(Map.empty) == Some((None, None, false, None)),
+      parsed(Map.empty, "--commit", validSha) == Some((Some(validSha), None, false, None)),
+      parsed(actions("push")) == Some((None, Some("c" * 40), false, payload)),
+      parsed(actions("pull_request")) == Some((None, Some("c" * 40), true, payload)),
+      // Runs for the base branch's own commit: not a pull request's job in this sense.
+      parsed(actions("pull_request_target")) == Some((None, Some("c" * 40), false, payload))
+    )
   }
 
   pureTest("rejects malformed repo slugs, abbreviated SHAs, and the removed --clone-url") {

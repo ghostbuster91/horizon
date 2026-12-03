@@ -197,10 +197,11 @@ repo(id, ghe_org, ghe_name, default_branch, visibility,
      UNIQUE(ghe_org, ghe_name))
 
 snapshot(id, repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root,
-         status, sentinel_ratio, indexed_at,
+         status, sentinel_ratio, indexed_at, from_protected_ref,
          UNIQUE(repo_id, commit_sha, tool_name))
     -- kind:   branch_head | release
     -- status: pending | ingesting | ready | superseded | failed
+    -- from_protected_ref: GHE's word for the upload; decides what may replace it (ADR 0026)
 
 document(id, snapshot_id, relative_path, language, git_blob_sha, line_count,
          occurrence_blob_uri, UNIQUE(snapshot_id, relative_path))
@@ -345,7 +346,9 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
 4. Marks the previous snapshot for that branch `superseded`; GC runs per the retention
    rule.
 5. **Idempotent on `(repo, commit_sha, tool_name)`** — a re-upload replaces cleanly,
-   which matters because CI retries.
+   which matters because CI retries. Two uploads do not replace (ADR 0026): a branch's,
+   of a commit whose snapshot came from a protected ref, and a pull request's, of a commit
+   another ref indexed. The snapshot stands, and the upload's job ends `ready` on it.
 
 Each document's text is stored as its own object, and `git_blob_sha`/`line_count` are
 computed from it. A document that arrives without text — the CLI could not find the
@@ -390,6 +393,21 @@ CI presents the OIDC token minted by GHE Actions. Horizon validates it against t
 OIDC JWKS and authorizes an upload for **exactly** the repository named in the
 `repository` claim. No long-lived credentials exist anywhere, and a compromised job can
 only poison its own repo's index.
+
+Within that repository, the token also says *which* upload it is for (ADR 0025). The
+upload's commit and ref must be the token's `sha` and `ref`, the ones GHE started the job
+for, so a job on one branch cannot upload as another branch's head. A pull request's job
+is the exception for the commit: GHE starts it for the merge commit, and the head commit
+worth indexing has no claim, so its upload is held to the pull request's ref
+(`refs/pull/N/merge`) and to `branch_head`, and its commit is taken on its word.
+
+`ref_protected` is recorded with the snapshot (ADR 0026). A commit can be on many refs and
+a snapshot's key has no ref in it, so what a protected ref uploaded is replaced only from
+a protected ref or a tag, not by a job on a branch that points at the same commit. A pull
+request's upload replaces only its own pull request's snapshot.
+
+This is about one CI job passing for another. Uploads by hand and by upload token name
+their own commit and ref, and are trusted to.
 
 Fallback for non-Actions runners: Horizon-issued scoped tokens, stored as Argon2
 hashes, bound to an explicit repo set, with an expiry.

@@ -23,6 +23,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
   private val issuer       = "https://ghe.example.com/_services/token"
   private val audience     = "https://horizon.example.com"
   private val expectedRepo = "acme/widgets"
+  private val commit       = "3f2a9c1e5b7d4e8a9c217d4e5f6a8b90c1d2e3f4"
 
   // Same declared kid, different key material: a token "signed by a key not in the
   // JWKS" in practice means an attacker's key claiming our key's id, not a key with some
@@ -50,6 +51,11 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       repositoryVisibility: Option[String] = Some("private"),
       // A string of digits, which is how GHE writes it.
       repositoryId: Option[Object] = Some("74"),
+      sha: Option[String] = Some(commit),
+      ref: Option[String] = Some("refs/heads/main"),
+      // The string "true" or "false", which is how GHE writes it.
+      refProtected: Option[Object] = Some("false"),
+      eventName: Option[String] = Some("push"),
       expiresAt: Instant = Instant.now().plusSeconds(300),
       notBefore: Option[Instant] = None
   ): String = {
@@ -63,6 +69,10 @@ object GheActionsOidcSuite extends SimpleIOSuite {
     repository.foreach(builder.claim("repository", _))
     repositoryVisibility.foreach(builder.claim("repository_visibility", _))
     repositoryId.foreach(builder.claim("repository_id", _))
+    sha.foreach(builder.claim("sha", _))
+    ref.foreach(builder.claim("ref", _))
+    refProtected.foreach(builder.claim("ref_protected", _))
+    eventName.foreach(builder.claim("event_name", _))
     val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID).build()
     val signed = SignedJWT(header, builder.build())
     signed.sign(RSASSASigner(key))
@@ -124,6 +134,151 @@ object GheActionsOidcSuite extends SimpleIOSuite {
         notAnId == Left(OidcError.InvalidRepositoryId("true"))
       )
     }
+  }
+
+  test("the commit, the ref and its protection are GHE's signed claims") {
+    (
+      validate(token()),
+      validate(token(ref = Some("refs/tags/v1.0.0"), refProtected = Some("true"))),
+      validate(token(refProtected = Some(java.lang.Boolean.TRUE)))
+    ).tupled.map { (branch, tag, asBoolean) =>
+      expect.all(
+        branch.map(c => (c.sha, c.ref, c.refProtected)) ==
+          Right((commit, "refs/heads/main", false)),
+        tag.map(c => (c.ref, c.refProtected)) == Right(("refs/tags/v1.0.0", true)),
+        asBoolean.map(_.refProtected) == Right(true)
+      )
+    }
+  }
+
+  test("a token without a sha or a ref claim is rejected") {
+    (
+      validate(token(sha = None)),
+      validate(token(sha = Some(""))),
+      validate(token(ref = None))
+    ).tupled.map { (noSha, emptySha, noRef) =>
+      expect.all(
+        noSha == Left(OidcError.MissingShaClaim),
+        emptySha == Left(OidcError.MissingShaClaim),
+        noRef == Left(OidcError.MissingRefClaim)
+      )
+    }
+  }
+
+  test("a ref_protected claim that is missing or unreadable is not protected") {
+    (
+      validate(token(refProtected = None)),
+      validate(token(refProtected = Some("yes"))),
+      validate(token(refProtected = Some(java.lang.Integer.valueOf(1))))
+    ).tupled.map { (missing, word, number) =>
+      expect.all(
+        missing.map(_.refProtected) == Right(false),
+        word.map(_.refProtected) == Right(false),
+        number.map(_.refProtected) == Right(false)
+      )
+    }
+  }
+
+  test("a pull request's job is told from every other by its event, exactly") {
+    (
+      validate(token(eventName = Some("pull_request"))),
+      validate(token()),
+      // Runs for the base branch's commit, which its `sha` names: held to it like a push.
+      validate(token(eventName = Some("pull_request_target"))),
+      validate(token(eventName = None))
+    ).tupled.map { (pullRequest, push, target, unnamed) =>
+      expect.all(
+        pullRequest.map(_.pullRequest) == Right(true),
+        push.map(_.pullRequest) == Right(false),
+        target.map(_.pullRequest) == Right(false),
+        unnamed.map(_.pullRequest) == Right(false)
+      )
+    }
+  }
+
+  private def claims(
+      ref: String = "refs/heads/main",
+      refProtected: Boolean = false,
+      pullRequest: Boolean = false
+  ): OidcClaims =
+    OidcClaims(
+      repository = expectedRepo,
+      subject = s"repo:$expectedRepo:ref:$ref",
+      repositoryVisibility = horizon.db.Visibility.Private,
+      repositoryId = horizon.db.GheRepoId(74L),
+      sha = commit,
+      ref = ref,
+      refProtected = refProtected,
+      pullRequest = pullRequest
+    )
+
+  import horizon.db.SnapshotKind.{BranchHead, Release}
+
+  pureTest("a token covers the upload of its own commit on its own ref") {
+    expect.all(
+      claims().covers(commit, "refs/heads/main", BranchHead) == Right(()),
+      // Commit ids are hex: a client that upper-cases one names the same commit.
+      claims().covers(commit.toUpperCase, "refs/heads/main", BranchHead) == Right(())
+    )
+  }
+
+  pureTest("a token does not cover another commit, however close") {
+    val other = commit.init + "5"
+    expect.all(
+      claims().covers(other, "refs/heads/main", BranchHead) ==
+        Left(OidcBindingError.CommitMismatch(token = commit, upload = other)),
+      claims().covers(commit.take(12), "refs/heads/main", BranchHead).isLeft
+    )
+  }
+
+  pureTest("a token does not cover another ref, and refs compare exactly") {
+    expect.all(
+      claims(ref = "refs/heads/feature").covers(commit, "refs/heads/main", BranchHead) ==
+        Left(
+          OidcBindingError.RefMismatch(token = "refs/heads/feature", upload = "refs/heads/main")
+        ),
+      // git refs are case-sensitive, and a short name is not the ref.
+      claims().covers(commit, "refs/heads/Main", BranchHead).isLeft,
+      claims().covers(commit, "main", BranchHead).isLeft
+    )
+  }
+
+  pureTest("a release needs no protected ref, only its own commit and ref") {
+    val tag = "refs/tags/v1.0.0"
+    expect.all(
+      claims(ref = tag).covers(commit, tag, Release) == Right(()),
+      claims(ref = tag, refProtected = true).covers(commit, tag, Release) == Right(()),
+      claims().covers(commit, "refs/heads/main", Release) == Right(()),
+      // A protected ref does not stand in for the right commit.
+      claims(ref = tag, refProtected = true).covers(commit.init + "5", tag, Release).isLeft
+    )
+  }
+
+  pureTest("a pull request's token covers any commit, on the pull request's own ref") {
+    val pull = "refs/pull/7/merge"
+    val head = commit.init + "5"
+    expect.all(
+      // The head commit a checkout has, which the token has no claim for.
+      claims(ref = pull, pullRequest = true).covers(head, pull, BranchHead) == Right(()),
+      // And the merge commit GHE started the job for.
+      claims(ref = pull, pullRequest = true).covers(commit, pull, BranchHead) == Right(()),
+      // Never under a branch's name, the pull request's own branch included.
+      claims(ref = pull, pullRequest = true).covers(head, "refs/heads/main", BranchHead) ==
+        Left(OidcBindingError.RefMismatch(token = pull, upload = "refs/heads/main")),
+      claims(ref = pull, pullRequest = true).covers(head, "refs/heads/feature", BranchHead).isLeft
+    )
+  }
+
+  pureTest("a pull request is not a release") {
+    val pull = "refs/pull/7/merge"
+    expect.all(
+      claims(ref = pull, pullRequest = true).covers(commit, pull, Release) ==
+        Left(OidcBindingError.PullRequestRelease(pull)),
+      // Protection of the ref, if GHE ever claimed it, changes nothing.
+      claims(ref = pull, refProtected = true, pullRequest = true)
+        .covers(commit, pull, Release)
+        .isLeft
+    )
   }
 
   test("a token naming a different repository is rejected, not silently resolved to ours") {

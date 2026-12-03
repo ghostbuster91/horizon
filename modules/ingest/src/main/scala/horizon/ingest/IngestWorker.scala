@@ -158,16 +158,28 @@ object IngestWorker {
               upload.commitSha,
               upload.ref,
               upload.kind,
-              source.metadata
+              source.metadata,
+              upload.fromProtectedRef
             )
           summary <- ingest.run(request, source.documents, onProgress = reportProgress)
         } yield summary
       }
     }
 
+    /** A kept snapshot is a `ready` job too: its commit is indexed, and a CI step that
+      * waits on it should not go red because a protected ref's job got there first. The
+      * note says why nothing was ingested (ADR 0026).
+      */
     private def complete(claimed: ClaimedJob, summary: IngestSummary): IO[Unit] =
       sessions.use(session =>
-        IngestJobs.sql(session).markReady(claimed, summary.snapshotId, summary.documents)
+        IngestJobs
+          .sql(session)
+          .markReady(
+            claimed,
+            summary.snapshotId,
+            summary.documents,
+            Option.when(summary.kept)(IngestSummary.KeptNote)
+          )
       )
 
     private def fail(claimed: ClaimedJob, error: Throwable): IO[Unit] = {

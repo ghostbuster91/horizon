@@ -54,7 +54,10 @@ final case class UploadOptions(
     indexPath: Path,
     repo: RepoSlug,
     defaultBranch: String,
-    commitSha: String,
+    /** `--commit`: the commit to upload, when it is not the one checked out
+      * (`CheckoutCommit`).
+      */
+    commit: Option[String],
     ref: String,
     kind: SnapshotKind,
     toolName: String,
@@ -71,7 +74,18 @@ final case class UploadOptions(
       * of the working directory.
       */
     sourceRoot: Option[Path],
-    fillText: Boolean
+    fillText: Boolean,
+    /** `GITHUB_SHA`: the commit GHE started the Actions job for. */
+    jobCommit: Option[String] = None,
+    /** Whether this runs in an Actions `pull_request` job (`GITHUB_EVENT_NAME`). GHE starts
+      * one for the pull request's *merge* commit, which is then what `jobCommit` is and
+      * what `actions/checkout` checks out by default.
+      */
+    pullRequest: Boolean = false,
+    /** `GITHUB_EVENT_PATH`: the event payload GHE leaves on the runner. A pull request's
+      * names the head commit the job was started for, which nothing else does.
+      */
+    eventPath: Option[Path] = None
 )
 
 final case class RegisterRepoOptions(
@@ -169,11 +183,28 @@ object CliCommands {
         Opts
           .option[String]("default-branch", help = "Repository default branch.")
           .withDefault("main")
-      val commitSha =
+      val commit =
         Opts
-          .option[String]("commit", short = "c", help = "Full git commit SHA (40 or 64 hex chars).")
-          .orElse(Opts.env[String]("GITHUB_SHA", help = "Full git commit SHA."))
+          .option[String](
+            "commit",
+            short = "c",
+            help = "Full git commit SHA (40 or 64 hex chars). Defaults to the commit checked " +
+              "out in the source root."
+          )
           .mapValidated(validateSha)
+          .orNone
+      val jobCommit =
+        Opts
+          .env[String]("GITHUB_SHA", help = "The commit GitHub Actions started the job for.")
+          .mapValidated(validateSha)
+          .orNone
+      val pullRequest =
+        Opts
+          .env[String]("GITHUB_EVENT_NAME", help = "The GitHub Actions event the job runs for.")
+          .orNone
+          .map(_.contains("pull_request"))
+      val eventPath =
+        Opts.env[Path]("GITHUB_EVENT_PATH", help = "The GitHub Actions event payload.").orNone
       val ref =
         Opts
           .option[String]("ref", help = "Git ref (e.g. refs/heads/main or refs/tags/v1.0.0).")
@@ -244,20 +275,20 @@ object CliCommands {
           indexPath,
           repo,
           defaultBranch,
-          commitSha,
+          commit,
           ref,
           kind,
           toolName
         ).tupled
       val authAndWait =
         (token, gheToken, oidcAudience, waitForReady, pollInterval, waitTimeout).tupled
-      val sources = (sourceRoot, noFillText).tupled
+      val sources = (sourceRoot, noFillText, jobCommit, pullRequest, eventPath).tupled
 
       (core, authAndWait, sources).mapN {
         case (
               (u, idx, rp, branch, sha, rf, maybeKind, tool),
               (tok, ghe, aud, waitFlag, poll, timeout),
-              (root, noFill)
+              (root, noFill, jobSha, pull, payload)
             ) =>
           val resolvedKind =
             maybeKind.getOrElse(
@@ -269,7 +300,7 @@ object CliCommands {
               indexPath = idx,
               repo = rp,
               defaultBranch = branch,
-              commitSha = sha,
+              commit = sha,
               ref = rf,
               kind = resolvedKind,
               toolName = tool,
@@ -280,7 +311,10 @@ object CliCommands {
               pollInterval = poll,
               waitTimeout = timeout,
               sourceRoot = root,
-              fillText = !noFill
+              fillText = !noFill,
+              jobCommit = jobSha,
+              pullRequest = pull,
+              eventPath = payload
             )
           )
       }

@@ -182,7 +182,11 @@ scip  →  scipIndex  →  occurrenceBlob
   (0.19) on the CLI classpath, so they move together.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,
-  `EditorCommands`).
+  `EditorCommands`). `horizon upload` uploads the commit checked out in the source root
+  (`CheckoutCommit`, ADR 0025), not `GITHUB_SHA`, which is only its fallback outside a git
+  checkout. In an Actions `pull_request` job it also refuses a checkout that is the job's
+  merge commit, or that is not the head commit the event payload names: the server cannot
+  check a pull request's commit, so this is the only place it is checked.
 
 ### Storage model (Postgres + S3, no graph DB)
 
@@ -245,7 +249,10 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    attempt count the claim already incremented.
 
 Idempotency is load-bearing throughout: same `(repo, commit_sha, tool_name)` replaces
-cleanly (CI retries), same `upload_id` finalizes to the same job.
+cleanly (CI retries), same `upload_id` finalizes to the same job. Two uploads do not
+replace (ADR 0026): a branch's, of a commit indexed from a protected ref, and a pull
+request's, of a commit another ref indexed. The snapshot is kept, and the job is `ready`
+without ingesting.
 
 GraphQL sits in front of this as a thin control plane (`IngestResolver`); bulk bytes
 never go through it.
@@ -281,6 +288,21 @@ check `/readyz` against a real `cli/run api` when touching startup.
   only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
   must be a persisted query, and CI may only call the ingest root fields. A bearer gets a
   job's progress and never `IngestJob.snapshot`, which leads to file contents (ADR 0020).
+- **An Actions token covers one upload** (ADR 0025): the commit and ref its job ran for
+  (`sha`, `ref`). A pull request's job (`event_name`) is held to its ref,
+  `refs/pull/N/merge`, and to `branch_head`, with its commit taken on its word, since the
+  token names only the merge commit. `OidcClaims.covers` is the rule; `IngestResolver`
+  applies it at create and at finalize. Upload tokens and humans name their own commit and
+  ref, and are not what this guards against: the concern is one CI job passing for another.
+  Anything else an upload comes to declare about itself should be taken from the token
+  when the token says it.
+- **Not every upload replaces its commit's snapshot** (ADR 0026). One from a protected ref
+  (`from_protected_ref`, GHE's `ref_protected`, carried `createIndexUpload` →
+  `index_upload` → `SnapshotRequest` → `snapshot`) is replaced only from a protected ref
+  or a tag, and a pull request's upload replaces only its own pull request's.
+  `SnapshotWriter.replaceSnapshot` answers `Kept` instead; the job then ends `ready` on
+  the kept snapshot with `IngestSummary.KeptNote`. Anything new that deletes or hides a
+  snapshot because of an upload has to ask the same two questions.
 - **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"), through
   `RepoAccess.visible(alias)` with the request's `RepoAccess` as a parameter (ADR 0013).
   `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's

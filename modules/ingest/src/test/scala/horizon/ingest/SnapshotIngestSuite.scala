@@ -444,4 +444,171 @@ object SnapshotIngestSuite extends IOSuite {
       keys.forall(_.contains("/sources/"))
     )
   }
+
+  // ADR 0026: what a snapshot was uploaded from decides what may replace it.
+
+  private type SnapshotRowOf = (Long, String, String, String, Boolean)
+
+  /** Every snapshot: `(id, ref, kind, status, from_protected_ref)`, oldest first. */
+  private def snapshotRows(harness: IngestHarness): IO[List[SnapshotRowOf]] =
+    harness.query(
+      sql"SELECT id, ref, kind, status, from_protected_ref FROM snapshot ORDER BY id"
+        .query(int8 *: text *: text *: text *: bool)
+    )
+
+  /** The snapshot row alone, as an ingest that has started and written nothing yet. */
+  private def place(harness: IngestHarness, request: SnapshotRequest): IO[SnapshotPlacement] =
+    Sessions.single(harness.database.config).use { session =>
+      val writer = SnapshotWriter.sql(session, harness.objects)
+      writer.upsertRepo(request.repo).flatMap(writer.replaceSnapshot(_, request))
+    }
+
+  private def fail(harness: IngestHarness, snapshot: SnapshotId): IO[Unit] =
+    Sessions
+      .single(harness.database.config)
+      .use(SnapshotWriter.sql(_, harness.objects).markFailed(snapshot, "boom"))
+
+  private val fromMain: SnapshotRequest =
+    IngestHarness.request(name = "guarded").copy(fromProtectedRef = true)
+
+  private val fromBranch: SnapshotRequest =
+    IngestHarness.request(name = "guarded", ref = "refs/heads/evil")
+
+  test("a snapshot from a protected ref is kept when an upload not from one names its commit") {
+    for {
+      harness   <- IngestHarness.create("ingest_kept")
+      first     <- harness.ingest(fromMain, index.documents)
+      second    <- harness.ingest(fromBranch, index.documents.take(1))
+      rows      <- snapshotRows(harness)
+      documents <- harness.count("document")
+    } yield expect.all(
+      !first.kept,
+      second.kept,
+      second.snapshotId == first.snapshotId,
+      second.documents == 0,
+      rows == List((first.snapshotId.value, "refs/heads/main", "branch_head", "ready", true)),
+      // Nothing of the second upload was written, and nothing of the first was lost.
+      documents == 26L
+    )
+  }
+
+  test("a protected release is not demoted by a branch_head upload of its commit") {
+    val tag     = "refs/tags/v1.0.0"
+    val release =
+      IngestHarness
+        .request(name = "guarded", kind = SnapshotKind.Release, ref = tag)
+        .copy(fromProtectedRef = true)
+    for {
+      harness <- IngestHarness.create("ingest_kept_release")
+      first   <- harness.ingest(release, index.documents)
+      second  <- harness.ingest(fromBranch, index.documents)
+      rows    <- snapshotRows(harness)
+    } yield expect.all(
+      second.kept,
+      rows == List((first.snapshotId.value, tag, "release", "ready", true))
+    )
+  }
+
+  test("an ingest in flight from a protected ref is not replaced either") {
+    for {
+      harness <- IngestHarness.create("ingest_kept_in_flight")
+      started <- place(harness, fromMain)
+      second  <- harness.ingest(fromBranch, index.documents)
+      rows    <- snapshotRows(harness)
+    } yield expect.all(
+      started == SnapshotPlacement.Created(started.id),
+      second.kept,
+      second.snapshotId == started.id,
+      rows == List((started.id.value, "refs/heads/main", "branch_head", "ingesting", true))
+    )
+  }
+
+  test("a failed protected snapshot is replaced by any upload, and a ready one by a protected one") {
+    for {
+      harness <- IngestHarness.create("ingest_replaced")
+      started <- place(harness, fromMain)
+      _       <- fail(harness, started.id)
+      // The protected upload's ingest failed: its commit has no answer to protect.
+      branch      <- harness.ingest(fromBranch, index.documents)
+      afterBranch <- snapshotRows(harness)
+      // Uploads GHE does not vouch for replace one another, as they always did.
+      again      <- harness.ingest(fromBranch, index.documents)
+      afterAgain <- snapshotRows(harness)
+      // A protected upload replaces that, and another protected upload replaces it in turn.
+      main      <- harness.ingest(fromMain, index.documents)
+      afterMain <- snapshotRows(harness)
+      tagged    <- harness.ingest(fromMain.copy(ref = "refs/tags/v1.0.0"), index.documents)
+      afterTag  <- snapshotRows(harness)
+    } yield expect.all(
+      !branch.kept && !again.kept && !main.kept && !tagged.kept,
+      afterBranch == List(
+        (branch.snapshotId.value, "refs/heads/evil", "branch_head", "ready", false)
+      ),
+      afterAgain == List(
+        (again.snapshotId.value, "refs/heads/evil", "branch_head", "ready", false)
+      ),
+      again.snapshotId != branch.snapshotId,
+      afterMain == List((main.snapshotId.value, "refs/heads/main", "branch_head", "ready", true)),
+      afterTag == List((tagged.snapshotId.value, "refs/tags/v1.0.0", "branch_head", "ready", true))
+    )
+  }
+
+  test("a tag's upload takes the commit main indexed, protected tag or not") {
+    val tag = "refs/tags/v1.0.0"
+    for {
+      harness <- IngestHarness.create("ingest_tag_release")
+      _       <- harness.ingest(fromMain, index.documents)
+      // The release of the commit `main` is at. Nobody protected the tag.
+      release <- harness.ingest(
+                   IngestHarness.request(name = "guarded", kind = SnapshotKind.Release, ref = tag),
+                   index.documents
+                 )
+      rows <- snapshotRows(harness)
+    } yield expect.all(
+      !release.kept,
+      rows == List((release.snapshotId.value, tag, "release", "ready", false))
+    )
+  }
+
+  private val pull = "refs/pull/7/merge"
+
+  private val fromPullRequest: SnapshotRequest =
+    IngestHarness.request(name = "guarded", ref = pull)
+
+  test("a pull request's upload replaces nothing another ref uploaded, protected or not") {
+    for {
+      harness <- IngestHarness.create("ingest_pull_kept")
+      // No protection anywhere: a branch's own push job indexed the commit.
+      branch <- harness.ingest(fromBranch, index.documents)
+      second <- harness.ingest(fromPullRequest, index.documents.take(1))
+      rows   <- snapshotRows(harness)
+    } yield expect.all(
+      second.kept,
+      second.snapshotId == branch.snapshotId,
+      rows == List((branch.snapshotId.value, "refs/heads/evil", "branch_head", "ready", false))
+    )
+  }
+
+  test("a pull request's upload indexes a new commit, and replaces its own pull request's") {
+    for {
+      harness <- IngestHarness.create("ingest_pull_own")
+      first   <- harness.ingest(fromPullRequest, index.documents)
+      again   <- harness.ingest(fromPullRequest, index.documents)
+      // Another pull request at the same commit is another ref.
+      other     <- harness.ingest(fromPullRequest.copy(ref = "refs/pull/8/merge"), index.documents)
+      afterPull <- snapshotRows(harness)
+      // The branch's own job, whose commit GHE does vouch for, replaces the pull request's.
+      branch      <- harness.ingest(fromBranch, index.documents)
+      afterBranch <- snapshotRows(harness)
+    } yield expect.all(
+      !first.kept && !again.kept,
+      again.snapshotId != first.snapshotId,
+      other.kept,
+      afterPull == List((again.snapshotId.value, pull, "branch_head", "ready", false)),
+      !branch.kept,
+      afterBranch == List(
+        (branch.snapshotId.value, "refs/heads/evil", "branch_head", "ready", false)
+      )
+    )
+  }
 }

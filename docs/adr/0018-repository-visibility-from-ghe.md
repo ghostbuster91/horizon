@@ -1,6 +1,6 @@
 # 0018: A repository's visibility comes from GHE, never from the uploader
 
-- **Status**: Accepted (what happens to a repository's visibility between uploads is [0021](0021-visibility-between-uploads.md); a renamed repository keeps its row since [0023](0023-a-repository-is-ghes-id-not-its-name.md))
+- **Status**: Accepted (what happens to a repository's visibility between uploads is [0021](0021-visibility-between-uploads.md); a renamed repository keeps its row since [0023](0023-a-repository-is-ghes-id-not-its-name.md); an Actions token also says which commit and ref it uploads, [0025](0025-actions-uploads-bound-to-commit-and-ref.md))
 - **Supersedes**: [0007](0007-auth-and-acl-model.md) item 2's upload authorization, as far
   as the visibility an upload records; [0008](0008-unified-cli-and-ci-upload-flow.md)
   item 3's `repo register` visibility

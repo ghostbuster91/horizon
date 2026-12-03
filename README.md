@@ -109,9 +109,56 @@ jobs:
           --wait
 ```
 
-`--repo`, `--commit` and `--ref` default to `GITHUB_REPOSITORY`, `GITHUB_SHA` and
-`GITHUB_REF`. A `refs/tags/*` ref is uploaded as a `release` snapshot. `--wait` blocks
-until the index is ingested and fails the step if ingest fails.
+`--repo` and `--ref` default to `GITHUB_REPOSITORY` and `GITHUB_REF`, and `--commit` to
+the commit checked out in the workspace, on Actions and everywhere else: the index was
+built from that checkout. A `refs/tags/*` ref is uploaded as a `release` snapshot.
+`--wait` blocks until the index is ingested and fails the step if ingest fails.
+
+An Actions job can upload only the commit and ref it ran for: Horizon compares the upload
+with the OIDC token's `sha` and `ref` claims, so leave `--commit` and `--ref` at their
+defaults (ADR 0025). A job that checked out some other commit than the one it was started
+for is refused.
+
+A pull request's job is the exception. GHE runs it for the pull request's *merge* commit,
+which no checkout has in its history, so index the head commit instead:
+
+```yaml
+on: pull_request
+
+# … permissions as above …
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      # … build and index …
+      - run: >
+          horizon upload --url https://horizon.example.com
+          --index index.scip
+          --wait
+```
+
+The upload needs no extra flags. `--ref` defaults to the pull request's own
+`refs/pull/N/merge`, under which its snapshots are filed, always as `branch_head`. Editors
+and agents find them by commit, so someone on the branch gets them without doing anything.
+
+The checkout is what matters, and in a pull request's job `horizon upload` checks it,
+because the server cannot: the job's token names only the merge commit. It refuses when
+
+- the checkout is the merge commit, which is what `actions/checkout` leaves without the
+  `ref:` above. An index of the merge is not an index of the head;
+- the checkout is not the head commit the job was started for, which it reads from the
+  event payload on the runner. That happens when the branch is checked out by name and has
+  moved on since; the newer push has its own job.
+
+Neither applies to any other job. A push to `main` uploads whatever commit it is, a merge
+commit included.
+
+Two uploads never replace a snapshot that is already there (ADR 0026): a branch's, when the
+commit was indexed from a protected ref (a branch created at the head of a protected
+`main`), and a pull request's, when any other ref indexed the commit. The job still ends
+`READY`, with nothing ingested, and `--wait` prints why. A tag's upload does replace what
+`main` indexed, so a release of the commit `main` is at gets in. Protecting your release
+tags on GHE is optional; it keeps a branch at the tagged commit from replacing the release.
 
 On other CI systems, an operator registers the repository and issues a scoped upload
 token, which CI passes as `HORIZON_UPLOAD_TOKEN`:
@@ -328,7 +375,10 @@ signed by a key from `HORIZON_GHE_OIDC_JWKS_URI`:
 The issuer's `/.well-known/openid-configuration` names its `jwks_uri`. To see what your GHE
 actually puts in a token, run this once from any repository; `iss` is the issuer to set,
 and `repository_visibility` and `repository_id` must be present, since Horizon records
-them as the repository's visibility and identity and refuses a token without either:
+them as the repository's visibility and identity and refuses a token without either. So
+must `sha` and `ref`, which an upload's commit and ref are held to. `event_name` is how
+a pull request's job is told apart, and `ref_protected` is what keeps a snapshot from being
+replaced by a branch's upload of the same commit:
 
 ```yaml
 on: workflow_dispatch
@@ -342,7 +392,7 @@ jobs:
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=horizon" | jq -r .value)
           payload=$(echo "$token" | cut -d. -f2 | tr '_-' '/+')
           while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
-          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_id, repository_visibility}'
+          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_id, repository_visibility, sha, ref, ref_protected, event_name}'
 ```
 
 It prints the token's claims, not the token.

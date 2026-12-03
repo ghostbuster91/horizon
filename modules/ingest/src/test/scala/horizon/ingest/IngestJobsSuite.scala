@@ -340,6 +340,6 @@ object IngestJobsSuite extends SimpleIOSuite {
       SnapshotKind.BranchHead,
       IngestHarness.metadata()
     )
-    writer.upsertRepo(repo).flatMap(repoId => writer.replaceSnapshot(repoId, request))
+    writer.upsertRepo(repo).flatMap(repoId => writer.replaceSnapshot(repoId, request)).map(_.id)
   }
 }

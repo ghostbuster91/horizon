@@ -6,14 +6,21 @@ import java.util.UUID
 import scala.concurrent.duration.*
 
 import cats.effect.IO
+import cats.syntax.all.*
 import skunk.codec.all.*
 import skunk.implicits.*
 import zio.ZIO
 import zio.query.ZQuery
 
-import horizon.auth.{AuthenticatedSession, GheRepository, UploadTokens}
+import horizon.auth.{
+  AuthenticatedSession,
+  GheRepository,
+  OidcBindingError,
+  OidcClaims,
+  UploadTokens
+}
 import horizon.db.*
-import horizon.ingest.{IndexUploads, RepoCoordinates}
+import horizon.ingest.{IndexUploads, RepoCoordinates, UploadRow}
 import horizon.scip.RepoId
 
 final case class IngestJob(
@@ -36,7 +43,9 @@ final case class IngestJob(
   * the repository (ADR 0023) from a source it cannot forge:
   *
   *   - a bearer that is a GHE Actions OIDC token for the repository *this mutation names*:
-  *     the token's signed `repository_visibility` and `repository_id` claims;
+  *     the token's signed `repository_visibility` and `repository_id` claims. Its `sha`
+  *     and `ref` claims also say which upload it is for, the commit and ref the job ran
+  *     for (ADR 0025), and `ref_protected` what its snapshot may replace (ADR 0026);
   *   - any other bearer, as a scoped `UploadTokens` secret (spec §5's "non-Actions runners"
   *     path): what GHE answers for `gheToken`, a GHE token the upload brings along, used
   *     once and never stored;
@@ -101,7 +110,8 @@ object IngestResolver {
                    Mappings.snapshotKind(input.kind),
                    input.toolName,
                    input.sizeBytes,
-                   PresignTtl
+                   PresignTtl,
+                   fromProtectedRef = described.fromProtectedRef
                  )
     } yield IndexUpload(
       created.id.value.toString,
@@ -150,7 +160,7 @@ object IngestResolver {
       expected = s"${row.repo.org}/${row.repo.name}"
       // Never leak the upload's owning repository name (or distinguish unknown upload
       // from unauthorized) when authorization fails.
-      _ <- authorizeUploader(env, viewer.identity, row.repoId, expected, row.repo.gheId)
+      _ <- authorizeUploader(env, viewer.identity, row.repoId, expected, row.repo.gheId, Some(row))
              .adaptError { case _ => FinalizeUnauthorized }
       result <- uploads.finalize(uploadId)
       jobId  <- result match {
@@ -167,9 +177,14 @@ object IngestResolver {
   }
 
   /** What GHE says about the repository an upload names: which repository it is, by GHE's
-    * own id, and how visible.
+    * own id, and how visible. And, of the upload itself, whether it comes from a job on a
+    * ref GHE protects, which only an Actions token can say (ADR 0026).
     */
-  private final case class Described(id: GheRepoId, visibility: Visibility)
+  private final case class Described(
+      id: GheRepoId,
+      visibility: Visibility,
+      fromProtectedRef: Boolean = false
+  )
 
   /** Who may upload for the repository `input` names, which repository that is and how
     * visible: each uploader's answer to all three comes from GHE, never from the mutation
@@ -187,7 +202,23 @@ object IngestResolver {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
           case Right(claims) =>
-            IO.pure(Described(claims.repositoryId, claims.repositoryVisibility))
+            // A token GHE signed for this repository is not tried as an upload token when
+            // it is for another commit or ref: it is not one.
+            covered(
+              expectedRepo,
+              claims,
+              input.commitSha,
+              input.ref,
+              Mappings.snapshotKind(input.kind)
+            ).as(
+              Described(
+                claims.repositoryId,
+                claims.repositoryVisibility,
+                // Never a pull request's upload, whatever GHE says of its ref: its commit
+                // is the one thing GHE does not vouch for.
+                fromProtectedRef = claims.refProtected && !claims.pullRequest
+              )
+            )
           case Left(oidc) =>
             env.resources.pool
               .use { session =>
@@ -230,16 +261,49 @@ object IngestResolver {
       )
     )
 
+  /** An Actions token covers the upload of the commit and ref its job ran for; a pull
+    * request's, any commit on the pull request's ref (ADR 0025). The refusal names both
+    * sides: the caller holds a token GHE signed for this repository, so neither is news to
+    * it.
+    */
+  private def covered(
+      expectedRepo: String,
+      claims: OidcClaims,
+      commitSha: String,
+      ref: String,
+      kind: SnapshotKind
+  ): IO[Unit] =
+    IO.fromEither(claims.covers(commitSha, ref, kind).left.map { failure =>
+      val why = failure match {
+        case OidcBindingError.CommitMismatch(token, upload) =>
+          s"the Actions token is for commit $token and the upload names $upload. A job " +
+            "uploads the commit it ran for (GITHUB_SHA)."
+        case OidcBindingError.RefMismatch(token, upload) =>
+          s"the Actions token is for $token and the upload names $upload. A job uploads " +
+            "the ref it ran for (GITHUB_REF)."
+        case OidcBindingError.PullRequestRelease(tokenRef) =>
+          s"the Actions token is for a pull request ($tokenRef), whose job uploads a " +
+            "branch_head snapshot, not a release."
+      }
+      GraphQLError(s"not authorized to upload for $expectedRepo: $why")
+    })
+
   /** [[authorizeUpload]]'s authorization alone, for an upload that already has its repo:
     * the credential must be for the repository in that row, by GHE's id where the row has
     * one, so that a name changing hands does not pass a job on with it.
+    *
+    * `upload` is the upload being finalized. An Actions token must cover it as it had to
+    * cover the upload's creation ([[covered]]), so a job on one branch cannot finalize what
+    * a job on another created. Reading a job's progress names no upload and is not held to
+    * that.
     */
   private def authorizeUploader(
       env: Env,
       identity: RequestIdentity,
       repoId: RepoId,
       expectedRepo: String,
-      gheId: Option[GheRepoId]
+      gheId: Option[GheRepoId],
+      upload: Option[UploadRow]
   ): IO[Unit] = {
     def same(id: GheRepoId): IO[Unit] =
       IO.raiseWhen(gheId.exists(_ != id))(
@@ -248,8 +312,10 @@ object IngestResolver {
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
-          case Right(claims) => same(claims.repositoryId)
-          case Left(oidc)    =>
+          case Right(claims) =>
+            same(claims.repositoryId) *> upload
+              .traverse_(row => covered(expectedRepo, claims, row.commitSha, row.ref, row.kind))
+          case Left(oidc) =>
             env.resources.pool.use(verifyUploadToken(_, token, repoId, expectedRepo, oidc))
         }
       case RequestIdentity.Human(human) =>
@@ -396,10 +462,11 @@ object IngestResolver {
                 )
               case bearer: RequestIdentity.Bearer =>
                 val expected = s"${row.repoOrg}/${row.repoName}"
-                authorizeUploader(env, bearer, row.repoId, expected, row.repoGheId).attempt.map {
-                  case Right(_) => Some(toJob(row, env, bearer))
-                  case Left(_)  => None
-                }
+                authorizeUploader(env, bearer, row.repoId, expected, row.repoGheId, None).attempt
+                  .map {
+                    case Right(_) => Some(toJob(row, env, bearer))
+                    case Left(_)  => None
+                  }
               case RequestIdentity.Anonymous => IO.pure(None)
             }
         }

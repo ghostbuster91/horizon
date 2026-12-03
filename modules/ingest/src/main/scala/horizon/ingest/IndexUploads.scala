@@ -31,6 +31,9 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     * goes under the permanent prefix because dropping it is a release-GC decision, never
     * the bucket lifecycle rule's; every other upload expires after
     * [[horizon.objects.S3Config.rawUploadRetentionDays]].
+    *
+    * `fromProtectedRef` is for the caller that has GHE's signed word for it, an Actions
+    * token's `ref_protected` (ADR 0026). Everyone else leaves it `false`.
     */
   def create(
       repo: RepoCoordinates,
@@ -39,7 +42,8 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
       kind: SnapshotKind,
       toolName: String,
       sizeBytes: Long,
-      ttl: FiniteDuration
+      ttl: FiniteDuration,
+      fromProtectedRef: Boolean = false
   ): IO[CreatedUpload] =
     for {
       id       <- IO(UploadId(UUID.randomUUID()))
@@ -62,7 +66,8 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
                         sizeBytes,
                         key,
                         UploadState.AwaitingUpload,
-                        presigned.expiresAt
+                        presigned.expiresAt,
+                        fromProtectedRef
                       )
                     )
              } yield ()
@@ -178,7 +183,9 @@ final case class UploadRow(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    objectKey: String
+    objectKey: String,
+    /** GHE's word that the upload came from a job on a protected ref (ADR 0026). */
+    fromProtectedRef: Boolean
 )
 
 private final case class UploadStatusRow(
@@ -202,22 +209,34 @@ enum FinalizeError {
 
 private object IndexUploadsStatements {
 
-  private val insertEncoder: Encoder[
-    (UploadId, RepoId, String, String, SnapshotKind, String, Long, String, UploadState, Instant)
-  ] =
-    Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
-      Codecs.uploadState *: Codecs.instant
+  private type InsertRow =
+    (
+        UploadId,
+        RepoId,
+        String,
+        String,
+        SnapshotKind,
+        String,
+        Long,
+        String,
+        UploadState,
+        Instant,
+        Boolean
+    )
 
-  val insert: Command[
-    (UploadId, RepoId, String, String, SnapshotKind, String, Long, String, UploadState, Instant)
-  ] =
+  private val insertEncoder: Encoder[InsertRow] =
+    Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
+      Codecs.uploadState *: Codecs.instant *: bool
+
+  val insert: Command[InsertRow] =
     sql"""INSERT INTO index_upload
-            (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at)
+            (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at,
+             from_protected_ref)
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
     (Codecs.repoId *: text *: text *: text *: Codecs.visibility *: Codecs.gheRepoId.opt *:
-      text *: text *: Codecs.snapshotKind *: text).map {
+      text *: text *: Codecs.snapshotKind *: text *: bool).map {
       case (
             repoId,
             org,
@@ -228,7 +247,8 @@ private object IndexUploadsStatements {
             commitSha,
             ref,
             kind,
-            objectKey
+            objectKey,
+            fromProtectedRef
           ) =>
         UploadRow(
           repoId = repoId,
@@ -236,13 +256,14 @@ private object IndexUploadsStatements {
           commitSha = commitSha,
           ref = ref,
           kind = kind,
-          objectKey = objectKey
+          objectKey = objectKey,
+          fromProtectedRef = fromProtectedRef
         )
     }
 
   val loadForWorker: Query[UploadId, UploadRow] =
     sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch, r.visibility, r.ghe_repo_id,
-                 iu.commit_sha, iu.ref, iu.kind, iu.object_key
+                 iu.commit_sha, iu.ref, iu.kind, iu.object_key, iu.from_protected_ref
             FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
            WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)
 

@@ -43,6 +43,38 @@ object IngestWorkerSuite extends SimpleIOSuite {
     } yield expect.all(claimed, documents == 26L, jobStatus == "ready", snapshotStatus == "ready")
   }
 
+  test(
+    "a job for a commit a protected ref already indexed is ready on that snapshot, and says so"
+  ) {
+    val jobs =
+      sql"""SELECT status, snapshot_id, documents_ingested, last_error
+              FROM ingest_job ORDER BY id"""
+        .query(text *: int8.opt *: int4 *: text.opt)
+    for {
+      harness <- IngestHarness.create("worker_kept")
+      _       <- enqueue(harness, commitSha, fromProtectedRef = true)
+      _       <- run(harness)
+      // The same commit again, from an upload GHE does not vouch for (ADR 0026).
+      _         <- enqueue(harness, commitSha)
+      claimed   <- run(harness)
+      snapshots <-
+        harness.query(sql"SELECT id, from_protected_ref FROM snapshot".query(int8 *: bool))
+      rows      <- harness.query(jobs)
+      documents <- harness.count("document")
+    } yield {
+      val kept = snapshots.headOption.map(_._1)
+      expect.all(
+        claimed,
+        snapshots.map(_._2) == List(true),
+        rows == List(
+          ("ready", kept, 26, None),
+          ("ready", kept, 0, Some(IngestSummary.KeptNote))
+        ),
+        documents == 26L
+      )
+    }
+  }
+
   test("runOnce on an empty queue does nothing") {
     for {
       harness <- IngestHarness.create("worker_empty")
@@ -220,7 +252,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
   private def enqueue(
       harness: IngestHarness,
       commitSha: String,
-      bytes: ByteVector = rawIndex
+      bytes: ByteVector = rawIndex,
+      fromProtectedRef: Boolean = false
   ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
@@ -232,7 +265,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
                      SnapshotKind.BranchHead,
                      "scip-java",
                      bytes.size,
-                     15.minutes
+                     15.minutes,
+                     fromProtectedRef
                    )
         key = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
         _  <- harness.objects.put(key, bytes)

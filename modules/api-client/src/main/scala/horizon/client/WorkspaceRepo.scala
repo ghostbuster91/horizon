@@ -62,6 +62,17 @@ object WorkspaceRepo {
       case Some(repo) => IO.blocking(Option(repo.resolve(Constants.HEAD)).map(_.name))
     }
 
+  /** The commit checked out in the repository containing `dir`. `None` when `dir` is in
+    * no git checkout, or its `HEAD` is unborn or unreadable.
+    */
+  def headAt(dir: JPath): IO[Option[String]] =
+    open(dir)
+      .use {
+        case None       => IO.pure(None)
+        case Some(repo) => IO.blocking(Option(repo.resolve(Constants.HEAD)).map(_.name))
+      }
+      .handleError(_ => None)
+
   /** `HEAD` and its first parents, newest first, at most [[MaxAncestry]] commits — the
     * order `nearestSnapshot` prefers them in. Empty on an unborn branch.
     */

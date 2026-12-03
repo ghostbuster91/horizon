@@ -48,6 +48,12 @@ final case class IngestJobStatus(
   def isTerminal: Boolean = status == "READY" || status == "FAILED"
   def isReady: Boolean    = status == "READY"
   def isFailed: Boolean   = status == "FAILED"
+
+  /** Why a job is ready with nothing ingested: the commit already has a snapshot this
+    * upload may not replace (ADR 0026), and the server says so where it reports errors.
+    */
+  def nothingIngested: Option[String] =
+    lastError.filter(_ => isReady && documentsIngested == 0)
 }
 
 /** Client for Horizon's CI ingest control plane (spec §6):

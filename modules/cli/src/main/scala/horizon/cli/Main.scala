@@ -67,8 +67,10 @@ object Main
       val uploader = UploadClient.instance(httpClient)
       val endpoint = UploadClient.graphqlEndpoint(options.url)
       for {
-        token <- resolveUploadToken(options, ActionsOidcClient.instance(httpClient))
-        job   <- uploadable(options).use { indexPath =>
+        root      <- options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure)
+        commitSha <- CheckoutCommit.forUpload(options, root)
+        token     <- resolveUploadToken(options, ActionsOidcClient.instance(httpClient))
+        job       <- uploadable(options, root).use { indexPath =>
                  uploader.upload(
                    UploadRequest(
                      endpoint = endpoint,
@@ -77,7 +79,7 @@ object Main
                      org = options.repo.org,
                      name = options.repo.name,
                      defaultBranch = options.defaultBranch,
-                     commitSha = options.commitSha,
+                     commitSha = commitSha,
                      ref = options.ref,
                      kind = options.kind,
                      toolName = options.toolName,
@@ -102,7 +104,10 @@ object Main
                   )
               )
               .flatMap { finalStatus =>
-                if finalStatus.isReady then IO.pure(ExitCode.Success)
+                if finalStatus.isReady then
+                  finalStatus.nothingIngested
+                    .traverse_(note => Console[IO].errorln(s"Ingest job ${finalStatus.id}: $note"))
+                    .as(ExitCode.Success)
                 else
                   Console[IO]
                     .errorln(
@@ -116,11 +121,10 @@ object Main
   /** The index to send: filled in from the checkout (ADR 0014) unless `--no-fill-text`.
     * The report goes to stderr, where CI logs keep it next to the upload's own output.
     */
-  private def uploadable(options: UploadOptions): Resource[IO, Path] =
+  private def uploadable(options: UploadOptions, root: Path): Resource[IO, Path] =
     if !options.fillText then Resource.pure(options.indexPath)
     else
       for {
-        root           <- Resource.eval(options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure))
         sources        <- Resource.eval(CheckoutSources.instance(root))
         filled         <- IndexFill.filled(options.indexPath, sources)
         (path, summary) = filled

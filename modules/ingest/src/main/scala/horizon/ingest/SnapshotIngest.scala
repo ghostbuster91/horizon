@@ -39,19 +39,23 @@ final class SnapshotIngest private (
     sessions.use { session =>
       val writer = SnapshotWriter.sql(session, objects)
       for {
-        repo     <- writer.resolveRepo(request.repo)
-        snapshot <- writer.replaceSnapshot(repo, request)
-        summary  <-
-          ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)
-            .guaranteeCase {
-              case Outcome.Errored(failure) =>
-                // Best-effort: if the session itself broke, do not let markFailed's
-                // secondary failure mask the original ingest error.
-                writer.markFailed(snapshot, describe(failure)).handleError(_ => ())
-              case Outcome.Canceled() =>
-                writer.markFailed(snapshot, "ingest cancelled").handleError(_ => ())
-              case Outcome.Succeeded(_) => IO.unit
-            }
+        repo      <- writer.resolveRepo(request.repo)
+        placement <- writer.replaceSnapshot(repo, request)
+        summary   <- placement match {
+                     // Not this upload's to replace (ADR 0026): the index is not read.
+                     case SnapshotPlacement.Kept(existing)    => IO.pure(IngestSummary.kept(existing))
+                     case SnapshotPlacement.Created(snapshot) =>
+                       ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)
+                         .guaranteeCase {
+                           case Outcome.Errored(failure) =>
+                             // Best-effort: if the session itself broke, do not let
+                             // markFailed's secondary failure mask the original ingest error.
+                             writer.markFailed(snapshot, describe(failure)).handleError(_ => ())
+                           case Outcome.Canceled() =>
+                             writer.markFailed(snapshot, "ingest cancelled").handleError(_ => ())
+                           case Outcome.Succeeded(_) => IO.unit
+                         }
+                   }
       } yield summary
     }
 
@@ -84,6 +88,7 @@ final class SnapshotIngest private (
            )
     } yield IngestSummary(
       snapshotId = snapshot,
+      kept = false,
       documents = tally.documents,
       symbols = tally.symbols,
       definitions = tally.definitions,

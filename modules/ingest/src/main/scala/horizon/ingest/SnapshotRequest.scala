@@ -29,20 +29,60 @@ final case class RepoCoordinates(
   * `package_provided_by` only — no postings, no occurrence blobs (spec §3). Getting that
   * wrong in either direction is expensive: a release with full data costs storage
   * indefinitely, and a branch head without postings is a repository nobody can search.
+  *
+  * `fromProtectedRef` is GHE's word that the upload came from an Actions job on a ref GHE
+  * protects (the OIDC token's `ref_protected`). With the ref, it decides what this
+  * snapshot may replace and what may replace it (ADR 0026). `false` is every upload GHE
+  * does not vouch for in that way.
   */
 final case class SnapshotRequest(
     repo: RepoCoordinates,
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    metadata: ScipMetadata
-)
+    metadata: ScipMetadata,
+    fromProtectedRef: Boolean = false
+) {
+
+  /** A tag's upload: how a release is cut, whether or not GHE protects the tag. */
+  def fromTag: Boolean = ref.startsWith("refs/tags/")
+
+  /** A pull request's upload. Its commit is the job's word alone (ADR 0025), so it is the
+    * one upload that replaces nothing another ref uploaded.
+    */
+  def fromPullRequest: Boolean = ref.startsWith("refs/pull/")
+
+  /** Whether this upload may replace a snapshot uploaded from a protected ref (ADR 0026):
+    * one from a protected ref itself, or from a tag, since a release has to be able to
+    * take the commit `main` already indexed.
+    */
+  def replacesProtected: Boolean = fromProtectedRef || fromTag
+}
+
+/** Where an ingest's snapshot row came from ([[SnapshotWriter.replaceSnapshot]]). */
+enum SnapshotPlacement {
+
+  /** The commit's snapshot, whichever upload it came from. */
+  def id: SnapshotId
+
+  /** A new row, in place of whatever this commit had: the ingest writes into it. */
+  case Created(id: SnapshotId)
+
+  /** The commit's snapshot is not this upload's to replace, so it stands and nothing is
+    * written (ADR 0026).
+    */
+  case Kept(id: SnapshotId)
+}
 
 /** What an ingest actually wrote. Returned rather than logged, so a caller — the job queue,
   * a test, a CLI — can assert on it.
   */
 final case class IngestSummary(
     snapshotId: SnapshotId,
+    /** The commit's existing snapshot was kept and nothing was written
+      * ([[SnapshotPlacement.Kept]]); `snapshotId` is that snapshot's.
+      */
+    kept: Boolean,
     documents: Int,
     symbols: Int,
     definitions: Int,
@@ -54,3 +94,30 @@ final case class IngestSummary(
     warnings: Int,
     sentinelRatio: Double
 )
+
+object IngestSummary {
+
+  /** An ingest that wrote nothing, because `existing` is not its upload's to replace. */
+  def kept(existing: SnapshotId): IngestSummary =
+    IngestSummary(
+      snapshotId = existing,
+      kept = true,
+      documents = 0,
+      symbols = 0,
+      definitions = 0,
+      postings = 0,
+      relationships = 0,
+      blobs = 0,
+      sources = 0,
+      warnings = 0,
+      sentinelRatio = 0.0
+    )
+
+  /** What the job of a kept snapshot tells its uploader, in `ingest_job.last_error`. The
+    * job is `ready`, since the commit is indexed; this says why not by its own upload.
+    */
+  val KeptNote: String =
+    "not ingested: this commit already has a snapshot this upload does not replace. A " +
+      "branch's upload does not replace one from a protected ref, and a pull request's " +
+      "replaces only its own (ADR 0026)"
+}

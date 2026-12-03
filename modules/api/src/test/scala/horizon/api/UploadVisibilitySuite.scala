@@ -71,15 +71,28 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     GheActionsOidcConfig(issuer, audience, Uri.unsafeFromString("https://ghe.example.com/jwks"))
   )
 
-  private def actionsToken(repository: String, visibility: String, id: Long): String = {
+  /** A token as GHE mints one for a job it started for `Rows.sha(commit)` on `ref`. */
+  private def actionsToken(
+      repository: String,
+      visibility: String,
+      id: Long,
+      commit: Int,
+      ref: String = "refs/heads/main",
+      refProtected: Boolean = false,
+      event: String = "push"
+  ): String = {
     val claims = JWTClaimsSet
       .Builder()
       .issuer(issuer)
       .audience(audience)
-      .subject(s"repo:$repository:ref:refs/heads/main")
+      .subject(s"repo:$repository:ref:$ref")
       .claim("repository", repository)
       .claim("repository_visibility", visibility)
       .claim("repository_id", id.toString)
+      .claim("sha", Rows.sha(commit))
+      .claim("ref", ref)
+      .claim("ref_protected", refProtected.toString)
+      .claim("event_name", event)
       .expirationTime(Date.from(Instant.now().plusSeconds(300)))
       .build()
     val signed =
@@ -109,7 +122,9 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       name: String,
       answers: Map[(String, String), GheRepository] = Map.empty,
       gheToken: Option[String] = None,
-      commit: Int
+      commit: Int,
+      ref: String = "refs/heads/main",
+      kind: String = "BRANCH_HEAD"
   ): IO[(GraphQLResponse[CalibanError], List[(String, String)])] =
     Ref.of[IO, List[(String, String)]](Nil).flatMap { asked =>
       val harness  = new ApiHarness(database, objects, gheRepositories = Ghe(answers, asked))
@@ -118,7 +133,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         s"""mutation {
            |  createIndexUpload(input: {
            |    repo: { org: "$org", name: "$name", defaultBranch: "main" },
-           |    commitSha: "${Rows.sha(commit)}", ref: "refs/heads/main", kind: BRANCH_HEAD,
+           |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind,
            |    sizeBytes: 100, toolName: "scip-java"$ghe
            |  }) { uploadId }
            |}""".stripMargin
@@ -157,10 +172,11 @@ object UploadVisibilitySuite extends SimpleIOSuite {
 
   test("an Actions upload records the token's signed repository_visibility, and GHE is not asked") {
     for {
-      first      <- create(bearer(actionsToken("acme/oidc", "public", 501L)), "acme", "oidc", commit = 1)
+      first <-
+        create(bearer(actionsToken("acme/oidc", "public", 501L, 1)), "acme", "oidc", commit = 1)
       afterFirst <- visibilityOf("acme", "oidc")
       second     <-
-        create(bearer(actionsToken("acme/oidc", "private", 501L)), "acme", "oidc", commit = 2)
+        create(bearer(actionsToken("acme/oidc", "private", 501L, 2)), "acme", "oidc", commit = 2)
       afterSecond <- visibilityOf("acme", "oidc")
     } yield expect.all(
       first._1.errors.isEmpty,
@@ -187,9 +203,19 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   test("a renamed repository uploads into the row it already has, under its new name") {
     for {
       before <-
-        create(bearer(actionsToken("acme/before", "internal", 601L)), "acme", "before", commit = 20)
+        create(
+          bearer(actionsToken("acme/before", "internal", 601L, 20)),
+          "acme",
+          "before",
+          commit = 20
+        )
       after <-
-        create(bearer(actionsToken("acme/after", "internal", 601L)), "acme", "after", commit = 21)
+        create(
+          bearer(actionsToken("acme/after", "internal", 601L, 21)),
+          "acme",
+          "after",
+          commit = 21
+        )
       rows <- rowsOf(601L)
       old  <- visibilityOf("acme", "before")
     } yield expect.all(
@@ -204,13 +230,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     for {
       // A private `payments`, then a different, internal repository under the same name.
       first <- create(
-                 bearer(actionsToken("acme/payments", "private", 701L)),
+                 bearer(actionsToken("acme/payments", "private", 701L, 22)),
                  "acme",
                  "payments",
                  commit = 22
                )
       second <- create(
-                  bearer(actionsToken("acme/payments", "internal", 702L)),
+                  bearer(actionsToken("acme/payments", "internal", 702L, 23)),
                   "acme",
                   "payments",
                   commit = 23
@@ -396,30 +422,193 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     )
   }
 
+  /** Runs `finalizeIndexUpload` as `viewer`, with a GHE that knows no repository. */
+  private def runFinalize(
+      viewer: ViewerContext,
+      uploadId: String
+  ): IO[GraphQLResponse[CalibanError]] = {
+    val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
+    val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))
+    val query   = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
+    harness.resources
+      .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+      .use { resources =>
+        runZio(
+          GraphQLApi.build(Env.live(resources)).flatMap { api =>
+            ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
+              interpreter
+                .provideEnvironment(ZEnvironment(viewer))
+                .executeRequest(GraphQLRequest(query = Some(query)))
+            }
+          }
+        )
+      }
+  }
+
+  private def uploadIdOf(created: GraphQLResponse[CalibanError]): String =
+    created.data.toString.split("uploadId\":\"").drop(1).head.takeWhile(_ != '"')
+
+  private def errorsOf(response: GraphQLResponse[CalibanError]): String =
+    response.errors.map(_.toString).mkString
+
+  test("an Actions upload naming a commit other than the token's is refused, and records nothing") {
+    for {
+      result <- create(
+                  bearer(actionsToken("acme/other-commit", "public", 901L, commit = 40)),
+                  "acme",
+                  "other-commit",
+                  commit = 41
+                )
+      recorded <- visibilityOf("acme", "other-commit")
+    } yield expect.all(
+      errorsOf(result._1).contains(s"is for commit ${Rows.sha(40)}"),
+      recorded.isEmpty
+    )
+  }
+
+  test("an Actions upload naming a ref other than the token's is refused, and records nothing") {
+    for {
+      // A job on a feature branch, uploading as if it had run on `main`.
+      result <- create(
+                  bearer(
+                    actionsToken("acme/other-ref", "public", 902L, 42, ref = "refs/heads/feature")
+                  ),
+                  "acme",
+                  "other-ref",
+                  commit = 42
+                )
+      recorded <- visibilityOf("acme", "other-ref")
+    } yield expect.all(
+      errorsOf(result._1).contains("is for refs/heads/feature"),
+      recorded.isEmpty
+    )
+  }
+
+  test("an Actions release needs no protected ref") {
+    val tag = "refs/tags/v1.0.0"
+    create(
+      bearer(actionsToken("acme/released", "internal", 903L, 43, tag)),
+      "acme",
+      "released",
+      commit = 43,
+      ref = tag,
+      kind = "RELEASE"
+    ).map(result => expect(result._1.errors.isEmpty))
+  }
+
+  /** Whether each upload of `commits` was recorded as from a protected ref, by commit. */
+  private def protectedUploads(commits: Int*): IO[List[Boolean]] =
+    IO(
+      database.withConnection(
+        _.query(
+          s"""SELECT from_protected_ref FROM index_upload
+               WHERE commit_sha IN (${commits.map(c => s"'${Rows.sha(c)}'").mkString(", ")})
+               ORDER BY commit_sha"""
+        )(_.getBoolean(1)).toList
+      )
+    )
+
+  test("a pull request's job uploads its head commit, under the pull request's own ref") {
+    val pull = "refs/pull/7/merge"
+    // GHE started the job for the merge commit, 60. The checkout it indexed is the head, 61.
+    def token(refProtected: Boolean = false) =
+      bearer(
+        actionsToken("acme/pulls", "internal", 907L, 60, pull, refProtected, "pull_request")
+      )
+    for {
+      head     <- create(token(), "acme", "pulls", commit = 61, ref = pull)
+      merge    <- create(token(), "acme", "pulls", commit = 60, ref = pull)
+      asBranch <- create(token(), "acme", "pulls", commit = 62, ref = "refs/heads/main")
+      release  <- create(token(), "acme", "pulls", commit = 63, ref = pull, kind = "RELEASE")
+      // Whatever GHE says of the ref, a pull request's upload is never a protected one.
+      claimed  <- create(token(refProtected = true), "acme", "pulls", commit = 64, ref = pull)
+      recorded <- protectedUploads(61, 60, 64)
+    } yield expect.all(
+      head._1.errors.isEmpty,
+      merge._1.errors.isEmpty,
+      errorsOf(asBranch._1).contains(s"is for $pull"),
+      errorsOf(release._1).contains("not a release"),
+      claimed._1.errors.isEmpty,
+      recorded == List(false, false, false)
+    )
+  }
+
+  test("a job that is not a pull request's is held to its commit, whatever its ref looks like") {
+    val pull = "refs/pull/7/merge"
+    create(
+      bearer(actionsToken("acme/pulls-push", "internal", 908L, 65, pull)),
+      "acme",
+      "pulls-push",
+      commit = 66,
+      ref = pull
+    ).map(result => expect(errorsOf(result._1).contains(s"is for commit ${Rows.sha(65)}")))
+  }
+
+  test("an Actions token for another commit or ref cannot finalize an upload") {
+    def token(commit: Int, ref: String = "refs/heads/main") =
+      bearer(actionsToken("acme/finalized", "internal", 904L, commit, ref))
+    for {
+      created     <- create(token(45), "acme", "finalized", commit = 45)
+      uploadId     = uploadIdOf(created._1)
+      otherCommit <- runFinalize(token(46), uploadId)
+      otherRef    <- runFinalize(token(45, "refs/heads/feature"), uploadId)
+      same        <- runFinalize(token(45), uploadId)
+    } yield expect.all(
+      created._1.errors.isEmpty,
+      errorsOf(otherCommit).contains("upload not found or not authorized"),
+      errorsOf(otherRef).contains("upload not found or not authorized"),
+      // Authorized, and so told what is actually wrong: nothing was PUT.
+      errorsOf(same).contains("no object was ever uploaded")
+    )
+  }
+
+  test("an upload is recorded as from a protected ref on GHE's word alone") {
+    val answer =
+      GheRepository(GheRepoId(906L), "acme/provenance", Visibility.Internal, canPush = true)
+    def token(commit: Int, refProtected: Boolean) =
+      bearer(actionsToken("acme/provenance", "internal", 906L, commit, refProtected = refProtected))
+    for {
+      guarded <- create(token(48, true), "acme", "provenance", commit = 48)
+      open    <- create(token(49, false), "acme", "provenance", commit = 49)
+      // A human names `main` too, and may push to the repository; GHE said nothing of the ref.
+      byHand <- create(
+                  human("ghu_alice"),
+                  "acme",
+                  "provenance",
+                  Map(("ghu_alice", "acme/provenance") -> answer),
+                  commit = 50
+                )
+      recorded <- protectedUploads(48, 49, 50)
+    } yield expect.all(
+      guarded._1.errors.isEmpty && open._1.errors.isEmpty && byHand._1.errors.isEmpty,
+      recorded == List(true, false, false)
+    )
+  }
+
+  test("an upload token is not held to a commit or ref: it has no job GHE vouches for") {
+    for {
+      id     <- IO(database.withConnection(Rows(_).repo("acme", "jenkins-release", "private")))
+      secret <- uploadToken(id)
+      answer  =
+        GheRepository(GheRepoId(905L), "acme/jenkins-release", Visibility.Internal, canPush = false)
+      result <- create(
+                  bearer(secret),
+                  "acme",
+                  "jenkins-release",
+                  Map(("ghp_jenkins", "acme/jenkins-release") -> answer),
+                  gheToken = Some("ghp_jenkins"),
+                  commit = 47,
+                  ref = "refs/tags/v2.0.0",
+                  kind = "RELEASE"
+                )
+    } yield expect(result._1.errors.isEmpty)
+  }
+
   test(
     "finalizeIndexUpload rejects anonymous callers before lookup and never leaks private repo names"
   ) {
     val secretRepo =
       GheRepository(GheRepoId(306L), "secret-org/secret-repo", Visibility.Private, canPush = true)
-    def runFinalize(viewer: ViewerContext, uploadId: String): IO[GraphQLResponse[CalibanError]] = {
-      val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
-      val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))
-      val query   = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
-      harness.resources
-        .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
-        .use { resources =>
-          runZio(
-            GraphQLApi.build(Env.live(resources)).flatMap { api =>
-              ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
-                interpreter
-                  .provideEnvironment(ZEnvironment(viewer))
-                  .executeRequest(GraphQLRequest(query = Some(query)))
-              }
-            }
-          )
-        }
-    }
-
     for {
       created <- create(
                    human("ghu_owner"),
@@ -428,11 +617,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
                    Map(("ghu_owner", "secret-org/secret-repo") -> secretRepo),
                    commit = 13
                  )
-      uploadId = created._1.data.toString
-                   .split("uploadId\":\"")
-                   .drop(1)
-                   .head
-                   .takeWhile(_ != '"')
+      uploadId  = uploadIdOf(created._1)
       anonResp <- runFinalize(
                     ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly),
                     uploadId

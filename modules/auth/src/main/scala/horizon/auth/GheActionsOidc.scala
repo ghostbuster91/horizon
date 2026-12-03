@@ -12,7 +12,7 @@ import com.nimbusds.jose.{JOSEException, JWSVerifier}
 import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
 import org.http4s.Uri
 
-import horizon.db.{GheRepoId, Visibility}
+import horizon.db.{GheRepoId, SnapshotKind, Visibility}
 
 /** GHE's own OIDC issuer and audience, and where its JWKS lives — the GHE Actions
   * equivalent of a standard OIDC discovery document's `issuer` and `jwks_uri`, pinned
@@ -26,13 +26,70 @@ final case class GheActionsOidcConfig(issuer: String, audience: String, jwksUri:
   * visible the repository is, which is what Horizon records for it (ADR 0018) — never the
   * uploader's word. `repositoryId` is GHE's own id for it, which is what says which
   * repository this is when names have changed hands (ADR 0023).
+  *
+  * `sha` and `ref` say what the job that minted the token ran for: the commit and ref GHE
+  * started it for. They are what an upload's own commit and ref are held to ([[covers]],
+  * ADR 0025). `pullRequest` is a job GHE started for a pull request (`event_name`), whose
+  * `sha` is the merge commit and not the one worth indexing. `refProtected` is whether GHE
+  * protects the ref, which decides what the upload's snapshot may replace (ADR 0026).
   */
 final case class OidcClaims(
     repository: String,
     subject: String,
     repositoryVisibility: Visibility,
-    repositoryId: GheRepoId
-)
+    repositoryId: GheRepoId,
+    sha: String,
+    ref: String,
+    refProtected: Boolean,
+    pullRequest: Boolean
+) {
+
+  /** Whether this token covers an upload of `commitSha` on `uploadRef` as a `kind` snapshot
+    * (ADR 0025). A token for the right repository is not enough: every branch of a
+    * repository can mint one, so without this any job could upload as the head of `main`.
+    *
+    *   - The ref must be the one GHE started the job for, compared exactly, since git refs
+    *     are case-sensitive.
+    *   - So must the commit, compared without case since commit ids are hex. Except for a
+    *     pull request's job: GHE starts it for the merge commit, which is in nobody's
+    *     history, and the token has no claim for the head commit a checkout does have. Its
+    *     commit is taken on the job's word, and what that can do is bounded elsewhere: the
+    *     upload is filed under the pull request's own ref, and replaces nothing another ref
+    *     uploaded (ADR 0026).
+    *   - A pull request is not a release, so its job uploads `branch_head` only.
+    */
+  def covers(
+      commitSha: String,
+      uploadRef: String,
+      kind: SnapshotKind
+  ): Either[OidcBindingError, Unit] =
+    for {
+      _ <- Either.cond(
+             ref == uploadRef,
+             (),
+             OidcBindingError.RefMismatch(token = ref, upload = uploadRef)
+           )
+      _ <-
+        if pullRequest then
+          Either.cond(kind != SnapshotKind.Release, (), OidcBindingError.PullRequestRelease(ref))
+        else
+          Either.cond(
+            sha.equalsIgnoreCase(commitSha),
+            (),
+            OidcBindingError.CommitMismatch(token = sha, upload = commitSha)
+          )
+    } yield ()
+}
+
+/** Why a valid token for the right repository still does not cover an upload
+  * ([[OidcClaims.covers]]). Unlike an [[OidcError]], none of these is a reason to try the
+  * credential as something else: the token is GHE's, and it is for a different upload.
+  */
+enum OidcBindingError {
+  case CommitMismatch(token: String, upload: String)
+  case RefMismatch(token: String, upload: String)
+  case PullRequestRelease(ref: String)
+}
 
 /** Why a token failed to authorize an upload — spec §5: "Horizon validates it against the
   * GHE OIDC JWKS and authorizes an upload for *exactly* the repository named in the
@@ -54,6 +111,8 @@ enum OidcError {
   case UnknownRepositoryVisibility(claimed: String)
   case MissingRepositoryIdClaim
   case InvalidRepositoryId(claimed: String)
+  case MissingShaClaim
+  case MissingRefClaim
 }
 
 /** Spec §5's primary CI authentication path: "CI presents the OIDC token minted by GHE
@@ -183,13 +242,35 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
                           .left
                           .map(_ => OidcError.UnknownRepositoryVisibility(claimed))
           repositoryId <- repositoryIdOf(claims)
+          shaClaim     <- stringClaim(claims, "sha")
+          sha          <- shaClaim.filter(_.nonEmpty).toRight(OidcError.MissingShaClaim)
+          refClaim     <- stringClaim(claims, "ref")
+          ref          <- refClaim.filter(_.nonEmpty).toRight(OidcError.MissingRefClaim)
+          event        <- stringClaim(claims, "event_name")
         } yield OidcClaims(
           repository = repository,
           subject = subject,
           repositoryVisibility = visibility,
-          repositoryId = repositoryId
+          repositoryId = repositoryId,
+          sha = sha,
+          ref = ref,
+          refProtected = refProtectedOf(claims),
+          // Exactly this event. `pull_request_target` runs for the base branch's commit,
+          // which its `sha` does name, so it is held to it like any other job.
+          pullRequest = event.contains("pull_request")
         )
       }
+
+  /** `ref_protected`, which GHE writes as the string `"true"` or `"false"`. A boolean is
+    * read too. Anything else, or no claim, is not protected: the claim only ever grants
+    * (a snapshot other jobs cannot replace), so what cannot be read grants nothing.
+    */
+  private def refProtectedOf(claims: JWTClaimsSet): Boolean =
+    Option(claims.getClaim("ref_protected")) match {
+      case Some(flag: java.lang.Boolean) => flag.booleanValue
+      case Some(text: String)            => text == "true"
+      case _                             => false
+    }
 
   /** `repository_id`, which GHE writes as a string of digits (`"74"`). A number is read
     * too; anything else, or no claim at all, refuses the token, as a missing visibility
