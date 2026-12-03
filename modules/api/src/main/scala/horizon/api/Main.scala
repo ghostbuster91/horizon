@@ -38,6 +38,7 @@ import horizon.auth.{
   JwksSource,
   KeyWrapping,
   RepoGrants,
+  SyncRepositories,
   TokenCipher
 }
 import horizon.db.{Migrations, Sessions}
@@ -107,6 +108,15 @@ object Main extends IOApp {
                      "GHE webhook enabled on POST /webhooks/ghe"
                    else
                      "GHE webhook disabled (HORIZON_GHE_WEBHOOK_SECRET is unset): a repository's visibility changes only when it uploads"
+                 )
+               ) *>
+               IO(
+                 logger.info(
+                   config.syncApps.fold(
+                     "No GHE Apps (HORIZON_GHE_SYNC_APP_ID is unset): no repository uploads for another"
+                   )(apps =>
+                     s"Sync repositories enabled (sync App ${apps.sync.appId}, reader App ${apps.reader.appId})"
+                   )
                  )
                ) *>
                Bridge.toIO(server)
@@ -180,7 +190,13 @@ object Main extends IOApp {
                 )
       // The session cipher's data keys, unwrapped by the master key once here (ADR 0024).
       // A master that cannot unwrap them fails the start, as a key of the wrong width did.
-      wrapping   <- KeyWrapping.instance(config.sessionCipher)
+      wrapping <- KeyWrapping.instance(config.sessionCipher)
+      // Sync repositories (ADR 0029) exist only where Horizon has its own two GHE Apps.
+      syncRepositories <- Resource.eval(
+                            config.syncApps.fold(IO.pure(SyncRepositories.disabled))(
+                              SyncRepositories.instance(client, config.gheOAuth.apiBase, _)
+                            )
+                          )
       cipherKeys <- Resource.eval(
                       CipherKeys.stored(
                         pool,
@@ -202,7 +218,8 @@ object Main extends IOApp {
       GheDeviceAuth.instance(client, config.gheOAuth),
       TokenCipher.instance(cipherKeys),
       grants,
-      GheRepositoryLookup.instance(client, config.gheOAuth.apiBase)
+      GheRepositoryLookup.instance(client, config.gheOAuth.apiBase),
+      syncRepositories
     )(using runtime)
 
   private def bundled(config: ApiConfig): Resource[IO, Resources] =

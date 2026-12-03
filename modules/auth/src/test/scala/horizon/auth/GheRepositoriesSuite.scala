@@ -116,6 +116,7 @@ object GheRepositoriesSuite extends SimpleIOSuite {
     val body = Json.obj(
       "id"             -> 1296269.asJson,
       "full_name"      -> "acme/widgets".asJson,
+      "owner"          -> Json.obj("id" -> 9.asJson),
       "private"        -> true.asJson,
       "visibility"     -> "internal".asJson,
       "default_branch" -> "trunk".asJson,
@@ -129,7 +130,8 @@ object GheRepositoriesSuite extends SimpleIOSuite {
             "acme/widgets",
             horizon.db.Visibility.Internal,
             true,
-            "trunk"
+            "trunk",
+            GheAccountId(9L)
           )
         )
       )
@@ -140,6 +142,7 @@ object GheRepositoriesSuite extends SimpleIOSuite {
     val body = Json.obj(
       "id"             -> 42.asJson,
       "full_name"      -> "acme/widgets".asJson,
+      "owner"          -> Json.obj("id" -> 9.asJson),
       "private"        -> false.asJson,
       "visibility"     -> "public".asJson,
       "default_branch" -> "main".asJson
@@ -152,7 +155,8 @@ object GheRepositoriesSuite extends SimpleIOSuite {
             "acme/widgets",
             horizon.db.Visibility.Public,
             false,
-            "main"
+            "main",
+            GheAccountId(9L)
           )
         )
       )
@@ -163,6 +167,7 @@ object GheRepositoriesSuite extends SimpleIOSuite {
     val body = Json.obj(
       "id"             -> 42.asJson,
       "full_name"      -> "acme/widgets".asJson,
+      "owner"          -> Json.obj("id" -> 9.asJson),
       "private"        -> true.asJson,
       "default_branch" -> "main".asJson
     )

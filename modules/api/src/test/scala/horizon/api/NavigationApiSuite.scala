@@ -111,7 +111,8 @@ object NavigationApiSuite extends SimpleIOSuite {
         sessionCipher =
           TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = ApiHarness.NoGrants,
-        gheRepositories = ApiHarness.NoGheRepositories
+        gheRepositories = ApiHarness.NoGheRepositories,
+        syncRepositories = horizon.auth.SyncRepositories.disabled
       )
       use(Env.live(resources))
     }

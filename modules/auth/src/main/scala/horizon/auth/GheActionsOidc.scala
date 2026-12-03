@@ -6,6 +6,7 @@ import java.time.Duration
 import scala.jdk.CollectionConverters.*
 
 import cats.effect.{Clock, IO}
+import cats.syntax.all.*
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
 import com.nimbusds.jose.jwk.{ECKey, JWK, KeyUse, RSAKey}
 import com.nimbusds.jose.{JOSEException, JWSVerifier}
@@ -29,9 +30,13 @@ final case class GheActionsOidcConfig(issuer: String, audience: String, jwksUri:
   *
   * `sha` and `ref` say what the job that minted the token ran for: the commit and ref GHE
   * started it for. They are what an upload's own commit and ref are held to ([[covers]],
-  * ADR 0025). `pullRequest` is a job GHE started for a pull request (`event_name`), whose
-  * `sha` is the merge commit and not the one worth indexing. `refProtected` is whether GHE
-  * protects the ref, which decides what the upload's snapshot may replace (ADR 0026).
+  * ADR 0025). `event` is what GHE started the job for (`event_name`); a pull request's job
+  * ([[pullRequest]]) runs for the merge commit, not the one worth indexing. `refProtected`
+  * is whether GHE protects the ref, which decides what the upload's snapshot may replace
+  * (ADR 0026).
+  *
+  * A token for another repository than the upload's covers it only from a sync repository
+  * of the same organization (ADR 0029): [[mayDelegate]], then [[delegatedBy]].
   */
 final case class OidcClaims(
     repository: String,
@@ -41,8 +46,61 @@ final case class OidcClaims(
     sha: String,
     ref: String,
     refProtected: Boolean,
-    pullRequest: Boolean
+    event: Option[String]
 ) {
+
+  /** A job GHE started for a pull request, for its merge commit. Exactly this event:
+    * `pull_request_target` runs for the base branch's commit, which its `sha` does name.
+    */
+  def pullRequest: Boolean = event.contains("pull_request")
+
+  /** The organization (or user) the token's repository belongs to, as its name says. */
+  def owner: String = repository.takeWhile(_ != '/')
+
+  /** What can be said of a token for another repository before GHE is asked whether that
+    * repository is a sync repository (ADR 0029): it must be of the upload's organization,
+    * and not from a pull request's job, which runs a branch's workflow, not the default
+    * branch's. `pull_request_target` runs the default branch's workflow, under its ref, and
+    * is refused as well: it is how a pull request from anyone reaches a job with a token.
+    */
+  def mayDelegate(uploadOrg: String): Either[DelegationError, Unit] =
+    for {
+      _ <- Either.cond(
+             owner.equalsIgnoreCase(uploadOrg),
+             (),
+             DelegationError.OtherOrganization(token = repository, upload = uploadOrg)
+           )
+      _ <- event match {
+             case Some(name @ ("pull_request" | "pull_request_target")) =>
+               Left(DelegationError.PullRequest(name))
+             case _ => Right(())
+           }
+    } yield ()
+
+  /** Whether GHE's `designation` of the token's repository lets it upload for others: the
+    * App is installed on it for selected repositories, it is still the repository the
+    * token was minted for (by GHE's id), and the job ran on its default branch.
+    */
+  def delegatedBy(designation: SyncDesignation): Either[DelegationError, SyncRepository] =
+    designation match {
+      case SyncDesignation.NoApp            => Left(DelegationError.NoApp)
+      case SyncDesignation.NotInstalled     => Left(DelegationError.NotInstalled(repository))
+      case SyncDesignation.AllRepositories  => Left(DelegationError.AllRepositories(repository))
+      case SyncDesignation.Designated(sync) =>
+        val defaultRef = s"refs/heads/${sync.defaultBranch}"
+        for {
+          _ <- Either.cond(
+                 sync.id == repositoryId,
+                 (),
+                 DelegationError.OtherRepository(repository)
+               )
+          _ <- Either.cond(
+                 ref == defaultRef,
+                 (),
+                 DelegationError.NotDefaultBranch(ref, sync.defaultBranch)
+               )
+        } yield sync
+    }
 
   /** Whether this token covers an upload of `commitSha` on `uploadRef` as a `kind` snapshot
     * (ADR 0025). A token for the right repository is not enough: every branch of a
@@ -129,12 +187,28 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
     * claim's word for it.
     */
   def validate(token: String, expectedRepo: String): IO[Either[OidcError, OidcClaims]] =
+    checked(token, Some(expectedRepo))
+
+  /** [[validate]] for a token whose repository may not be the upload's: everything is
+    * checked but which repository it names. The caller decides what a token for another
+    * repository may do (ADR 0029: only a sync repository's may do anything).
+    */
+  def verify(token: String): IO[Either[OidcError, OidcClaims]] =
+    checked(token, None)
+
+  private def checked(
+      token: String,
+      expectedRepo: Option[String]
+  ): IO[Either[OidcError, OidcClaims]] =
     IO(SignedJWT.parse(token)).attempt.flatMap {
       case Left(failure) => IO.pure(Left(OidcError.Malformed(failure.getMessage)))
       case Right(signed) => verify(signed, expectedRepo)
     }
 
-  private def verify(signed: SignedJWT, expectedRepo: String): IO[Either[OidcError, OidcClaims]] = {
+  private def verify(
+      signed: SignedJWT,
+      expectedRepo: Option[String]
+  ): IO[Either[OidcError, OidcClaims]] = {
     val keyId = Option(signed.getHeader.getKeyID)
 
     def candidatesOf(keySet: com.nimbusds.jose.jwk.JWKSet): List[JWK] = {
@@ -167,7 +241,7 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
   private def verifyWithKeys(
       signed: SignedJWT,
       keys: List[JWK],
-      expectedRepo: String
+      expectedRepo: Option[String]
   ): IO[Either[OidcError, OidcClaims]] =
     verifierFor(keys) match {
       case Left(error)      => IO.pure(Left(error))
@@ -200,7 +274,7 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
   private def checkSignatureAndClaims(
       signed: SignedJWT,
       verifiers: List[JWSVerifier],
-      expectedRepo: String
+      expectedRepo: Option[String]
   ): IO[Either[OidcError, OidcClaims]] =
     if !verifiers.exists(triesToVerify(signed, _)) then IO.pure(Left(OidcError.InvalidSignature))
     else
@@ -229,10 +303,12 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
           // `lower(ghe_org), lower(ghe_name)`), so compare exact slugs case-insensitively:
           // a repo registered as `acme/widget` still matches an Actions claim `Acme/Widget`
           // during `finalizeIndexUpload`, while prefixes and other repos remain refused.
-          _ <- Either.cond(
-                 repository.equalsIgnoreCase(expectedRepo),
-                 (),
-                 OidcError.RepositoryMismatch(repository, expectedRepo)
+          _ <- expectedRepo.traverse_(expected =>
+                 Either.cond(
+                   repository.equalsIgnoreCase(expected),
+                   (),
+                   OidcError.RepositoryMismatch(repository, expected)
+                 )
                )
           subject         <- Option(claims.getSubject).toRight(OidcError.MissingSubjectClaim)
           visibilityClaim <- stringClaim(claims, "repository_visibility")
@@ -255,9 +331,7 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
           sha = sha,
           ref = ref,
           refProtected = refProtectedOf(claims),
-          // Exactly this event. `pull_request_target` runs for the base branch's commit,
-          // which its `sha` does name, so it is held to it like any other job.
-          pullRequest = event.contains("pull_request")
+          event = event
         )
       }
 

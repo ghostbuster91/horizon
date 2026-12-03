@@ -14,9 +14,11 @@ import zio.query.ZQuery
 
 import horizon.auth.{
   AuthenticatedSession,
+  DelegationError,
   GheRepository,
   OidcBindingError,
   OidcClaims,
+  SyncRepository,
   UploadTokens
 }
 import horizon.db.*
@@ -46,6 +48,11 @@ final case class IngestJob(
   *     the token's signed `repository_visibility` and `repository_id` claims. Its `sha`
   *     and `ref` claims also say which upload it is for, the commit and ref the job ran
   *     for (ADR 0025), and `ref_protected` what its snapshot may replace (ADR 0026);
+  *   - a bearer that is a GHE Actions OIDC token for *another* repository of the same
+  *     organization, a sync repository's (ADR 0029): GHE, asked as Horizon's sync App,
+  *     says the App is installed on that repository and the job ran on its default branch.
+  *     The upload's visibility and identity are what GHE answers Horizon's reader App, and
+  *     its commit and ref are the job's word;
   *   - any other bearer, as a scoped `UploadTokens` secret (spec §5's "non-Actions runners"
   *     path): what GHE answers for `gheToken`, a GHE token the upload brings along, used
   *     once and never stored;
@@ -208,7 +215,10 @@ object IngestResolver {
     val expectedRepo = s"$org/$name"
     identity match {
       case RequestIdentity.Bearer(token) =>
-        env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
+        env.resources.gheActionsOidc.verify(token).flatMap {
+          case Right(claims) if !claims.repository.equalsIgnoreCase(expectedRepo) =>
+            // Nor is a token GHE signed for another repository tried as an upload token.
+            delegated(env, claims, input)
           case Right(claims) =>
             // A token GHE signed for this repository is not tried as an upload token when
             // it is for another commit or ref: it is not one.
@@ -251,6 +261,111 @@ object IngestResolver {
       case RequestIdentity.Anonymous => IO.raiseError(NoCredential)
     }
   }
+
+  /** An upload for `input`'s repository by a job of another repository, which has to be its
+    * organization's sync repository (ADR 0029). GHE answers Horizon's reader App which
+    * repository the upload is for, how visible, and its default branch, since the token's
+    * claims are about the sync repository. GHE's id for the upload's organization must be
+    * the sync repository's. A `gheToken` the upload brings is not used: the job's GHE token
+    * stays with the job.
+    *
+    * Never from a protected ref: `ref_protected` says whether GHE protects the sync
+    * repository's branch, not anything about the upload's ref (ADR 0026).
+    */
+  private def delegated(
+      env: Env,
+      claims: OidcClaims,
+      input: CreateIndexUploadInput
+  ): IO[Described] = {
+    val org          = input.repo.org
+    val name         = input.repo.name
+    val expectedRepo = s"$org/$name"
+    for {
+      sync   <- syncRepositoryOf(env, expectedRepo, org, claims)
+      target <- describedToReader(env, org, name)
+      _      <- refuseDelegation(expectedRepo, sync.covers(target))
+    } yield describedByGhe(target)
+  }
+
+  /** The repository a sync repository's job uploads for, as GHE describes it to Horizon's
+    * reader App, failing the upload when GHE has none to give (ADR 0018 item 5).
+    */
+  private def describedToReader(env: Env, org: String, name: String): IO[GheRepository] = {
+    val expectedRepo = s"$org/$name"
+    env.resources.syncRepositories
+      .describe(org, name)
+      .timeout(GheTimeout)
+      .adaptError { case failure =>
+        GraphQLError(s"could not ask GHE about $expectedRepo: ${failure.getMessage}")
+      }
+      .flatMap {
+        case Some(repository) => IO.pure(repository)
+        case None             =>
+          IO.raiseError(
+            GraphQLError(
+              s"not authorized to upload for $expectedRepo: Horizon's reader App cannot see it. " +
+                "An owner installs that App on all of the organization's repositories."
+            )
+          )
+      }
+  }
+
+  /** The sync repository `claims` comes from, if GHE says it is one that may upload for
+    * `org` (ADR 0029). What the token alone settles is checked before GHE is asked.
+    */
+  private def syncRepositoryOf(
+      env: Env,
+      expectedRepo: String,
+      org: String,
+      claims: OidcClaims
+  ): IO[SyncRepository] =
+    for {
+      _           <- refuseDelegation(expectedRepo, claims.mayDelegate(org))
+      designation <-
+        env.resources.syncRepositories
+          .designation(claims.owner, claims.repository.drop(claims.owner.length + 1))
+          .timeout(GheTimeout)
+          .adaptError { case failure =>
+            GraphQLError(
+              s"could not ask GHE whether ${claims.repository} is a sync repository: " +
+                failure.getMessage
+            )
+          }
+      sync <- refuseDelegation(expectedRepo, claims.delegatedBy(designation))
+    } yield sync
+
+  /** The refusal names the token's repository and ref, which the caller holds a token GHE
+    * signed for, and nothing of the upload's repository but the name it sent.
+    */
+  private def refuseDelegation[A](
+      expectedRepo: String,
+      decision: Either[DelegationError, A]
+  ): IO[A] =
+    IO.fromEither(decision.left.map { failure =>
+      val why = failure match {
+        case DelegationError.OtherOrganization(token, upload) =>
+          s"the Actions token is for $token, and $upload is not of its organization."
+        case DelegationError.PullRequest(event) =>
+          s"the Actions token is for another repository's $event job. Only a sync " +
+            "repository's default branch uploads for other repositories."
+        case DelegationError.NoApp =>
+          "the Actions token is for another repository, and this Horizon has no GHE Apps, so " +
+            "no repository uploads for another (HORIZON_GHE_SYNC_APP_ID)."
+        case DelegationError.NotInstalled(repository) =>
+          s"the Actions token is for $repository, which is not a sync repository: Horizon's " +
+            "sync App is not installed on it."
+        case DelegationError.AllRepositories(repository) =>
+          s"the Actions token is for $repository, and Horizon's sync App is installed on all " +
+            "of its organization's repositories. An owner installs it on the sync repository " +
+            "only (\"Only select repositories\")."
+        case DelegationError.OtherRepository(repository) =>
+          s"the Actions token is for the repository that used to be named $repository."
+        case DelegationError.NotDefaultBranch(ref, defaultBranch) =>
+          s"the Actions token is for $ref, and only a sync repository's default branch " +
+            s"(refs/heads/$defaultBranch) uploads for other repositories."
+      }
+      GraphQLError(s"not authorized to upload for $expectedRepo: $why")
+    })
 
   /** An upload token is an operator's word that its holder may upload for one repository.
     * If GHE now serves a different repository under that one's name, the token does not
@@ -318,7 +433,14 @@ object IngestResolver {
       )
     identity match {
       case RequestIdentity.Bearer(token) =>
-        env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
+        env.resources.gheActionsOidc.verify(token).flatMap {
+          case Right(claims) if !claims.repository.equalsIgnoreCase(expectedRepo) =>
+            // A sync repository's job (ADR 0029), held to nothing more than its creation:
+            // the upload's commit and ref were the job's word then too.
+            expectedRepo.split('/') match {
+              case Array(org, _) => syncRepositoryOf(env, expectedRepo, org, claims).void
+              case _             => IO.raiseError(GraphQLError(s"not a repository: $expectedRepo"))
+            }
           case Right(claims) =>
             same(claims.repositoryId) *> upload
               .traverse_(row => covered(expectedRepo, claims, row.commitSha, row.ref, row.kind))

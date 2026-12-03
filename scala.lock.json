@@ -21791,6 +21791,7 @@
           "modules/auth/src/test/scala/horizon/auth/RepoGrantsSuite.scala",
           "modules/auth/src/test/scala/horizon/auth/SessionCipherConfigSuite.scala",
           "modules/auth/src/test/scala/horizon/auth/SessionTokenSuite.scala",
+          "modules/auth/src/test/scala/horizon/auth/SyncRepositoriesSuite.scala",
           "modules/auth/src/test/scala/horizon/auth/TokenCipherSuite.scala",
           "modules/auth/src/test/scala/horizon/auth/UploadTokensSuite.scala",
           "modules/auth/src/test/scala/horizon/auth/UserSessionsSuite.scala"
@@ -66047,6 +66048,7 @@
     "modules/auth/src/main/scala/horizon/auth/CipherKeys.scala",
     "modules/auth/src/main/scala/horizon/auth/DeviceFlow.scala",
     "modules/auth/src/main/scala/horizon/auth/GheActionsOidc.scala",
+    "modules/auth/src/main/scala/horizon/auth/GheApp.scala",
     "modules/auth/src/main/scala/horizon/auth/GheDeviceAuth.scala",
     "modules/auth/src/main/scala/horizon/auth/GheOAuth.scala",
     "modules/auth/src/main/scala/horizon/auth/GheRepositories.scala",
@@ -66064,6 +66066,7 @@
     "modules/auth/src/main/scala/horizon/auth/SessionCipherKeys.scala",
     "modules/auth/src/main/scala/horizon/auth/SessionToken.scala",
     "modules/auth/src/main/scala/horizon/auth/Sha256.scala",
+    "modules/auth/src/main/scala/horizon/auth/SyncRepositories.scala",
     "modules/auth/src/main/scala/horizon/auth/TokenCipher.scala",
     "modules/auth/src/main/scala/horizon/auth/UploadTokens.scala",
     "modules/auth/src/main/scala/horizon/auth/UserSessions.scala",
