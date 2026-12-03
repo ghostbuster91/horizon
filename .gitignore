@@ -5,3 +5,4 @@ target/
 .scala-build/
 .cellar/
 result
+.direnv
