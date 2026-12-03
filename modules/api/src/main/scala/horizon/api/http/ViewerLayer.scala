@@ -26,8 +26,8 @@ import horizon.scip.RepoId
   * Only a human gets `internal` and private repositories in its [[RepoAccess]] (ADR
   * 0015): every internal one, and those of Horizon's private repositories the viewer's
   * GHE grants name. With no private repository indexed, GHE is not asked at all. Anonymous
-  * callers and CI bearers see public repositories only; a CI bearer reads its own uploads
-  * through `IngestResolver`, which checks the bearer against the repository instead.
+  * callers and CI bearers see public repositories only; a CI bearer reads its own upload's
+  * job through `IngestResolver`, which checks the bearer against the repository instead.
   */
 object ViewerLayer {
 

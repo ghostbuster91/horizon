@@ -113,6 +113,16 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
     IO.pure(expect.same(repos.size, ingested.claimed) and perRepo.combineAll)
   }
 
+  test("the upload token that made an upload reads its job's progress, never its snapshot") {
+    ingested =>
+      val perRepo = ingested.jobsAsUploader.map { (repo, job) =>
+        expect.same("READY", job.status) and
+          expect.same(repo.files.size, job.documentsIngested) and
+          expect.same(None, job.snapshot)
+      }
+      IO.pure(expect.same(repos.size, ingested.jobsAsUploader.size) and perRepo.combineAll)
+  }
+
   test("a consumer pinned to an indexed release resolves EXACTLY into that release") { ingested =>
     val query =
       documentQuery(

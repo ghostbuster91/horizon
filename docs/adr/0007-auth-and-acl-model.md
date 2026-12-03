@@ -1,6 +1,6 @@
 # 0007: GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits
 
-- **Status**: Accepted (item 3's private-repository check superseded by [0013](0013-private-repository-access.md), its `internal` short-circuit by [0015](0015-internal-repositories-for-signed-in-users.md); the visibility an upload records by [0018](0018-repository-visibility-from-ghe.md))
+- **Status**: Accepted (item 3's private-repository check superseded by [0013](0013-private-repository-access.md), its `internal` short-circuit by [0015](0015-internal-repositories-for-signed-in-users.md); the visibility an upload records by [0018](0018-repository-visibility-from-ghe.md); a session's lifetime by [0022](0022-sessions-last-24-hours.md))
 
 ## Context
 

@@ -165,6 +165,38 @@ object DeviceFlowSuite extends SimpleIOSuite {
     }
   }
 
+  test("a device login's session lasts a day, the same as a browser's") {
+    val harness = AuthHarness.create("device_flow_lifetime")
+    harness.withSession { session =>
+      for {
+        seen   <- Ref.of[IO, List[String]](Nil)
+        device <- stubDevice(
+                    List(GheDevicePoll.Granted(GheTokenResponse("ghu_dev", "bearer", "repo"))),
+                    seen
+                  )
+        flow    = DeviceFlow.instance(device, oauth, Resource.pure(session), harness.cipher)
+        start  <- flow.start.map(_.toOption.get)
+        polled <- flow.poll(start.handle)
+        now    <- IO.realTimeInstant
+        cookie  = polled match {
+                   case DevicePollResult.Granted(token, _) =>
+                     SessionToken.sessionFromBearer(token.bearerValue)
+                   case _ => None
+                 }
+        authed <- cookie.fold(IO.pure(Option.empty[AuthenticatedSession]))(
+                    UserSessions.sql(session, harness.cipher).authenticate
+                  )
+      } yield expect(
+        authed.exists(s =>
+          java.time.Duration
+            .between(now.plusSeconds(UserSessions.Lifetime.toSeconds), s.expiresAt)
+            .abs
+            .getSeconds < 60
+        )
+      )
+    }
+  }
+
   test("a forged or foreign handle is refused without asking GHE") {
     val harness = AuthHarness.create("device_flow_forged")
     harness.withSession { session =>

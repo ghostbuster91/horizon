@@ -101,17 +101,12 @@ final class DeviceFlow private (
 
 object DeviceFlow {
 
-  /** Longer than a browser session's week: re-running `horizon login` is more friction than
-    * re-clicking a login link, and the session is just as revocable (`POST /logout`).
-    */
-  val DefaultSessionTtl: FiniteDuration = 30.days
-
   def instance(
       device: GheDeviceAuth[IO],
       oauth: GheOAuth[IO],
       sessions: Resource[IO, Session[IO]],
       cipher: TokenCipher,
-      sessionTtl: FiniteDuration = DefaultSessionTtl
+      sessionTtl: FiniteDuration = UserSessions.Lifetime
   ): DeviceFlow =
     new DeviceFlow(
       device,

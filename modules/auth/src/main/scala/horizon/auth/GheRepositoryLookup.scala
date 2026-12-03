@@ -70,13 +70,14 @@ object GheRepositoryLookup {
         }
     }
 
-  /** `visibility` where GHE reports it; otherwise only `private`, which an older GHE also
-    * sets on an `internal` repository, so its absence reads as the more hidden answer.
+  /** How visible a repository object from GHE says it is, in a REST answer and in a webhook
+    * delivery alike: `visibility` where GHE reports it; otherwise only `private`, which an
+    * older GHE also sets on an `internal` repository, so its absence reads as the more
+    * hidden answer.
     */
-  private val repository: Decoder[GheRepository] =
+  private[auth] val visibility: Decoder[Visibility] =
     Decoder.instance { cursor =>
       for {
-        fullName   <- cursor.get[String]("full_name")
         reported   <- cursor.get[Option[String]]("visibility")
         isPrivate  <- cursor.get[Option[Boolean]]("private")
         visibility <- reported match {
@@ -91,7 +92,15 @@ object GheRepositoryLookup {
                             else Visibility.Private
                           )
                       }
-        canPush <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
-      } yield GheRepository(fullName, visibility, canPush.contains(true))
+      } yield visibility
+    }
+
+  private val repository: Decoder[GheRepository] =
+    Decoder.instance { cursor =>
+      for {
+        fullName <- cursor.get[String]("full_name")
+        visible  <- cursor.as(using visibility)
+        canPush  <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
+      } yield GheRepository(fullName, visible, canPush.contains(true))
     }
 }

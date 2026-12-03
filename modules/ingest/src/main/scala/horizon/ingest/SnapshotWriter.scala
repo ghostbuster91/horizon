@@ -48,8 +48,20 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   def transact[A](work: IO[A]): IO[A] =
     session.transaction.use(_ => work)
 
+  /** An upload's handshake: resolves or creates the repository and records `repo.visibility`
+    * as what GHE just answered for this upload (ADR 0018). The one place that may make a
+    * repository *more* visible (ADR 0021).
+    */
   def upsertRepo(repo: RepoCoordinates): IO[RepoId] =
     one(SnapshotWriterStatements.upsertRepo, repo)
+
+  /** Ingest's own lookup: resolves the repository, creating it if a caller got here without
+    * an upload. An existing row keeps its visibility. The worker read `repo` from that row
+    * when it claimed the job, so writing it back could only undo a change that landed in
+    * between: GHE's webhook hiding the repository, or a newer upload (ADR 0021).
+    */
+  def resolveRepo(repo: RepoCoordinates): IO[RepoId] =
+    one(SnapshotWriterStatements.resolveRepo, repo)
 
   /** Creates the snapshot row, replacing any previous index of the same commit by the same
     * tool.
@@ -301,6 +313,16 @@ private object SnapshotWriterStatements {
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
             SET default_branch = EXCLUDED.default_branch,
                 visibility = EXCLUDED.visibility
+          RETURNING id""".query(Codecs.repoId)
+
+  /** The `DO UPDATE` writes nothing new; it is there because `DO NOTHING` returns no row
+    * for a repository that already exists.
+    */
+  val resolveRepo: Query[RepoCoordinates, RepoId] =
+    sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
+          VALUES ($repoEncoder)
+          ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
+            SET default_branch = repo.default_branch
           RETURNING id""".query(Codecs.repoId)
 
   /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`

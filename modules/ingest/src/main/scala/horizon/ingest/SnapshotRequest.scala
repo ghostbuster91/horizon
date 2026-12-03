@@ -5,9 +5,10 @@ import horizon.scip.index.ScipMetadata
 
 /** The repository an index belongs to, as GHE describes it.
   *
-  * Ingest resolves or creates the `repo` row from this (spec §4). The identity is
-  * `(org, name)` case-insensitively; everything else is refreshed on each upload, because
-  * a repository can be renamed, made private, or move its default branch between commits.
+  * The `repo` row is resolved or created from this (spec §4). The identity is
+  * `(org, name)` case-insensitively; everything else is refreshed by each upload's
+  * handshake, because a repository can be made private or move its default branch between
+  * commits. Ingest itself only resolves the row (`SnapshotWriter.resolveRepo`).
   */
 final case class RepoCoordinates(
     org: String,

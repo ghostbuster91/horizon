@@ -2,7 +2,7 @@ package horizon.auth
 
 import java.time.Instant
 
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
 import cats.effect.{Clock, IO}
 import scodec.bits.ByteVector
@@ -97,6 +97,16 @@ final class UserSessions private (session: Session[IO], cipher: TokenCipher) {
 }
 
 object UserSessions {
+
+  /** How long a session lasts, however it was made: a browser's cookie and the `hzs_`
+    * bearer of `horizon login` alike (ADR 0022).
+    *
+    * A session is not checked against GHE again once it exists, so this is also how long
+    * someone removed from GHE can go on seeing what the session shows them. That is why it
+    * is a day and the same for both: the longer of two lifetimes is the one that bounds it.
+    */
+  val Lifetime: FiniteDuration = 24.hours
+
   def sql(session: Session[IO], cipher: TokenCipher): UserSessions =
     new UserSessions(session, cipher)
 }

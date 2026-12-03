@@ -22,6 +22,7 @@ import zio.{Task, ZIO}
 import horizon.api.http.{
   CorsPolicy,
   DeviceLoginRoutes,
+  GheWebhookRoutes,
   GraphQLRoutes,
   HealthRoutes,
   HomeRoutes,
@@ -98,6 +99,14 @@ object Main extends IOApp {
                  )
                  .flatMap(mounted => serve(config, appResources, mounted, deviceLimiter))
              IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
+               IO(
+                 logger.info(
+                   if config.gheWebhookSecret.isDefined then
+                     "GHE webhook enabled on POST /webhooks/ghe"
+                   else
+                     "GHE webhook disabled (HORIZON_GHE_WEBHOOK_SECRET is unset): a repository's visibility changes only when it uploads"
+                 )
+               ) *>
                Bridge.toIO(server)
            }
     } yield ExitCode.Success
@@ -114,10 +123,15 @@ object Main extends IOApp {
       deviceLimiter: DeviceLoginRoutes.RateLimiters
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
-    val rootRoutes      = HomeRoutes.routes <+>
+    // Without a secret there is nothing to check a delivery against, so no endpoint.
+    val webhook = config.gheWebhookSecret.fold(HttpRoutes.empty[Task])(
+      GheWebhookRoutes.routes(appResources, _)
+    )
+    val rootRoutes = HomeRoutes.routes <+>
       HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
-      DeviceLoginRoutes.routes(appResources, deviceLimiter)
+      DeviceLoginRoutes.routes(appResources, deviceLimiter) <+>
+      webhook
     val routes: HttpRoutes[Task] = Router(
       s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql,
       "/graphiql"                         -> mounted.graphiql,

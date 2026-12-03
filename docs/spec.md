@@ -373,6 +373,10 @@ A session is an opaque 256-bit id in an `HttpOnly; Secure; SameSite=Lax` cookie,
 by a Postgres `session` table. Deliberately **not** a JWT: we need instant revocation
 when someone loses access to a repo, and a self-contained token can't give us that.
 
+Every session lasts 24 hours, a browser's and `horizon login`'s alike (ADR 0022). A
+session is not checked against GHE again while it lives, so that is how long someone
+removed from GHE keeps the `internal` repositories it shows.
+
 If the GHE instance fronts OAuth with SAML or OIDC SSO, that is transparent to us — GHE
 enforces it during the authorize step. Horizon implements no identity provider of its
 own.
@@ -404,6 +408,9 @@ tokens) or with the session of the human uploading, who must have push access (A
   "847 references" to a viewer who may only see three of them is itself a disclosure.
 - **Unknown or expired ACL state denies.** A GHE outage makes Horizon show less, never
   more.
+- **Between uploads, visibility can only tighten** (ADR 0021). GHE's `repository` webhook
+  hides a repository GHE made more private, deleted, renamed or moved; it never exposes
+  one, because a delivery can be replayed.
 
 ### The leak vector, stated explicitly
 
@@ -540,6 +547,7 @@ mutation createIndexUpload(
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!
 
 query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + progress
+                                      # `snapshot` is null for a CI bearer (ADR 0020)
 ```
 
 CLI: `horizon upload --index index.scip --commit $SHA`. The hundreds-of-megabyte index

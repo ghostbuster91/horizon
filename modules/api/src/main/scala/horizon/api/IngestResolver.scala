@@ -159,7 +159,7 @@ object IngestResolver {
                }
       job    <- env.resources.pool.use(loadJobRow(_, jobId))
       result <- job match {
-                  case Some(loaded) => IO.pure(toJob(loaded, env))
+                  case Some(loaded) => IO.pure(toJob(loaded, env, viewer.identity))
                   case None         =>
                     IO.raiseError(GraphQLError("ingest job vanished immediately after creation"))
                 }
@@ -348,16 +348,16 @@ object IngestResolver {
           case None      => IO.pure(None)
           case Some(row) =>
             identity match {
-              case RequestIdentity.Human(_) =>
+              case human: RequestIdentity.Human =>
                 IO.pure(
                   Option.when(viewer.access.allows(row.repoId, row.repoVisibility))(
-                    toJob(row, env)
+                    toJob(row, env, human)
                   )
                 )
               case bearer: RequestIdentity.Bearer =>
                 val expected = s"${row.repoOrg}/${row.repoName}"
                 authorizeUploader(env, bearer, row.repoId, expected).attempt.map {
-                  case Right(_) => Some(toJob(row, env))
+                  case Right(_) => Some(toJob(row, env, bearer))
                   case Left(_)  => None
                 }
               case RequestIdentity.Anonymous => IO.pure(None)
@@ -368,16 +368,22 @@ object IngestResolver {
   private def loadJobRow(session: skunk.Session[IO], id: IngestJobId): IO[Option[JobRow]] =
     session.option(Statements.byId)(id)
 
-  /** The job's snapshot is in the job's repository, so whoever may read the job may read
-    * the snapshot: neither caller of this needs a second check.
+  /** The job as `identity` may see it. Both callers have already decided that it may see the
+    * job at all.
+    *
+    * A human who may read the job may read its repository, so gets the snapshot the job
+    * produced. A bearer never does (ADR 0020): an upload credential says its holder may
+    * replace a repository's index, not read it, and a snapshot leads to every file in it.
+    * `horizon upload --wait` needs the job's progress and nothing else.
     */
-  private def toJob(row: JobRow, env: Env): IngestJob =
+  private def toJob(row: JobRow, env: Env, identity: RequestIdentity): IngestJob =
     IngestJob(
       id = row.id.value.toString,
       status = Mappings.jobStatus(row.status),
-      snapshot = row.snapshotId.fold(ZQuery.succeed(Option.empty[Snapshot]))(
-        snapshotOf(_, row.repoId, env)
-      ),
+      snapshot = (identity, row.snapshotId) match {
+        case (RequestIdentity.Human(_), Some(snapshotId)) => snapshotOf(snapshotId, row.repoId, env)
+        case _                                            => ZQuery.succeed(Option.empty[Snapshot])
+      },
       documentsIngested = row.documentsIngested,
       attempts = row.attempts,
       lastError = row.lastError,

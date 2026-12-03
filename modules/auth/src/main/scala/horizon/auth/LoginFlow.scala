@@ -68,16 +68,15 @@ final class LoginFlow private (
 object LoginFlow {
 
   /** Defaults: an attempt window generous enough for a slow OAuth redirect round trip but
-    * short enough that an abandoned login doesn't linger, and a session lifetime inside
-    * which re-checking GHE permissions (spec §5's ~5 minute ACL cache) happens many times
-    * over.
+    * short enough that an abandoned login doesn't linger, and the one lifetime every
+    * session has ([[UserSessions.Lifetime]]).
     */
   def instance(
       oauth: GheOAuth[IO],
       sessions: Resource[IO, Session[IO]],
       cipher: TokenCipher,
       attemptTtl: FiniteDuration = 10.minutes,
-      sessionTtl: FiniteDuration = 7.days
+      sessionTtl: FiniteDuration = UserSessions.Lifetime
   ): LoginFlow =
     new LoginFlow(
       oauth,

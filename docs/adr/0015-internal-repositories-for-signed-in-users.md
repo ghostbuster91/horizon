@@ -1,6 +1,6 @@
 # 0015: Internal repositories are visible to signed-in humans only
 
-- **Status**: Accepted
+- **Status**: Accepted (item 2's read of the snapshot superseded by [0020](0020-upload-credentials-read-job-progress-only.md); how long a session, and so its third consequence, lasts is [0022](0022-sessions-last-24-hours.md))
 - **Supersedes**: [0007](0007-auth-and-acl-model.md) item 3's `internal` short-circuit, and
   the open gap [0013](0013-private-repository-access.md) records under Consequences
 

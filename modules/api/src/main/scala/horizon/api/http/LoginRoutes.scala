@@ -21,7 +21,7 @@ object LoginRoutes {
   val OAuthStateCookieName: String = "horizon_oauth_state"
 
   private val OAuthStateMaxAgeSeconds: Long = 600L
-  private val SessionMaxAgeSeconds: Long    = 7L * 24L * 60L * 60L
+  private val SessionMaxAgeSeconds: Long    = UserSessions.Lifetime.toSeconds
 
   private val dsl = Http4sDsl[Task]
   import dsl.*
