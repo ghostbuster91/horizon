@@ -9,7 +9,7 @@ import fs2.io.file.Path
 import org.http4s.Uri
 import smithy4s.Document
 
-import horizon.auth.UploadTokenId
+import horizon.auth.{CipherKeyId, UploadTokenId}
 import horizon.db.SnapshotKind
 import horizon.mcp.McpServer
 import horizon.mcp.tools.HorizonTools
@@ -35,6 +35,9 @@ enum CliCommand {
   case IssueToken(options: IssueTokenOptions)
   case ListTokens
   case RevokeToken(id: UploadTokenId)
+  case RotateSessionKey
+  case ListSessionKeys
+  case RetireSessionKey(id: CipherKeyId)
   case Login(url: Uri)
   case Logout(url: Uri)
   case Lsp(url: Option[Uri])
@@ -329,6 +332,30 @@ object CliCommands {
       issue.orElse(list).orElse(revoke)
     }
 
+  private val sessionKeyCmd: Opts[CliCommand] =
+    Opts.subcommand(
+      "session-key",
+      "Manage the data keys that seal the GHE tokens Horizon retains (ADR 0024)."
+    ) {
+      val rotate = Opts.subcommand(
+        "rotate",
+        "Make a new data key under the configured master key. New sessions are sealed with " +
+          "it; sessions sealed under older keys keep working."
+      )(Opts(CliCommand.RotateSessionKey))
+      val list = Opts.subcommand("list", "List the data keys (key material is never displayed).")(
+        Opts(CliCommand.ListSessionKeys)
+      )
+      val retire = Opts.subcommand(
+        "retire",
+        "Delete a data key. Every session sealed under it stops authenticating."
+      ) {
+        Opts
+          .option[Int]("id", help = "Data key id.")
+          .map(id => CliCommand.RetireSessionKey(CipherKeyId(id)))
+      }
+      rotate.orElse(list).orElse(retire)
+    }
+
   private val horizonUrl: Opts[Uri] =
     Opts
       .option[Uri]("url", help = "Horizon base URL.")
@@ -371,6 +398,7 @@ object CliCommands {
       .orElse(uploadCmd)
       .orElse(registerRepoCmd)
       .orElse(tokenCmd)
+      .orElse(sessionKeyCmd)
       .orElse(loginCmd)
       .orElse(logoutCmd)
       .orElse(lspCmd)

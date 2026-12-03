@@ -6,6 +6,7 @@ import java.time.Instant
 import scala.concurrent.duration.*
 
 import cats.effect.{Clock, IO, Resource}
+import cats.syntax.all.*
 import scodec.bits.ByteVector
 import skunk.Session
 
@@ -65,8 +66,8 @@ final class DeviceFlow private (
     }
 
   def poll(handle: String): IO[DevicePollResult] =
-    Clock[IO].realTimeInstant.flatMap { now =>
-      DeviceFlow.open(cipher, handle) match {
+    (Clock[IO].realTimeInstant, DeviceFlow.open(cipher, handle)).flatMapN { (now, opened) =>
+      opened match {
         case None                                             => IO.pure(DevicePollResult.Failed("unrecognized handle"))
         case Some((expiresAt, _)) if !now.isBefore(expiresAt) => IO.pure(DevicePollResult.Expired)
         case Some((_, deviceCode))                            =>
@@ -121,26 +122,28 @@ object DeviceFlow {
       sessionTtl
     )
 
-  // The cipher also seals GHE access tokens in `session`; the tag keeps one kind of sealed
-  // box from ever being accepted as the other.
-  private val HandleTag = "horizon-device-v1"
-
+  // The cipher also seals GHE access tokens in `session`. A handle is sealed for
+  // `SealContext.deviceHandle`, so neither kind of sealed box opens as the other.
   private def seal(cipher: TokenCipher, expiresAt: Instant, deviceCode: String): IO[String] =
     cipher
       .encrypt(
-        ByteVector.view(s"$HandleTag\n${expiresAt.getEpochSecond}\n$deviceCode".getBytes(UTF_8))
+        ByteVector.view(s"${expiresAt.getEpochSecond}\n$deviceCode".getBytes(UTF_8)),
+        SealContext.deviceHandle
       )
       .map(RandomTokens.encode)
 
-  private def open(cipher: TokenCipher, handle: String): Option[(Instant, String)] =
-    for {
-      sealedBox <- RandomTokens.decode(handle).toOption
-      plain     <- cipher.decrypt(sealedBox).toOption
-      text      <- plain.decodeUtf8.toOption
-      parsed    <- text.split('\n') match {
-                  case Array(HandleTag, epoch, code) if code.nonEmpty =>
-                    epoch.toLongOption.map(e => (Instant.ofEpochSecond(e), code))
-                  case _ => None
-                }
-    } yield parsed
+  private def open(cipher: TokenCipher, handle: String): IO[Option[(Instant, String)]] =
+    RandomTokens.decode(handle).toOption.flatTraverse { sealedBox =>
+      cipher.decrypt(sealedBox, SealContext.deviceHandle).map { opened =>
+        for {
+          plain  <- opened.toOption
+          text   <- plain.decodeUtf8.toOption
+          parsed <- text.split('\n') match {
+                      case Array(epoch, code) if code.nonEmpty =>
+                        epoch.toLongOption.map(e => (Instant.ofEpochSecond(e), code))
+                      case _ => None
+                    }
+        } yield parsed
+      }
+    }
 }

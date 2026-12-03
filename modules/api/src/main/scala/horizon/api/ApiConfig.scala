@@ -4,10 +4,9 @@ import cats.syntax.all.*
 import ciris.*
 import org.http4s.Uri
 import org.http4s.headers.Origin
-import scodec.bits.ByteVector
 
 import horizon.api.http.CorsPolicy
-import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig}
+import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig, SessionCipherConfig}
 import horizon.db.DbConfig
 import horizon.objects.S3Config
 
@@ -20,7 +19,7 @@ final case class ApiConfig(
     httpPort: Int,
     gheOAuth: GheOAuthConfig,
     gheActionsOidc: GheActionsOidcConfig,
-    sessionCipherKey: ByteVector,
+    sessionCipher: SessionCipherConfig,
     corsAllowedOrigins: Set[Origin.Host],
     adHocRateLimitPerMinute: Int,
     adHocRateLimitBurst: Int,
@@ -61,13 +60,6 @@ object ApiConfig {
       env("HORIZON_GHE_OIDC_JWKS_URI").map(uri)
     ).parMapN(GheActionsOidcConfig.apply)
 
-  private def sessionCipherKey: ConfigValue[Effect, ByteVector] =
-    env("HORIZON_SESSION_CIPHER_KEY").secret
-      .map(_.value)
-      .map(value =>
-        ByteVector.fromBase64(value).getOrElse(throw IllegalArgumentException("not valid base64"))
-      )
-
   private def positiveInt(name: String, defaultValue: Int): ConfigValue[Effect, Int] =
     env(name)
       .as[Int]
@@ -106,7 +98,7 @@ object ApiConfig {
         ),
       gheOAuthConfig,
       gheActionsOidcConfig,
-      sessionCipherKey,
+      SessionCipherConfig.fromEnv,
       corsAllowedOrigins,
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE", AdHocRateLimiter.DefaultPermitsPerMinute),
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_BURST", AdHocRateLimiter.DefaultBurst),

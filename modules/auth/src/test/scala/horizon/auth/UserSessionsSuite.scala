@@ -74,7 +74,9 @@ object UserSessionsSuite extends SimpleIOSuite {
   ) {
     val harness    = AuthHarness.create("sessions_wrong_key")
     val otherKeyed =
-      TokenCipher.instance(scodec.bits.ByteVector.fill(TokenCipher.KeyBytes.toLong)(99))
+      TokenCipher.instance(
+        CipherKeys.fixed(scodec.bits.ByteVector.fill(DataKey.Bytes.toLong)(99))
+      )
     harness.withSession { session =>
       val users          = AppUsers.sql(session)
       val sessionsWriter = UserSessions.sql(session, otherKeyed)
@@ -85,5 +87,58 @@ object UserSessionsSuite extends SimpleIOSuite {
         result <- sessionsReader.authenticate(token.cookieValue)
       } yield expect.same(None, result)
     }
+  }
+
+  // ADR 0024: what someone who can write to `session` could otherwise do with a sealed
+  // token they cannot read.
+
+  test("another user's sealed token copied into one's own session does not authenticate") {
+    val harness = AuthHarness.create("sessions_copied_token")
+    harness.withSession { session =>
+      val users    = AppUsers.sql(session)
+      val sessions = UserSessions.sql(session, harness.cipher)
+      for {
+        victim   <- users.upsert(5L, "victim")
+        attacker <- users.upsert(6L, "attacker")
+        theirs   <- sessions.create(victim, "gho_victim", Nil, 1.hour)
+        mine     <- sessions.create(attacker, "gho_attacker", Nil, 1.hour)
+        before   <- sessions.authenticate(mine.cookieValue)
+        _        <- session.execute(copyToken)((theirs.lookupHash, mine.lookupHash))
+        after    <- sessions.authenticate(mine.cookieValue)
+        intact   <- sessions.authenticate(theirs.cookieValue)
+      } yield expect.all(
+        before.map(_.accessToken) == Some("gho_attacker"),
+        after == None,
+        intact.map(_.accessToken) == Some("gho_victim")
+      )
+    }
+  }
+
+  test("a session row pointed at another user does not authenticate as that user") {
+    val harness = AuthHarness.create("sessions_repointed_user")
+    harness.withSession { session =>
+      val users    = AppUsers.sql(session)
+      val sessions = UserSessions.sql(session, harness.cipher)
+      for {
+        victim   <- users.upsert(7L, "victim")
+        attacker <- users.upsert(8L, "attacker")
+        mine     <- sessions.create(attacker, "gho_attacker", Nil, 1.hour)
+        _        <- session.execute(repoint)((victim, mine.lookupHash))
+        after    <- sessions.authenticate(mine.cookieValue)
+      } yield expect.same(None, after)
+    }
+  }
+
+  private val copyToken: skunk.Command[(scodec.bits.ByteVector, scodec.bits.ByteVector)] = {
+    import skunk.implicits.*
+    sql"""UPDATE session SET encrypted_access_token =
+            (SELECT encrypted_access_token FROM session WHERE token_hash = ${AuthCodecs.byteVectorBytea})
+          WHERE token_hash = ${AuthCodecs.byteVectorBytea}""".command
+  }
+
+  private val repoint: skunk.Command[(UserId, scodec.bits.ByteVector)] = {
+    import skunk.implicits.*
+    sql"""UPDATE session SET user_id = ${AuthCodecs.userId}
+          WHERE token_hash = ${AuthCodecs.byteVectorBytea}""".command
   }
 }

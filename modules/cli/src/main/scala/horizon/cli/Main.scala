@@ -20,6 +20,7 @@ import horizon.db.Sessions
   *   - `horizon upload` — streams a SCIP index from CI directly to S3 via GraphQL handshake
   *   - `horizon repo register` — registers a repository row in Postgres
   *   - `horizon token issue|list|revoke` — manages fallback scoped CI upload tokens
+  *   - `horizon session-key rotate|list|retire` — the session cipher's data keys (ADR 0024)
   *   - `horizon login|logout` — an editor session via GHE's device flow (ADR 0010)
   *   - `horizon lsp` — the language server, on stdin/stdout (ADR 0010)
   *   - `horizon mcp` — the MCP server for coding agents, on stdin/stdout (ADR 0011)
@@ -48,6 +49,9 @@ object Main
     case CliCommand.IssueToken(options)           => runIssueToken(options)
     case CliCommand.ListTokens                    => runListTokens
     case CliCommand.RevokeToken(id)               => runRevokeToken(id)
+    case CliCommand.RotateSessionKey              => SessionKeyCommands.rotate
+    case CliCommand.ListSessionKeys               => SessionKeyCommands.list
+    case CliCommand.RetireSessionKey(id)          => SessionKeyCommands.retire(id)
     case CliCommand.Login(url)                    => EditorCommands.login(url)
     case CliCommand.Logout(url)                   => EditorCommands.logout(url)
     case CliCommand.Lsp(url)                      => EditorCommands.lsp(url)

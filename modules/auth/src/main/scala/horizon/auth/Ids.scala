@@ -16,3 +16,13 @@ object UploadTokenId {
   def apply(value: Long): UploadTokenId         = value
   extension (id: UploadTokenId) def value: Long = id
 }
+
+/** `session_cipher_key.id`: which data key sealed a box (ADR 0024). An `Int`, unlike the
+  * ids above, because it is written into every sealed box and four bytes are plenty for a
+  * key that is rotated by hand.
+  */
+opaque type CipherKeyId <: Int = Int
+object CipherKeyId {
+  def apply(value: Int): CipherKeyId         = value
+  extension (id: CipherKeyId) def value: Int = id
+}

@@ -1,13 +1,17 @@
 package horizon.cli
 
+import java.time.Instant
+
 import scala.concurrent.duration.*
 
 import cats.effect.{IO, Resource}
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, Response, Status, Uri}
+import scodec.bits.ByteVector
 import weaver.SimpleIOSuite
 
+import horizon.auth.{CipherKeyId, StoredCipherKey}
 import horizon.db.SnapshotKind
 
 object CliCommandsSuite extends SimpleIOSuite {
@@ -18,6 +22,39 @@ object CliCommandsSuite extends SimpleIOSuite {
     val api    = CliCommands.command.parse(List("api"))
     val worker = CliCommands.command.parse(List("worker"))
     expect.all(api == Right(CliCommand.Api), worker == Right(CliCommand.Worker))
+  }
+
+  pureTest("parses session-key rotate, list and retire") {
+    def parsed(args: String*): Either[com.monovore.decline.Help, CliCommand] =
+      CliCommands.command.parse(args.toList)
+    expect.all(
+      parsed("session-key", "rotate") == Right(CliCommand.RotateSessionKey),
+      parsed("session-key", "list") == Right(CliCommand.ListSessionKeys),
+      parsed("session-key", "retire", "--id", "3") ==
+        Right(CliCommand.RetireSessionKey(CipherKeyId(3))),
+      parsed("session-key", "retire").isLeft
+    )
+  }
+
+  pureTest("session-key list marks the primary, older keys and keys of another master") {
+    val at                                            = Instant.parse("2026-12-01T10:00:00Z")
+    def key(id: Int, master: String): StoredCipherKey =
+      StoredCipherKey(CipherKeyId(id), master, ByteVector.fill(4)(1), at.plusSeconds(id.toLong))
+    val table = SessionKeyCommands.formatTable(
+      List(key(3, "aws-kms:alias/horizon"), key(2, "aws-kms:alias/horizon"), key(1, "local:ab")),
+      master = "aws-kms:alias/horizon"
+    )
+    expect.all(
+      table.linesIterator.toList == List(
+        "ID\tSTATUS\tMASTER\tCREATED_AT",
+        "3\tprimary\taws-kms:alias/horizon\t2026-12-01T10:00:03Z",
+        "2\tactive\taws-kms:alias/horizon\t2026-12-01T10:00:02Z",
+        "1\tother master\tlocal:ab\t2026-12-01T10:00:01Z"
+      ),
+      // Wrapped keys are not secret, but they are nobody's business either.
+      !table.contains("01010101"),
+      SessionKeyCommands.formatTable(Nil, "local:ab").startsWith("No session cipher keys")
+    )
   }
 
   pureTest("parses upload command with defaults and infers release kind from refs/tags/") {

@@ -97,7 +97,7 @@ scip  →  scipIndex  →  occurrenceBlob
                        ↓                                      ↓
                       api ←───────────────────────────────────┘
                        ↓
-   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | login | lsp | mcp)
+   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | session-key | login | lsp | mcp)
         ↓              ↑
    api-client → lsp, mcp ┘  (api-queries feeds api too; lsp and mcp depend on no server module)
 ```
@@ -140,6 +140,12 @@ scip  →  scipIndex  →  occurrenceBlob
   (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions
   CI (`UploadTokens`). `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
   separate: GHE serves both off one host (`/api/v3`), github.com splits them.
+  The retained GHE token is sealed by `TokenCipher` (ADR 0024): data keys live wrapped in
+  `session_cipher_key` and are unwrapped by a master (`KeyWrapping`: AWS KMS, or the
+  environment key), `CipherKeys` is the keyring a running process reloads, and every
+  sealed box names its key and is bound to a `SealContext`. Anything new that is sealed
+  needs a context of its own; the KMS adapter is tested against a server speaking KMS's
+  protocol (`KeyWrappingSuite`), since KMS cannot be run locally.
 - **`api`** — Caliban GraphQL over http4s-ember. See "The API module" below.
 - **`api-queries`** — `LspQueries`: the GraphQL text of every query the LSP sends by
   hash. Dependency-free; `api` registers them as its persisted queries and a test checks

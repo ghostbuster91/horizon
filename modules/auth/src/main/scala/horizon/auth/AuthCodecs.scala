@@ -12,6 +12,7 @@ import skunk.codec.all.*
 object AuthCodecs {
   val userId: Codec[UserId]               = int8.imap(UserId(_))(_.value)
   val uploadTokenId: Codec[UploadTokenId] = int8.imap(UploadTokenId(_))(_.value)
+  val cipherKeyId: Codec[CipherKeyId]     = int4.imap(CipherKeyId(_))(_.value)
 
   /** `bytea` as a [[ByteVector]] rather than an `Array[Byte]` — every hash and sealed
     * ciphertext this module carries is already one, from [[SessionToken.lookupHash]] to

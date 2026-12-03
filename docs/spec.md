@@ -366,8 +366,11 @@ OAuth 2.0 authorization code + PKCE against the GHE instance
 (`/login/oauth/authorize` → `/login/oauth/access_token`), scopes `read:user`,
 `read:org`, `repo`.
 
-The user's GHE access token is **retained, encrypted** (AES-GCM, key from env/KMS),
+The user's GHE access token is **retained, encrypted** (AES-GCM),
 because evaluating permissions *as that user* is the entire point of mirroring GHE.
+It is sealed with a data key that is itself stored wrapped by a master key in AWS KMS (or,
+without one, by a key from the environment), names the data key that sealed it so keys can
+be rotated, and is bound to its `session` row so it cannot be moved to another (ADR 0024).
 
 A session is an opaque 256-bit id in an `HttpOnly; Secure; SameSite=Lax` cookie, backed
 by a Postgres `session` table. Deliberately **not** a JWT: we need instant revocation

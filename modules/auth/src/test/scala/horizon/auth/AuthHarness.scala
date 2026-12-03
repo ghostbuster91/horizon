@@ -15,7 +15,8 @@ import horizon.scip.RepoId
   */
 final class AuthHarness(val database: TestPostgres.Database) {
 
-  val cipher: TokenCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(42))
+  val cipher: TokenCipher =
+    TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(42)))
 
   def withSession[A](use: Session[IO] => IO[A]): IO[A] =
     Sessions.single(database.config).use(use)

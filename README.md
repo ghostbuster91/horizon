@@ -287,7 +287,9 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_S3_PROVISION_BUCKET` | `worker` | `true`: create the bucket and its lifecycle rule at startup |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
 | `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
-| `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*`, `HORIZON_SESSION_CIPHER_KEY` | `api` | required |
+| `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*` | `api` | required |
+| `HORIZON_SESSION_CIPHER_KMS_KEY_ID`, `HORIZON_SESSION_CIPHER_KMS_REGION` | `api`, `session-key` | the AWS KMS key (id, ARN or alias) that wraps the session cipher's keys; the region defaults to the instance's. See [Session cipher keys](#session-cipher-keys) |
+| `HORIZON_SESSION_CIPHER_KEY` | `api`, `session-key` | without KMS: the master key itself, base64 of 32 bytes (`openssl rand -base64 32`). Exactly one of this and the KMS key is required |
 | `HORIZON_GHE_OIDC_ISSUER`, `HORIZON_GHE_OIDC_JWKS_URI` | `api` | required; see [Actions OIDC](#actions-oidc) |
 | `HORIZON_GHE_OIDC_AUDIENCE` | `api` | `horizon`, what `horizon upload --oidc-audience` asks for by default |
 | `HORIZON_GHE_API_BASE` | `api` | `$HORIZON_GHE_HOST/api/v3`; set `https://api.github.com` for github.com |
@@ -330,8 +332,39 @@ jobs:
 
 It prints the token's claims, not the token.
 
+### Session cipher keys
+
+Horizon keeps each signed-in user's GHE token, encrypted, because it asks GHE as that user.
+The keys that encrypt them are stored in Postgres, wrapped by a master key Horizon does not
+store (ADR 0024):
+
+- **AWS KMS**: set `HORIZON_SESSION_CIPHER_KMS_KEY_ID`. Nothing secret is configured; the
+  api asks KMS with the instance's own credentials, once at startup and when a key changes.
+- **No KMS**: set `HORIZON_SESSION_CIPHER_KEY`. The tokens are then as safe as the place
+  that key is kept.
+
+The api makes the first key when it starts. After that:
+
+```sh
+horizon session-key list            # which key seals new sessions, which only open old ones
+horizon session-key rotate          # a new key; sessions sealed under older keys keep working
+horizon session-key retire --id 1   # delete a key: every session sealed under it is signed out
+```
+
+These read the same `HORIZON_DB_*` and `HORIZON_SESSION_CIPHER_*` as the api. A rotation or
+a retirement reaches every running api within 5 minutes, with no restart. A key is no
+longer in use once the last session sealed under it has expired, one session lifetime after
+the rotation that replaced it. Changing the master key itself (another KMS key, or the same
+one under another name) signs everyone out.
+
 ### On AWS
 
+- **The session cipher's master key: KMS.** Create a symmetric KMS key, set
+  `HORIZON_SESSION_CIPHER_KMS_KEY_ID` to its id, ARN or alias, and leave
+  `HORIZON_SESSION_CIPHER_KEY` unset. Allow the api's role `kms:GenerateDataKey` and
+  `kms:Decrypt` on it; the worker needs neither. Both calls carry the encryption context
+  `horizon:purpose = session-cipher-key`, so the policy can be limited to it with a
+  `kms:EncryptionContext:horizon:purpose` condition.
 - **Postgres (RDS or Aurora).** RDS requires TLS by default, which `verify-full` gives.
   Mount AWS's CA bundle (`global-bundle.pem`) and point `HORIZON_DB_SSL_ROOT_CERT` at
   it, and use the instance's DNS endpoint as `HORIZON_DB_HOST`: the certificate names
@@ -416,7 +449,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
 | `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server, with the LSP model from lsp-smithy *(ADR 0010, 0012)* |
 | `modules/mcp` | The MCP server: the same navigation as tools for coding agents, defined in Smithy *(ADR 0011)* |
-| `modules/cli` | The single `horizon` binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
+| `modules/cli` | The single `horizon` binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `session-key rotate\|list\|retire`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
 
 ## Documents
 

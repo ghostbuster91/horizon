@@ -172,10 +172,14 @@ object DeviceFlowSuite extends SimpleIOSuite {
         seen   <- Ref.of[IO, List[String]](Nil)
         device <- stubDevice(List(GheDevicePoll.Pending), seen)
         flow    = DeviceFlow.instance(device, oauth, Resource.pure(session), harness.cipher)
-        // A box sealed with the right key but not a device handle: say, a session's sealed
-        // GHE token lifted from the database.
+        // A box sealed with the right key but not as a device handle: say, a session's
+        // sealed GHE token lifted from the database. Its plaintext even has a handle's
+        // shape, so only the context it was sealed for refuses it.
         foreign <- harness.cipher
-                     .encrypt(scodec.bits.ByteVector.view("ghu_secret".getBytes("UTF-8")))
+                     .encrypt(
+                       scodec.bits.ByteVector.view("1999999999\nghu_secret".getBytes("UTF-8")),
+                       SealContext.session(scodec.bits.ByteVector.fill(32)(1), UserId(1L))
+                     )
                      .map(RandomTokens.encode)
         garbage <- flow.poll("not-a-handle")
         refused <- flow.poll(foreign)

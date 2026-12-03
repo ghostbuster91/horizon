@@ -12,7 +12,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0004](0004-postgres-job-queue-and-worker-lifecycle.md) | Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping | Accepted |
 | [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted |
 | [0006](0006-text-check-enums-and-flyway-migrations.md) | `text` + `CHECK` enumerations and startup Flyway migrations | Accepted |
-| [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted (item 3 superseded by 0013 and 0015, upload visibility by 0018) |
+| [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted (item 3 superseded by 0013 and 0015, upload visibility by 0018, the session cipher's key by 0024) |
 | [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted (`repo register` visibility superseded by 0018) |
 | [0009](0009-operational-readiness-probes-rate-limits-and-cors.md) | Operational readiness — health probes, ad-hoc rate limiting, CORS, and SLF4J logging | Accepted |
 | [0010](0010-lsp-server.md) | An LSP server over the Horizon API (`horizon lsp`) | Accepted (library superseded by 0012) |
@@ -25,6 +25,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
 | [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted |
 | [0019](0019-postgres-connections-fail-on-silence-not-idleness.md) | Postgres connections fail on an unanswered request, never on idleness | Accepted |
+| [0024](0024-session-cipher-keys-in-kms.md) | Session cipher keys wrapped by KMS, versioned, and bound to their row | Accepted |
 
 ## Conventions
 

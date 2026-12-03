@@ -7,6 +7,8 @@ import org.http4s.client.Client
 import scodec.bits.ByteVector
 
 import horizon.auth.{
+  CipherKeys,
+  DataKey,
   GheActionsOidc,
   GheActionsOidcConfig,
   GheDeviceAuth,
@@ -57,7 +59,8 @@ final class ApiHarness(
         gheActionsOidc = GheActionsOidc.instance(ApiHarness.NoJwks, ApiHarness.OidcConfig),
         gheOAuth = GheOAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
         gheDeviceAuth = GheDeviceAuth.instance(ApiHarness.NoClient, ApiHarness.OAuthConfig),
-        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
+        sessionCipher =
+          TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = grants,
         gheRepositories = gheRepositories
       )

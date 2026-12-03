@@ -14,6 +14,8 @@ import zio.{Runtime, Unsafe, ZEnvironment}
 
 import horizon.auth.{
   AuthenticatedSession,
+  CipherKeys,
+  DataKey,
   GheActionsOidc,
   GheActionsOidcConfig,
   GheOAuth,
@@ -106,7 +108,8 @@ object NavigationApiSuite extends SimpleIOSuite {
         ),
         gheOAuth = GheOAuth.instance(noClient, oauthConfig),
         gheDeviceAuth = horizon.auth.GheDeviceAuth.instance(noClient, oauthConfig),
-        sessionCipher = TokenCipher.instance(ByteVector.fill(TokenCipher.KeyBytes.toLong)(7)),
+        sessionCipher =
+          TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = ApiHarness.NoGrants,
         gheRepositories = ApiHarness.NoGheRepositories
       )

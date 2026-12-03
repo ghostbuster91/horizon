@@ -314,7 +314,18 @@ lazy val auth = (project in file("modules/auth"))
       // The BouncyCastle provider is pure JVM with no native binding to build or bundle,
       // unlike the usual argon2-jvm wrapper, which matters for a sandboxed test/CI image.
       "org.bouncycastle" % "bcprov-jdk18on" % "1.87",
+      // The session cipher's master key (ADR 0024): `GenerateDataKey` and `Decrypt`, a
+      // handful of times in a process's life. The version is the one `db` and
+      // `object-store` already pin for `rds` and `s3`.
+      "software.amazon.awssdk" % "kms" % "2.59.8",
+      // `SessionCipherConfig.fromEnv`, read by the api role and the `session-key` commands.
+      ciris,
       scodecBits,
+      // The sealed-box layout, as a codec.
+      scodecCore,
+      // `AwsKmsWrappingSuite` points the real SDK client at a KMS it serves itself.
+      "org.http4s" %% "http4s-ember-server" % http4sVersion % Test,
+      "org.http4s" %% "http4s-dsl"          % http4sVersion % Test,
       weaver
     )
   )

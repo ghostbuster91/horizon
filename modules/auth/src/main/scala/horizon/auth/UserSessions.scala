@@ -5,6 +5,7 @@ import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
 
 import cats.effect.{Clock, IO}
+import cats.syntax.all.*
 import scodec.bits.ByteVector
 import skunk.*
 import skunk.codec.all.*
@@ -29,7 +30,8 @@ final case class AuthenticatedSession(
   * is an opaque 256-bit id ... deliberately not a JWT: we need instant revocation").
   *
   * `cipher` seals the GHE access token on the way in and opens it on the way out; nothing
-  * above this class ever sees ciphertext or handles the key.
+  * above this class ever sees ciphertext or handles the key. A token is sealed for its own
+  * row ([[SealContext.session]]), so it opens only where it was put (ADR 0024).
   */
 final class UserSessions private (session: Session[IO], cipher: TokenCipher) {
 
@@ -47,7 +49,7 @@ final class UserSessions private (session: Session[IO], cipher: TokenCipher) {
                    .left
                    .map(e => IllegalArgumentException("access token was not valid UTF-8", e))
                )
-      sealedToken <- cipher.encrypt(plain)
+      sealedToken <- cipher.encrypt(plain, SealContext.session(token.lookupHash, userId))
       now         <- Clock[IO].realTimeInstant
       _           <- session.execute(UserSessionsStatements.insert)(
              (
@@ -60,10 +62,11 @@ final class UserSessions private (session: Session[IO], cipher: TokenCipher) {
            )
     } yield token
 
-  /** `None` covers an unknown cookie, a revoked session, an expired one, and (should it
-    * ever happen) a row whose ciphertext fails to decrypt — all of them mean "this
-    * request is not authenticated", and spec §5's fail-closed posture says collapsing
-    * them is correct: none of these should read as "slightly less trusted than valid."
+  /** `None` covers an unknown cookie, a revoked session, an expired one, and a row whose
+    * ciphertext fails to decrypt: sealed under a retired key, or for another row or
+    * another user. All of them mean "this request is not authenticated", and spec §5's
+    * fail-closed posture says collapsing them is correct: none of these should read as
+    * "slightly less trusted than valid."
     */
   def authenticate(cookieValue: String): IO[Option[AuthenticatedSession]] =
     SessionToken.fromCookieValue(cookieValue) match {
@@ -71,20 +74,27 @@ final class UserSessions private (session: Session[IO], cipher: TokenCipher) {
       case Right(token) =>
         session
           .option(UserSessionsStatements.loadLive)(token.lookupHash)
-          .map(_.flatMap(toAuthenticated))
+          .flatMap(_.flatTraverse(toAuthenticated(token, _)))
     }
 
-  private def toAuthenticated(row: SessionRow): Option[AuthenticatedSession] =
-    for {
-      plain       <- cipher.decrypt(row.encryptedAccessToken).toOption
-      accessToken <- plain.decodeUtf8.toOption
-    } yield AuthenticatedSession(
-      userId = row.userId,
-      gheLogin = row.gheLogin,
-      accessToken = accessToken,
-      scopes = row.scopes.split(' ').filter(_.nonEmpty).toList,
-      expiresAt = row.expiresAt
-    )
+  private def toAuthenticated(
+      token: SessionToken,
+      row: SessionRow
+  ): IO[Option[AuthenticatedSession]] =
+    cipher
+      .decrypt(row.encryptedAccessToken, SealContext.session(token.lookupHash, row.userId))
+      .map(opened =>
+        for {
+          plain       <- opened.toOption
+          accessToken <- plain.decodeUtf8.toOption
+        } yield AuthenticatedSession(
+          userId = row.userId,
+          gheLogin = row.gheLogin,
+          accessToken = accessToken,
+          scopes = row.scopes.split(' ').filter(_.nonEmpty).toList,
+          expiresAt = row.expiresAt
+        )
+      )
 
   /** Idempotent: revoking an already-revoked or unknown cookie is not an error, since a
     * logout the server never saw a session for should still end up logged out.

@@ -28,12 +28,14 @@ import horizon.api.http.{
   LoginRoutes
 }
 import horizon.auth.{
+  CipherKeys,
   GheActionsOidc,
   GheDeviceAuth,
   GheOAuth,
   GheRepositories,
   GheRepositoryLookup,
   JwksSource,
+  KeyWrapping,
   RepoGrants,
   TokenCipher
 }
@@ -162,13 +164,29 @@ object Main extends IOApp {
                       )
                   )
                 )
+      // The session cipher's data keys, unwrapped by the master key once here (ADR 0024).
+      // A master that cannot unwrap them fails the start, as a key of the wrong width did.
+      wrapping   <- KeyWrapping.instance(config.sessionCipher)
+      cipherKeys <- Resource.eval(
+                      CipherKeys.stored(
+                        pool,
+                        wrapping,
+                        failure =>
+                          IO(
+                            logger.warn(
+                              "Reloading the session cipher keys failed; keeping the keys in hand",
+                              failure
+                            )
+                          )
+                      )
+                    )
     } yield AppResources(
       pool,
       objects,
       GheActionsOidc.instance(jwks, config.gheActionsOidc),
       GheOAuth.instance(client, config.gheOAuth),
       GheDeviceAuth.instance(client, config.gheOAuth),
-      TokenCipher.instance(config.sessionCipherKey),
+      TokenCipher.instance(cipherKeys),
       grants,
       GheRepositoryLookup.instance(client, config.gheOAuth.apiBase)
     )(using runtime)
