@@ -26,3 +26,14 @@ object CipherKeyId {
   def apply(value: Int): CipherKeyId         = value
   extension (id: CipherKeyId) def value: Int = id
 }
+
+/** GHE's own id for an account, a user or an organization: what a repository's `owner.id`
+  * and an installation's `account.id` name. Like `horizon.db.GheRepoId`, a rename does not
+  * change it, so it is what says two repositories belong to the same organization
+  * (ADR 0029). Never stored.
+  */
+opaque type GheAccountId <: Long = Long
+object GheAccountId {
+  def apply(value: Long): GheAccountId         = value
+  extension (id: GheAccountId) def value: Long = id
+}

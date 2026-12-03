@@ -7,7 +7,14 @@ import org.http4s.headers.Origin
 import scodec.bits.ByteVector
 
 import horizon.api.http.CorsPolicy
-import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig, GheWebhook, SessionCipherConfig}
+import horizon.auth.{
+  GheActionsOidcConfig,
+  GheAppConfig,
+  GheOAuthConfig,
+  GheWebhook,
+  SessionCipherConfig,
+  SyncApps
+}
 import horizon.db.DbConfig
 import horizon.objects.S3Config
 
@@ -28,7 +35,11 @@ final case class ApiConfig(
     /** The secret GHE signs its webhook deliveries with (ADR 0021). Without one the
       * webhook endpoint does not exist.
       */
-    gheWebhookSecret: Option[ByteVector]
+    gheWebhookSecret: Option[ByteVector],
+    /** Horizon's own two GHE Apps (ADR 0029). Without them no repository uploads for
+      * another.
+      */
+    syncApps: Option[SyncApps]
 )
 
 object ApiConfig {
@@ -70,6 +81,46 @@ object ApiConfig {
       case Some(secret) if secret.value.trim.isEmpty =>
         ConfigValue.failed(ConfigError("HORIZON_GHE_WEBHOOK_SECRET must not be blank"))
       case other => ConfigValue.default(other.map(secret => GheWebhook.secret(secret.value)))
+    }
+
+  /** One of Horizon's Apps (ADR 0029): its id and key, both or neither. */
+  private def gheApp(prefix: String): ConfigValue[Effect, Option[GheAppConfig]] =
+    (
+      env(s"${prefix}_ID").option,
+      env(s"${prefix}_PRIVATE_KEY").secret.option
+    ).parTupled.flatMap {
+      case (None, None)          => ConfigValue.default(None)
+      case (Some(id), Some(key)) =>
+        GheAppConfig.fromPem(id.trim, key.value) match {
+          case Right(app)  => ConfigValue.default(Some(app))
+          case Left(error) => ConfigValue.failed(ConfigError(s"${prefix}_PRIVATE_KEY: $error"))
+        }
+      case _ =>
+        ConfigValue.failed(
+          ConfigError(s"${prefix}_ID and ${prefix}_PRIVATE_KEY are set together or not at all")
+        )
+    }
+
+  /** Both Apps or neither, and two different Apps: one App has one installation per
+    * organization, and the two need different ones. Half of it is a mistake to stop at,
+    * not a reason to run without sync repositories.
+    */
+  private def syncApps: ConfigValue[Effect, Option[SyncApps]] =
+    (gheApp("HORIZON_GHE_SYNC_APP"), gheApp("HORIZON_GHE_READER_APP")).parTupled.flatMap {
+      case (None, None)                                             => ConfigValue.default(None)
+      case (Some(sync), Some(reader)) if sync.appId == reader.appId =>
+        ConfigValue.failed(
+          ConfigError(
+            "HORIZON_GHE_SYNC_APP_ID and HORIZON_GHE_READER_APP_ID must be two different Apps"
+          )
+        )
+      case (Some(sync), Some(reader)) => ConfigValue.default(Some(SyncApps(sync, reader)))
+      case _                          =>
+        ConfigValue.failed(
+          ConfigError(
+            "sync repositories need both HORIZON_GHE_SYNC_APP_* and HORIZON_GHE_READER_APP_*"
+          )
+        )
     }
 
   private def positiveInt(name: String, defaultValue: Int): ConfigValue[Effect, Int] =
@@ -115,6 +166,7 @@ object ApiConfig {
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE", AdHocRateLimiter.DefaultPermitsPerMinute),
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_BURST", AdHocRateLimiter.DefaultBurst),
       env("HORIZON_INSECURE_COOKIES").as[Boolean].default(false),
-      gheWebhookSecret
+      gheWebhookSecret,
+      syncApps
     ).parMapN(ApiConfig.apply)
 }

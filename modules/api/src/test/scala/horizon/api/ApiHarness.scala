@@ -9,6 +9,7 @@ import scodec.bits.ByteVector
 import horizon.auth.{
   CipherKeys,
   DataKey,
+  GheAccountId,
   GheActionsOidc,
   GheActionsOidcConfig,
   GheDeviceAuth,
@@ -19,6 +20,7 @@ import horizon.auth.{
   GheRepositoryLookup,
   JwksSource,
   RepoGrants,
+  SyncRepositories,
   TokenCipher,
   UserId
 }
@@ -38,7 +40,8 @@ final class ApiHarness(
     val database: TestPostgres.Database,
     val objects: InMemoryObjectStore,
     val grants: RepoGrants[IO] = ApiHarness.NoGrants,
-    val gheRepositories: GheRepositoryLookup[IO] = ApiHarness.NoGheRepositories
+    val gheRepositories: GheRepositoryLookup[IO] = ApiHarness.NoGheRepositories,
+    val syncRepositories: SyncRepositories[IO] = SyncRepositories.disabled
 ) {
 
   /** Acquires the session pool once and builds [[Env]] around it for the duration of
@@ -63,7 +66,8 @@ final class ApiHarness(
         sessionCipher =
           TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = grants,
-        gheRepositories = gheRepositories
+        gheRepositories = gheRepositories,
+        syncRepositories = syncRepositories
       )
     }
 
@@ -112,7 +116,8 @@ object ApiHarness {
               s"$owner/$name",
               visibility,
               canPush = true,
-              defaultBranch = "main"
+              defaultBranch = "main",
+              ownerId = ownerIdOf(owner)
             )
           )
         )
@@ -123,6 +128,10 @@ object ApiHarness {
     */
   def gheIdOf(owner: String, name: String): GheRepoId =
     GheRepoId(s"$owner/$name".toLowerCase.hashCode.toLong & 0x7fffffffL)
+
+  /** GHE's id for the organization `owner`, the same each time it is asked. */
+  def ownerIdOf(owner: String): GheAccountId =
+    GheAccountId(owner.toLowerCase.hashCode.toLong & 0x7fffffffL)
 
   private[api] object NoGrants extends RepoGrants[IO] {
     override def readablePrivate(user: UserId, accessToken: String): IO[GheGrants] =

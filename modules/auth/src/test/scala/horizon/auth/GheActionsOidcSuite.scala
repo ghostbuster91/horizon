@@ -209,7 +209,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       sha = commit,
       ref = ref,
       refProtected = refProtected,
-      pullRequest = pullRequest
+      event = Some(if pullRequest then "pull_request" else "push")
     )
 
   import horizon.db.SnapshotKind.{BranchHead, Release}
@@ -285,6 +285,22 @@ object GheActionsOidcSuite extends SimpleIOSuite {
     validate(token(repository = Some("acme/other"))).map(result =>
       expect.same(Left(OidcError.RepositoryMismatch("acme/other", expectedRepo)), result)
     )
+  }
+
+  test("verify checks everything but which repository a token is for (ADR 0029)") {
+    val oidc = GheActionsOidc.instance(fixedJwks(jwks), config)
+    (
+      oidc.verify(token(repository = Some("acme/sync"), eventName = Some("schedule"))),
+      oidc.verify(token(repository = Some("acme/sync"), key = impostorKey)),
+      oidc.verify(token(repository = None))
+    ).tupled.map { (other, forged, unnamed) =>
+      expect.all(
+        other.map(claims => (claims.repository, claims.owner, claims.event)) ==
+          Right(("acme/sync", "acme", Some("schedule"))),
+        forged == Left(OidcError.InvalidSignature),
+        unnamed == Left(OidcError.MissingRepositoryClaim)
+      )
+    }
   }
 
   test("a token with no repository claim at all is rejected") {

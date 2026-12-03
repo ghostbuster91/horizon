@@ -138,7 +138,10 @@ scip  →  scipIndex  →  occurrenceBlob
 - **`auth`** — spec §5: GHE OAuth + PKCE with AES-GCM-encrypted server-side sessions
   (`LoginFlow`, `UserSessions`), Actions OIDC JWT validation against a cached JWKS
   (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions
-  CI (`UploadTokens`). `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
+  CI (`UploadTokens`), and sync repositories (`SyncRepositories`, ADR 0029): GHE asked as
+  Horizon's own two GHE Apps (`SyncApps`, `GheAppConfig`, `GheAppJwt`), the sync App
+  whether a token's repository may upload for its organization, the reader App what the
+  repository it uploads for is. `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
   separate: GHE serves both off one host (`/api/v3`), github.com splits them. Also GHE's
   webhook deliveries (`GheWebhook`, ADR 0021). Every session lasts
   `UserSessions.Lifetime`, 24 hours (ADR 0022).
@@ -296,6 +299,13 @@ check `/readyz` against a real `cli/run api` when touching startup.
   ref, and are not what this guards against: the concern is one CI job passing for another.
   Anything else an upload comes to declare about itself should be taken from the token
   when the token says it.
+- **A token for another repository covers nothing, unless that repository is its
+  organization's sync repository** (ADR 0029): Horizon's App installed on it for selected
+  repositories, the job on its default branch, not a pull request's, and the upload's
+  repository in the same organization by GHE's ids. `IngestResolver.delegated` takes the
+  upload's visibility, id and default branch from GHE as the reader App, never from the
+  token's claims, which describe the sync repository, and never from a `gheToken`; its
+  commit and ref are the job's word, and it is never `from_protected_ref`.
 - **Not every upload replaces its commit's snapshot** (ADR 0026). One from a protected ref
   (`from_protected_ref`, GHE's `ref_protected`, carried `createIndexUpload` →
   `index_upload` → `SnapshotRequest` → `snapshot`) is replaced only from a protected ref

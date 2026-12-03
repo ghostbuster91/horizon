@@ -412,12 +412,23 @@ request's upload replaces only its own pull request's snapshot.
 This is about one CI job passing for another. Uploads by hand and by upload token name
 their own commit and ref, and are trusted to.
 
+One exception to "exactly the repository in the claim": a **sync repository**, which
+indexes the rest of its organization on a schedule (ADR 0029). An organization's owner
+makes a repository one by installing Horizon's own sync App on it, for selected
+repositories only, and installs Horizon's reader App on all repositories. A token from the
+sync repository's default branch, not from a pull request, then covers uploads for any
+repository GHE puts in the same organization (by GHE's ids). Horizon asks GHE as the sync
+App whether the token's repository is one, caching the answer five minutes, and as the
+reader App what the upload's repository is, so the job sends no GHE token. The upload's
+commit and ref are the job's word, and it is never from a protected ref.
+
 Fallback for non-Actions runners: Horizon-issued scoped tokens, stored as Argon2
 hashes, bound to an explicit repo set, with an expiry.
 
 A repository's visibility is never the uploader's word: the OIDC token's
 `repository_visibility` claim, or GHE asked with a GHE token the upload brings (upload
-tokens) or with the session of the human uploading, who must have push access (ADR 0018).
+tokens) or with the session of the human uploading, who must have push access, or GHE
+asked as Horizon's reader App (sync repositories) (ADR 0018, 0029).
 
 Where GHE is asked, the same answer gives `repo.default_branch`, which decides the
 snapshot a repository is seen by from other repositories (ADR 0027). An Actions token has

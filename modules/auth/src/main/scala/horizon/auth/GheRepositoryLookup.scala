@@ -15,19 +15,22 @@ import horizon.db.{GheRepoId, Visibility}
   * `permissions` for a user's token, but not for a GitHub App installation token, which is
   * what a Jenkins-style CI usually holds. Only a human upload's authorization reads it
   * (ADR 0018). `defaultBranch` is the branch that stands for the repository across
-  * repositories (ADR 0027), as a bare name, `main` and not `refs/heads/main`.
+  * repositories (ADR 0027), as a bare name, `main` and not `refs/heads/main`. `ownerId` is
+  * GHE's id for the organization or user that owns it, which says whether a sync
+  * repository's organization is this repository's (ADR 0029).
   */
 final case class GheRepository(
     id: GheRepoId,
     fullName: String,
     visibility: Visibility,
     canPush: Boolean,
-    defaultBranch: String
+    defaultBranch: String,
+    ownerId: GheAccountId
 )
 
 /** GHE's answer, for one repository, to "how visible is it, and may this token's owner push
-  * to it" — asked with the uploader's own token, since Horizon holds no GHE credential of
-  * its own (ADR 0018).
+  * to it" — asked with the uploader's own token (ADR 0018), or with an installation token
+  * of one of Horizon's own Apps (`SyncRepositories`, ADR 0029).
   */
 trait GheRepositoryLookup[F[_]] {
 
@@ -112,6 +115,14 @@ object GheRepositoryLookup {
         visible  <- cursor.as(using visibility)
         canPush  <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
         branch   <- cursor.get[String]("default_branch")
-      } yield GheRepository(GheRepoId(id), fullName, visible, canPush.contains(true), branch)
+        owner    <- cursor.downField("owner").get[Long]("id")
+      } yield GheRepository(
+        GheRepoId(id),
+        fullName,
+        visible,
+        canPush.contains(true),
+        branch,
+        GheAccountId(owner)
+      )
     }
 }

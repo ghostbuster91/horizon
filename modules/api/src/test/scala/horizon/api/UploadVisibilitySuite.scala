@@ -6,6 +6,7 @@ import java.util.Date
 import caliban.{CalibanError, GraphQLRequest, GraphQLResponse}
 import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Ref}
+import cats.syntax.all.*
 import com.nimbusds.jose.crypto.RSASSASigner
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jose.jwk.{JWKSet, RSAKey}
@@ -22,6 +23,9 @@ import horizon.auth.{
   GheRepository,
   GheRepositoryLookup,
   JwksSource,
+  SyncDesignation,
+  SyncRepositories,
+  SyncRepository,
   UploadTokens,
   UserId
 }
@@ -125,10 +129,16 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       commit: Int,
       ref: String = "refs/heads/main",
       kind: String = "BRANCH_HEAD",
-      declaredDefaultBranch: String = "main"
+      declaredDefaultBranch: String = "main",
+      sync: SyncRepositories[IO] = SyncRepositories.disabled
   ): IO[(GraphQLResponse[CalibanError], List[(String, String)])] =
     Ref.of[IO, List[(String, String)]](Nil).flatMap { asked =>
-      val harness  = new ApiHarness(database, objects, gheRepositories = Ghe(answers, asked))
+      val harness = new ApiHarness(
+        database,
+        objects,
+        gheRepositories = Ghe(answers, asked),
+        syncRepositories = sync
+      )
       val ghe      = gheToken.fold("")(token => s""", gheToken: "$token"""")
       val mutation =
         s"""mutation {
@@ -286,7 +296,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
           "acme/handed-over",
           Visibility.Internal,
           canPush = false,
-          defaultBranch = "main"
+          defaultBranch = "main",
+          ownerId = ApiHarness.ownerIdOf("acme")
         )
       theirs =
         GheRepository(
@@ -294,7 +305,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
           "acme/handed-over",
           Visibility.Public,
           canPush = false,
-          defaultBranch = "main"
+          defaultBranch = "main",
+          ownerId = ApiHarness.ownerIdOf("acme")
         )
       first <- create(
                  bearer(secret),
@@ -346,7 +358,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
                  "acme/jenkins",
                  Visibility.Internal,
                  canPush = false,
-                 defaultBranch = "trunk"
+                 defaultBranch = "trunk",
+                 ownerId = ApiHarness.ownerIdOf("acme")
                )
       result <- create(
                   bearer(secret),
@@ -394,7 +407,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       "acme/forged",
       Visibility.Public,
       canPush = true,
-      defaultBranch = "main"
+      defaultBranch = "main",
+      ownerId = ApiHarness.ownerIdOf("acme")
     )
     for {
       _      <- IO(database.withConnection(Rows(_).repo("acme", "forged", "private")))
@@ -416,7 +430,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       "acme/manual",
       Visibility.Private,
       canPush = true,
-      defaultBranch = "trunk"
+      defaultBranch = "trunk",
+      ownerId = ApiHarness.ownerIdOf("acme")
     )
     for {
       result <- create(
@@ -443,7 +458,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       "acme/readonly",
       Visibility.Public,
       canPush = false,
-      defaultBranch = "main"
+      defaultBranch = "main",
+      ownerId = ApiHarness.ownerIdOf("acme")
     )
     for {
       result <- create(
@@ -463,7 +479,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       "acme/renamed",
       Visibility.Public,
       canPush = true,
-      defaultBranch = "main"
+      defaultBranch = "main",
+      ownerId = ApiHarness.ownerIdOf("acme")
     )
     for {
       result <- create(
@@ -502,11 +519,17 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   /** Runs `finalizeIndexUpload` as `viewer`, with a GHE that knows no repository. */
   private def runFinalize(
       viewer: ViewerContext,
-      uploadId: String
+      uploadId: String,
+      sync: SyncRepositories[IO] = SyncRepositories.disabled
   ): IO[GraphQLResponse[CalibanError]] = {
     val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
-    val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))
-    val query   = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
+    val harness = new ApiHarness(
+      database,
+      objects,
+      gheRepositories = Ghe(Map.empty, asked),
+      syncRepositories = sync
+    )
+    val query = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
     harness.resources
       .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
       .use { resources =>
@@ -646,7 +669,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         "acme/provenance",
         Visibility.Internal,
         canPush = true,
-        defaultBranch = "main"
+        defaultBranch = "main",
+        ownerId = ApiHarness.ownerIdOf("acme")
       )
     def token(commit: Int, refProtected: Boolean) =
       bearer(actionsToken("acme/provenance", "internal", 906L, commit, refProtected = refProtected))
@@ -678,7 +702,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
           "acme/jenkins-release",
           Visibility.Internal,
           canPush = false,
-          defaultBranch = "main"
+          defaultBranch = "main",
+          ownerId = ApiHarness.ownerIdOf("acme")
         )
       result <- create(
                   bearer(secret),
@@ -702,7 +727,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         "secret-org/secret-repo",
         Visibility.Private,
         canPush = true,
-        defaultBranch = "main"
+        defaultBranch = "main",
+        ownerId = ApiHarness.ownerIdOf("secret-org")
       )
     for {
       created <- create(
@@ -752,5 +778,252 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         bearerMsg == missMsg
       )
     }
+  }
+
+  /** GHE asked as Horizon's two Apps (ADR 0029). As the sync App: `acme/sync` is `acme`'s
+    * sync repository, GHE's 990, with `main` its default branch, unless `answer` says
+    * otherwise. As the reader App: `targets`, by `owner/name`. Each question is recorded as
+    * `sync owner/name` or `reader owner/name`; `failing` makes GHE unreachable for the one,
+    * `readerFailing` for the other.
+    */
+  private final class Sync(
+      asked: Ref[IO, List[String]],
+      targets: Map[String, GheRepository] = Map.empty,
+      answer: SyncDesignation = SyncDesignation.Designated(SyncFixture),
+      failing: Boolean = false,
+      readerFailing: Boolean = false
+  ) extends SyncRepositories[IO] {
+    override def designation(owner: String, name: String): IO[SyncDesignation] =
+      asked.update(_ :+ s"sync $owner/$name") *>
+        (if failing then IO.raiseError(RuntimeException("connection refused"))
+         else IO.pure(answer))
+
+    override def describe(owner: String, name: String): IO[Option[GheRepository]] =
+      asked.update(_ :+ s"reader $owner/$name") *>
+        (if readerFailing then IO.raiseError(RuntimeException("connection refused"))
+         else IO.pure(targets.get(s"$owner/$name")))
+  }
+
+  private val SyncFixture: SyncRepository =
+    SyncRepository(GheRepoId(990L), "acme/sync", ApiHarness.ownerIdOf("acme"), "main")
+
+  /** A token for a job of `acme/sync`, GHE's 990, on its default branch, for a scheduled run. */
+  private def syncToken(
+      repository: String = "acme/sync",
+      id: Long = 990L,
+      ref: String = "refs/heads/main",
+      event: String = "schedule"
+  ): ViewerContext =
+    bearer(actionsToken(repository, "internal", id, 1, ref, refProtected = true, event = event))
+
+  /** `acme/<name>` as GHE describes it to the reader App. */
+  private def target(
+      name: String,
+      id: Long,
+      visibility: Visibility = Visibility.Private,
+      owner: String = "acme"
+  ): Map[String, GheRepository] =
+    Map(
+      s"acme/$name" -> GheRepository(
+        GheRepoId(id),
+        s"acme/$name",
+        visibility,
+        canPush = false,
+        defaultBranch = "trunk",
+        ownerId = ApiHarness.ownerIdOf(owner)
+      )
+    )
+
+  test(
+    "a sync repository's job uploads for another repository of its organization, as GHE describes it to the reader App"
+  ) {
+    // What GHE would say to a GHE token the job sent along anyway: it is never asked.
+    val toTheJob = Map(
+      ("ghs_sync", "acme/synced") -> GheRepository(
+        GheRepoId(991L),
+        "acme/synced",
+        Visibility.Public,
+        canPush = false,
+        defaultBranch = "main",
+        ownerId = ApiHarness.ownerIdOf("acme")
+      )
+    )
+    for {
+      asked  <- Ref.of[IO, List[String]](Nil)
+      sync    = Sync(asked, target("synced", 991L))
+      result <- create(
+                  syncToken(),
+                  "acme",
+                  "synced",
+                  toTheJob,
+                  gheToken = Some("ghs_sync"),
+                  // Neither the sync repository's commit nor its ref: the job's word, as an
+                  // upload token's is.
+                  commit = 81,
+                  ref = "refs/heads/trunk",
+                  sync = sync
+                )
+      rows    <- rowsOf(991L)
+      branch  <- defaultBranchOf("acme", "synced")
+      protect <- protectedUploads(81)
+      // No GHE token at all: the job needs none for Horizon.
+      release <- create(
+                   syncToken(),
+                   "acme",
+                   "synced",
+                   commit = 82,
+                   ref = "refs/tags/v1.0.0",
+                   kind = "RELEASE",
+                   sync = sync
+                 )
+      finalized <- runFinalize(syncToken(), uploadIdOf(result._1), sync)
+      questions <- asked.get
+    } yield expect.all(
+      result._1.errors.isEmpty,
+      // The reader App's answer for the upload's repository: not the token's claim about
+      // acme/sync, nor what the job's own GHE token would have been told.
+      rows == List(("synced", "private", 991L)),
+      branch == Some("trunk"),
+      // `ref_protected` is about acme/sync's branch, not the upload's ref.
+      protect == List(false),
+      result._2.isEmpty && release._2.isEmpty,
+      release._1.errors.isEmpty,
+      // Authorized, and so told what is actually wrong: nothing was PUT.
+      errorsOf(finalized).contains("no object was ever uploaded"),
+      questions.toSet == Set("sync acme/sync", "reader acme/synced"),
+      // Finalizing does not describe the repository again.
+      questions.count(_ == "reader acme/synced") == 2
+    )
+  }
+
+  /** `create` for `acme/<name>` by `viewer`, with GHE answering Horizon's Apps as `Sync`
+    * does; returns the errors, what the Apps were asked, and the row's visibility.
+    */
+  private def refused(
+      viewer: ViewerContext,
+      name: String,
+      targets: Map[String, GheRepository] = Map.empty,
+      answer: SyncDesignation = SyncDesignation.Designated(SyncFixture),
+      failing: Boolean = false,
+      readerFailing: Boolean = false,
+      enabled: Boolean = true
+  ): IO[(String, List[String], Option[String])] =
+    for {
+      asked  <- Ref.of[IO, List[String]](Nil)
+      result <- create(
+                  viewer,
+                  "acme",
+                  name,
+                  commit = 83,
+                  sync =
+                    if enabled then Sync(asked, targets, answer, failing, readerFailing)
+                    else SyncRepositories.disabled
+                )
+      questions <- asked.get
+      recorded  <- visibilityOf("acme", name)
+    } yield (errorsOf(result._1), questions, recorded)
+
+  test("a job of another organization's repository is refused before GHE is asked anything") {
+    refused(syncToken(repository = "other-org/sync"), "foreign", target("foreign", 992L)).map {
+      (errors, questions, recorded) =>
+        expect.all(
+          errors.contains("not of its organization"),
+          questions.isEmpty,
+          recorded.isEmpty
+        )
+    }
+  }
+
+  test("a pull request's job in a sync repository is refused before GHE is asked anything") {
+    (
+      refused(syncToken(ref = "refs/pull/3/merge", event = "pull_request"), "pulled"),
+      refused(syncToken(event = "pull_request_target"), "pulled-target")
+    ).tupled.map { (pull, target) =>
+      expect.all(
+        pull._1.contains("pull_request job"),
+        target._1.contains("pull_request_target job"),
+        pull._2.isEmpty && target._2.isEmpty,
+        pull._3.isEmpty && target._3.isEmpty
+      )
+    }
+  }
+
+  test("a sync repository's job off its default branch is refused, and its target is not asked") {
+    refused(syncToken(ref = "refs/heads/feature"), "branched", target("branched", 993L)).map {
+      (errors, questions, recorded) =>
+        expect.all(
+          errors.contains("only a sync repository's default branch (refs/heads/main)"),
+          questions == List("sync acme/sync"),
+          recorded.isEmpty
+        )
+    }
+  }
+
+  test(
+    "a repository the sync App is not installed on, or installed on everything with, is no sync repository"
+  ) {
+    (
+      refused(syncToken(), "uninstalled", answer = SyncDesignation.NotInstalled),
+      refused(syncToken(), "everything", answer = SyncDesignation.AllRepositories),
+      refused(syncToken(), "no-app", enabled = false)
+    ).tupled.map { (uninstalled, everything, noApp) =>
+      expect.all(
+        uninstalled._1.contains("not a sync repository"),
+        everything._1.contains("installed on all"),
+        noApp._1.contains("has no GHE Apps"),
+        List(uninstalled, everything).forall(_._2 == List("sync acme/sync")),
+        List(uninstalled, everything, noApp).forall(_._3.isEmpty)
+      )
+    }
+  }
+
+  test("a token minted for a repository that no longer has its name is no sync repository's") {
+    refused(syncToken(id = 999L), "renamed-sync").map { (errors, questions, recorded) =>
+      expect.all(
+        errors.contains("used to be named acme/sync"),
+        questions == List("sync acme/sync"),
+        recorded.isEmpty
+      )
+    }
+  }
+
+  test("a sync repository's upload is refused whenever GHE cannot answer, and records nothing") {
+    (
+      refused(syncToken(), "app-down", failing = true),
+      refused(syncToken(), "reader-down", target("reader-down", 996L), readerFailing = true),
+      // The reader App is not installed on it, or it does not exist.
+      refused(syncToken(), "unseen")
+    ).tupled.map { (appDown, readerDown, unseen) =>
+      expect.all(
+        appDown._1.contains("could not ask GHE whether acme/sync is a sync repository"),
+        readerDown._1.contains("could not ask GHE about acme/reader-down"),
+        unseen._1.contains("Horizon's reader App cannot see it"),
+        List(appDown, readerDown, unseen).forall(_._3.isEmpty)
+      )
+    }
+  }
+
+  test("a repository GHE puts in another organization is not covered, whatever its name says") {
+    refused(syncToken(), "moved", target("moved", 994L, owner = "other-org")).map {
+      (errors, _, recorded) =>
+        expect.all(errors.contains("is not of its organization"), recorded.isEmpty)
+    }
+  }
+
+  test("a sync repository's job off its default branch cannot finalize an upload") {
+    for {
+      asked     <- Ref.of[IO, List[String]](Nil)
+      sync       = Sync(asked, target("finalized-sync", 995L))
+      created   <- create(syncToken(), "acme", "finalized-sync", commit = 84, sync = sync)
+      uploadId   = uploadIdOf(created._1)
+      offBranch <- runFinalize(syncToken(ref = "refs/heads/feature"), uploadId, sync)
+      otherOrg  <- runFinalize(syncToken(repository = "other-org/sync"), uploadId, sync)
+      noApp     <- runFinalize(syncToken(), uploadId)
+    } yield expect.all(
+      created._1.errors.isEmpty,
+      errorsOf(offBranch).contains("upload not found or not authorized"),
+      errorsOf(otherOrg).contains("upload not found or not authorized"),
+      errorsOf(noApp).contains("upload not found or not authorized")
+    )
   }
 }

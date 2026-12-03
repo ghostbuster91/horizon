@@ -10,6 +10,7 @@ import horizon.auth.{
   GheOAuth,
   GheRepositoryLookup,
   RepoGrants,
+  SyncRepositories,
   TokenCipher
 }
 import horizon.objects.ObjectStore
@@ -23,7 +24,8 @@ import horizon.objects.ObjectStore
   * to turn a cookie into a [[ViewerContext]], not by any resolver directly — as are
   * `repoGrants`, the cached GHE answer to which private repositories that viewer may read.
   * `gheRepositories` asks GHE, with an uploader's own token, how visible a repository is
-  * and whether they may push to it (ADR 0018).
+  * and whether they may push to it (ADR 0018). `syncRepositories` asks GHE, as Horizon's
+  * App, which repositories may upload for the rest of their organization (ADR 0029).
   *
   * Built once at startup and closed over by the root resolvers; the only thing that varies
   * per request is [[ViewerContext]], which is why that and not this is the schema's `R`.
@@ -36,5 +38,6 @@ final case class AppResources(
     gheDeviceAuth: GheDeviceAuth[IO],
     sessionCipher: TokenCipher,
     repoGrants: RepoGrants[IO],
-    gheRepositories: GheRepositoryLookup[IO]
+    gheRepositories: GheRepositoryLookup[IO],
+    syncRepositories: SyncRepositories[IO]
 )(using val ioRuntime: IORuntime)

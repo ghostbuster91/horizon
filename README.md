@@ -194,6 +194,58 @@ The CLI uploads the index directly to object storage through a presigned URL, so
 bytes never go through the API. Uploading the same commit again replaces its snapshot
 cleanly, so a CI retry does no harm.
 
+#### From a sync repository
+
+Instead of a workflow in every repository, one repository per organization can index the
+others on a schedule, like a Scala Steward setup. An organization owner makes it a **sync
+repository** by installing Horizon's sync App on it, choosing "Only select repositories"
+and picking that repository, and installing Horizon's reader App on all repositories (see
+[Sync repositories](#sync-repositories) for the Apps). Its jobs on its default branch may
+then upload for every repository of the organization, with their own OIDC token: no `repo
+register`, no upload token, and no GHE token sent to Horizon.
+
+```yaml
+# In acme/horizon-sync, on its default branch.
+on:
+  schedule: [{ cron: '0 3 * * *' }]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        repo: [acme/widgets, acme/gadgets]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          token: ${{ secrets.READ_TOKEN }}   # can read the repositories in the list
+      # … set up the JDK and build tool …
+      - run: scip-java index
+      - run: >
+          horizon upload --url https://horizon.example.com
+          --index index.scip
+          --repo ${{ matrix.repo }}
+          --ref refs/heads/main
+          --wait
+```
+
+Pass `--repo` and `--ref`: their defaults are the sync repository's own. `--commit`
+defaults to the checkout, as everywhere. `READ_TOKEN` is only for cloning; Horizon learns
+the repository's visibility, id and default branch from GHE through its reader App. To
+index a release, check out the tag and pass `--ref refs/tags/<tag>`.
+
+A sync repository's job is refused from a pull request, from any branch but the default,
+and for a repository outside its organization. Anyone who can push to its default branch
+can upload any repository of the organization, so protect that branch. Its uploads are
+never treated as from a protected ref, so they do not replace what a repository's own
+protected `main` indexed, unless they name a tag (ADR 0026, 0029).
+
 ### 3. In your editor
 
 `horizon lsp` is a language server that runs *next to* your language's own server
@@ -375,6 +427,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GHE_OIDC_AUDIENCE` | `api` | `horizon`, what `horizon upload --oidc-audience` asks for by default |
 | `HORIZON_GHE_API_BASE` | `api` | `$HORIZON_GHE_HOST/api/v3`; set `https://api.github.com` for github.com |
 | `HORIZON_GHE_WEBHOOK_SECRET` | `api` | unset: no webhook endpoint. The secret of the [GHE webhook](#ghe-webhook) |
+| `HORIZON_GHE_SYNC_APP_ID`, `HORIZON_GHE_SYNC_APP_PRIVATE_KEY`, `HORIZON_GHE_READER_APP_ID`, `HORIZON_GHE_READER_APP_PRIVATE_KEY` | `api` | unset: no [sync repositories](#sync-repositories). Each of Horizon's two GHE Apps' numeric id, and the PEM private key GHE issued for it; all four or none |
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_WORKER_MAX_ATTEMPTS`, `HORIZON_WORKER_MIN_POLL_INTERVAL`, `HORIZON_WORKER_MAX_POLL_INTERVAL` | `worker` | `5`, `2s`, `30s` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
@@ -417,6 +470,34 @@ jobs:
 ```
 
 It prints the token's claims, not the token.
+
+### Sync repositories
+
+Sync repositories ([above](#from-a-sync-repository)) need Horizon to have two GHE Apps
+of its own: a **sync App**, whose installation says which repository is the sync
+repository, and a **reader App**, through which Horizon reads what the repositories it
+uploads for are. Two, because an App is installed once per organization, and the two
+installations cover different repositories. Create both (organization or enterprise
+settings → Developer settings → GitHub Apps) the same way:
+
+- **Repository permissions**: `Metadata: read-only`, and nothing else;
+- no webhook, no callback URL, no user authorization;
+- **Where can this GitHub App be installed?**: any account, if more than one organization
+  will have a sync repository.
+
+Generate a private key on each one's settings page, and set `HORIZON_GHE_SYNC_APP_ID` /
+`HORIZON_GHE_SYNC_APP_PRIVATE_KEY` and `HORIZON_GHE_READER_APP_ID` /
+`HORIZON_GHE_READER_APP_PRIVATE_KEY` to the Apps' numeric ids and downloaded PEMs. Then
+each organization's owner installs
+
+- the sync App on the organization's sync repository, with "Only select repositories".
+  An installation on all repositories designates none;
+- the reader App on all repositories. Installed on selected repositories only, it limits
+  the sync repository to uploading for those.
+
+Horizon asks GHE, as the sync App, whether an upload's token comes from a sync repository,
+and keeps the answer five minutes: uninstalling the App, or removing the repository from
+the installation, takes effect within that. It asks as the reader App on every upload.
 
 ### Session cipher keys
 

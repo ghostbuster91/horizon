@@ -1,7 +1,9 @@
 # 0025: An Actions upload is for the commit and ref its job ran for
 
 - **Status**: Accepted (what an upload may replace once it is let in is
-  [0026](0026-what-may-replace-a-commits-snapshot.md))
+  [0026](0026-what-may-replace-a-commits-snapshot.md); a sync repository's job, which
+  uploads for other repositories and is not bound to its own commit and ref, is
+  [0029](0029-sync-repository-uploads-for-its-organization.md))
 - **Narrows**: what an Actions OIDC token authorizes in
   [0007](0007-auth-and-acl-model.md) item 2 ("matched to the target repository") and
   [0018](0018-repository-visibility-from-ghe.md) item 2
