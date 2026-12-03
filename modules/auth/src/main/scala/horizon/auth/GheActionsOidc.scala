@@ -12,7 +12,7 @@ import com.nimbusds.jose.{JOSEException, JWSVerifier}
 import com.nimbusds.jwt.{JWTClaimsSet, SignedJWT}
 import org.http4s.Uri
 
-import horizon.db.Visibility
+import horizon.db.{GheRepoId, Visibility}
 
 /** GHE's own OIDC issuer and audience, and where its JWKS lives — the GHE Actions
   * equivalent of a standard OIDC discovery document's `issuer` and `jwks_uri`, pinned
@@ -24,9 +24,15 @@ final case class GheActionsOidcConfig(issuer: String, audience: String, jwksUri:
 /** The claims spec §5's upload authorization actually needs, out of everything a GHE
   * Actions OIDC token carries. `repositoryVisibility` is GHE's own, signed answer to how
   * visible the repository is, which is what Horizon records for it (ADR 0018) — never the
-  * uploader's word.
+  * uploader's word. `repositoryId` is GHE's own id for it, which is what says which
+  * repository this is when names have changed hands (ADR 0023).
   */
-final case class OidcClaims(repository: String, subject: String, repositoryVisibility: Visibility)
+final case class OidcClaims(
+    repository: String,
+    subject: String,
+    repositoryVisibility: Visibility,
+    repositoryId: GheRepoId
+)
 
 /** Why a token failed to authorize an upload — spec §5: "Horizon validates it against the
   * GHE OIDC JWKS and authorizes an upload for *exactly* the repository named in the
@@ -46,6 +52,8 @@ enum OidcError {
   case MissingSubjectClaim
   case MissingRepositoryVisibilityClaim
   case UnknownRepositoryVisibility(claimed: String)
+  case MissingRepositoryIdClaim
+  case InvalidRepositoryId(claimed: String)
 }
 
 /** Spec §5's primary CI authentication path: "CI presents the OIDC token minted by GHE
@@ -174,12 +182,27 @@ final class GheActionsOidc private (jwks: JwksSource[IO], config: GheActionsOidc
                           .fromWireName(claimed)
                           .left
                           .map(_ => OidcError.UnknownRepositoryVisibility(claimed))
+          repositoryId <- repositoryIdOf(claims)
         } yield OidcClaims(
           repository = repository,
           subject = subject,
-          repositoryVisibility = visibility
+          repositoryVisibility = visibility,
+          repositoryId = repositoryId
         )
       }
+
+  /** `repository_id`, which GHE writes as a string of digits (`"74"`). A number is read
+    * too; anything else, or no claim at all, refuses the token, as a missing visibility
+    * does: an upload that does not say which repository it is cannot be filed under one.
+    */
+  private def repositoryIdOf(claims: JWTClaimsSet): Either[OidcError, GheRepoId] =
+    Option(claims.getClaim("repository_id")) match {
+      case None                           => Left(OidcError.MissingRepositoryIdClaim)
+      case Some(number: java.lang.Number) => Right(GheRepoId(number.longValue))
+      case Some(text: String)             =>
+        text.toLongOption.map(GheRepoId(_)).toRight(OidcError.InvalidRepositoryId(text))
+      case Some(other) => Left(OidcError.InvalidRepositoryId(other.toString))
+    }
 
   /** [[JWTClaimsSet.getStringClaim]] throws a checked `ParseException` when the named
     * claim is present but isn't a JSON string (e.g. `repository` sent as a number or

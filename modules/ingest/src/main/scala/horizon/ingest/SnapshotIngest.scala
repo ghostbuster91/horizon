@@ -39,7 +39,7 @@ final class SnapshotIngest private (
     sessions.use { session =>
       val writer = SnapshotWriter.sql(session, objects)
       for {
-        repo     <- writer.upsertRepo(request.repo)
+        repo     <- writer.resolveRepo(request.repo)
         snapshot <- writer.replaceSnapshot(repo, request)
         summary  <-
           ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)

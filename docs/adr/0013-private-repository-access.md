@@ -1,6 +1,6 @@
 # 0013: Private repositories, from GHE grants resolved once per request
 
-- **Status**: Accepted (replaces ADR 0007 item 3's Caffeine cache and per-repository check)
+- **Status**: Accepted (replaces ADR 0007 item 3's Caffeine cache and per-repository check; item 6's read of the snapshot superseded by [0020](0020-upload-credentials-read-job-progress-only.md); item 1's grants by `owner/name` by [0023](0023-a-repository-is-ghes-id-not-its-name.md), which grants by GHE's repository id)
 
 ## Context
 

@@ -25,7 +25,7 @@ import horizon.auth.{
   UploadTokens,
   UserId
 }
-import horizon.db.{Jdbc, Rows, TestPostgres, Visibility}
+import horizon.db.{GheRepoId, Jdbc, Rows, TestPostgres, Visibility}
 import horizon.objects.InMemoryObjectStore
 
 import Jdbc.*
@@ -71,7 +71,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     GheActionsOidcConfig(issuer, audience, Uri.unsafeFromString("https://ghe.example.com/jwks"))
   )
 
-  private def actionsToken(repository: String, visibility: String): String = {
+  private def actionsToken(repository: String, visibility: String, id: Long): String = {
     val claims = JWTClaimsSet
       .Builder()
       .issuer(issuer)
@@ -79,6 +79,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       .subject(s"repo:$repository:ref:refs/heads/main")
       .claim("repository", repository)
       .claim("repository_visibility", visibility)
+      .claim("repository_id", id.toString)
       .expirationTime(Date.from(Instant.now().plusSeconds(300)))
       .build()
     val signed =
@@ -156,9 +157,10 @@ object UploadVisibilitySuite extends SimpleIOSuite {
 
   test("an Actions upload records the token's signed repository_visibility, and GHE is not asked") {
     for {
-      first       <- create(bearer(actionsToken("acme/oidc", "public")), "acme", "oidc", commit = 1)
-      afterFirst  <- visibilityOf("acme", "oidc")
-      second      <- create(bearer(actionsToken("acme/oidc", "private")), "acme", "oidc", commit = 2)
+      first      <- create(bearer(actionsToken("acme/oidc", "public", 501L)), "acme", "oidc", commit = 1)
+      afterFirst <- visibilityOf("acme", "oidc")
+      second     <-
+        create(bearer(actionsToken("acme/oidc", "private", 501L)), "acme", "oidc", commit = 2)
       afterSecond <- visibilityOf("acme", "oidc")
     } yield expect.all(
       first._1.errors.isEmpty,
@@ -169,11 +171,110 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     )
   }
 
+  /** Every row GHE's ids `ids` are filed under: `(name, visibility, GHE id)`, oldest first. */
+  private def rowsOf(ids: Long*): IO[List[(String, String, Long)]] =
+    IO(
+      database
+        .withConnection(
+          _.query(
+            s"""SELECT ghe_name, visibility, ghe_repo_id FROM repo
+                WHERE ghe_repo_id IN (${ids.mkString(", ")}) ORDER BY id"""
+          )(r => (r.getString(1), r.getString(2), r.getLong(3)))
+        )
+        .toList
+    )
+
+  test("a renamed repository uploads into the row it already has, under its new name") {
+    for {
+      before <-
+        create(bearer(actionsToken("acme/before", "internal", 601L)), "acme", "before", commit = 20)
+      after <-
+        create(bearer(actionsToken("acme/after", "internal", 601L)), "acme", "after", commit = 21)
+      rows <- rowsOf(601L)
+      old  <- visibilityOf("acme", "before")
+    } yield expect.all(
+      before._1.errors.isEmpty,
+      after._1.errors.isEmpty,
+      rows == List(("after", "internal", 601L)),
+      old.isEmpty
+    )
+  }
+
+  test("a new repository under an old name gets its own row and inherits nothing") {
+    for {
+      // A private `payments`, then a different, internal repository under the same name.
+      first <- create(
+                 bearer(actionsToken("acme/payments", "private", 701L)),
+                 "acme",
+                 "payments",
+                 commit = 22
+               )
+      second <- create(
+                  bearer(actionsToken("acme/payments", "internal", 702L)),
+                  "acme",
+                  "payments",
+                  commit = 23
+                )
+      rows    <- rowsOf(701L, 702L)
+      uploads <- IO(
+                   database.withConnection(
+                     _.query(
+                       """SELECT r.ghe_repo_id FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
+                           WHERE r.ghe_repo_id IN (701, 702) ORDER BY iu.commit_sha"""
+                     )(_.getLong(1)).toList
+                   )
+                 )
+    } yield expect.all(
+      first._1.errors.isEmpty,
+      second._1.errors.isEmpty,
+      rows.map(_._3) == List(701L, 702L),
+      // The old row is off the name and hidden, whatever the new repository's visibility.
+      rows.headOption.exists((name, visibility, _) =>
+        name != "payments" && visibility == "private"
+      ),
+      rows.lastOption.map(row => (row._1, row._2)) == Some(("payments", "internal")),
+      // Each upload stayed with its own repository.
+      uploads == List(701L, 702L)
+    )
+  }
+
+  test("an upload token does not cover a different repository that took its repository's name") {
+    for {
+      id     <- IO(database.withConnection(Rows(_).repo("acme", "handed-over", "private")))
+      secret <- uploadToken(id)
+      mine    =
+        GheRepository(GheRepoId(801L), "acme/handed-over", Visibility.Internal, canPush = false)
+      theirs =
+        GheRepository(GheRepoId(802L), "acme/handed-over", Visibility.Public, canPush = false)
+      first <- create(
+                 bearer(secret),
+                 "acme",
+                 "handed-over",
+                 Map(("ghp_ci", "acme/handed-over") -> mine),
+                 gheToken = Some("ghp_ci"),
+                 commit = 24
+               )
+      second <- create(
+                  bearer(secret),
+                  "acme",
+                  "handed-over",
+                  Map(("ghp_ci", "acme/handed-over") -> theirs),
+                  gheToken = Some("ghp_ci"),
+                  commit = 25
+                )
+      rows <- rowsOf(801L, 802L)
+    } yield expect.all(
+      first._1.errors.isEmpty,
+      second._1.errors.exists(_.toString.contains("used to have that name")),
+      rows == List(("handed-over", "internal", 801L))
+    )
+  }
+
   test("an upload-token upload records what GHE answers for the GHE token it brings") {
     for {
       id     <- IO(database.withConnection(Rows(_).repo("acme", "jenkins", "private")))
       secret <- uploadToken(id)
-      answer  = GheRepository("acme/jenkins", Visibility.Internal, canPush = false)
+      answer  = GheRepository(GheRepoId(301L), "acme/jenkins", Visibility.Internal, canPush = false)
       result <- create(
                   bearer(secret),
                   "acme",
@@ -212,7 +313,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("a GHE token alone, without an upload token, authorizes nothing") {
-    val answer = GheRepository("acme/forged", Visibility.Public, canPush = true)
+    val answer = GheRepository(GheRepoId(302L), "acme/forged", Visibility.Public, canPush = true)
     for {
       _      <- IO(database.withConnection(Rows(_).repo("acme", "forged", "private")))
       result <- create(
@@ -228,7 +329,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("a signed-in human GHE lets push uploads, and the repo gets GHE's visibility") {
-    val answer = GheRepository("acme/manual", Visibility.Private, canPush = true)
+    val answer = GheRepository(GheRepoId(303L), "acme/manual", Visibility.Private, canPush = true)
     for {
       result <- create(
                   human("ghu_alice"),
@@ -246,7 +347,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("a signed-in human who can only read the repository may not upload for it") {
-    val answer = GheRepository("acme/readonly", Visibility.Public, canPush = false)
+    val answer = GheRepository(GheRepoId(304L), "acme/readonly", Visibility.Public, canPush = false)
     for {
       result <- create(
                   human("ghu_bob"),
@@ -260,7 +361,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("GHE describing a different repository (a rename) refuses the upload") {
-    val answer = GheRepository("acme/renamed", Visibility.Public, canPush = true)
+    val answer = GheRepository(GheRepoId(305L), "acme/renamed", Visibility.Public, canPush = true)
     for {
       result <- create(
                   human("ghu_carol"),
@@ -298,7 +399,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   test(
     "finalizeIndexUpload rejects anonymous callers before lookup and never leaks private repo names"
   ) {
-    val secretRepo                                                                              = GheRepository("secret-org/secret-repo", Visibility.Private, canPush = true)
+    val secretRepo =
+      GheRepository(GheRepoId(306L), "secret-org/secret-repo", Visibility.Private, canPush = true)
     def runFinalize(viewer: ViewerContext, uploadId: String): IO[GraphQLResponse[CalibanError]] = {
       val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
       val harness = new ApiHarness(database, objects, gheRepositories = Ghe(Map.empty, asked))

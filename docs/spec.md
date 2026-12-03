@@ -376,6 +376,10 @@ A session is an opaque 256-bit id in an `HttpOnly; Secure; SameSite=Lax` cookie,
 by a Postgres `session` table. Deliberately **not** a JWT: we need instant revocation
 when someone loses access to a repo, and a self-contained token can't give us that.
 
+Every session lasts 24 hours, a browser's and `horizon login`'s alike (ADR 0022). A
+session is not checked against GHE again while it lives, so that is how long someone
+removed from GHE keeps the `internal` repositories it shows.
+
 If the GHE instance fronts OAuth with SAML or OIDC SSO, that is transparent to us — GHE
 enforces it during the authorize step. Horizon implements no identity provider of its
 own.
@@ -394,6 +398,11 @@ A repository's visibility is never the uploader's word: the OIDC token's
 `repository_visibility` claim, or GHE asked with a GHE token the upload brings (upload
 tokens) or with the session of the human uploading, who must have push access (ADR 0018).
 
+The same source says *which* repository it is: GHE's own id for it (`repository_id`, or
+the `id` in GHE's answer), recorded as `repo.ghe_repo_id`. That id, not `org/name`, is a
+row's identity (ADR 0023): a renamed repository keeps its row, a new repository under an
+old name gets its own, and a private row is granted to whoever GHE grants that id.
+
 ### Authorization — per-user, cached, fail-closed
 
 - **`repo.visibility` short-circuits the common case.** `public` repos need no check.
@@ -402,11 +411,17 @@ tokens) or with the session of the human uploading, who must have push access (A
   GHE, and in an enterprise that is most of the traffic.
 - **For private repos**, resolve the viewer's accessible-repo set once per request via
   the GHE REST API (`GET /user/repos?visibility=private`), cached ~5 minutes per user,
-  then filter in SQL against the resulting repo ids (ADR 0013).
+  then filter in SQL against the resulting repo ids (ADR 0013). A row is matched to a
+  grant by GHE's repository id, and by name only while no upload has given it one
+  (ADR 0023).
 - **Filtering happens in SQL, not after.** This includes counts: reporting
   "847 references" to a viewer who may only see three of them is itself a disclosure.
 - **Unknown or expired ACL state denies.** A GHE outage makes Horizon show less, never
   more.
+- **Between uploads, visibility can only tighten** (ADR 0021). GHE's `repository` webhook
+  hides a repository GHE made more private or deleted; it never exposes one, because a
+  delivery can be replayed. It also keeps a row's name in step with its repository's
+  (ADR 0023), which changes what the row is called and not who may read it.
 
 ### The leak vector, stated explicitly
 
@@ -543,6 +558,7 @@ mutation createIndexUpload(
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!
 
 query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + progress
+                                      # `snapshot` is null for a CI bearer (ADR 0020)
 ```
 
 CLI: `horizon upload --index index.scip --commit $SHA`. The hundreds-of-megabyte index

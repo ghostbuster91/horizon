@@ -18,8 +18,8 @@ import cats.syntax.all.*
   */
 trait RepoGrants[F[_]] {
 
-  /** Lowercase `owner/name` of the private repositories `user` may read. */
-  def readablePrivate(user: UserId, accessToken: String): F[Set[String]]
+  /** The private repositories `user` may read. */
+  def readablePrivate(user: UserId, accessToken: String): F[GheGrants]
 }
 
 object RepoGrants {
@@ -39,8 +39,8 @@ object RepoGrants {
     Ref.of[IO, Map[UserId, Entry]](Map.empty).map { cache =>
       new RepoGrants[IO] {
 
-        def readablePrivate(user: UserId, accessToken: String): IO[Set[String]] =
-          (IO.monotonic, Deferred[IO, Set[String]]).flatMapN { (now, fresh) =>
+        def readablePrivate(user: UserId, accessToken: String): IO[GheGrants] =
+          (IO.monotonic, Deferred[IO, GheGrants]).flatMapN { (now, fresh) =>
             cache.modify { entries =>
               entries.get(user) match {
                 case Some(entry) if entry.expiresAt > now => (entries, entry.result.get)
@@ -57,21 +57,21 @@ object RepoGrants {
         private def load(
             user: UserId,
             accessToken: String,
-            fresh: Deferred[IO, Set[String]]
-        ): IO[Set[String]] =
+            fresh: Deferred[IO, GheGrants]
+        ): IO[GheGrants] =
           source
             .readablePrivate(accessToken)
             .timeout(timeout)
             .handleErrorWith(failure =>
               IO.monotonic.flatMap(now => shorten(user, fresh, now + failureTtl)) *>
-                onFailure(user, failure).attempt.as(Set.empty[String])
+                onFailure(user, failure).attempt.as(GheGrants.none)
             )
             .flatTap(fresh.complete)
             .uncancelable
 
         private def shorten(
             user: UserId,
-            fresh: Deferred[IO, Set[String]],
+            fresh: Deferred[IO, GheGrants],
             expiresAt: FiniteDuration
         ): IO[Unit] =
           cache.update(entries =>
@@ -84,5 +84,5 @@ object RepoGrants {
       }
     }
 
-  private final case class Entry(expiresAt: FiniteDuration, result: Deferred[IO, Set[String]])
+  private final case class Entry(expiresAt: FiniteDuration, result: Deferred[IO, GheGrants])
 }

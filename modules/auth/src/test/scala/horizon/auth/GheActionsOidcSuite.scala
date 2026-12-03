@@ -48,6 +48,8 @@ object GheActionsOidcSuite extends SimpleIOSuite {
       audience: String = audience,
       repository: Option[String] = Some(expectedRepo),
       repositoryVisibility: Option[String] = Some("private"),
+      // A string of digits, which is how GHE writes it.
+      repositoryId: Option[Object] = Some("74"),
       expiresAt: Instant = Instant.now().plusSeconds(300),
       notBefore: Option[Instant] = None
   ): String = {
@@ -60,6 +62,7 @@ object GheActionsOidcSuite extends SimpleIOSuite {
     notBefore.foreach(nbf => builder.notBeforeTime(Date.from(nbf)))
     repository.foreach(builder.claim("repository", _))
     repositoryVisibility.foreach(builder.claim("repository_visibility", _))
+    repositoryId.foreach(builder.claim("repository_id", _))
     val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID).build()
     val signed = SignedJWT(header, builder.build())
     signed.sign(RSASSASigner(key))
@@ -95,6 +98,32 @@ object GheActionsOidcSuite extends SimpleIOSuite {
     validate(token(repositoryVisibility = Some("secret"))).map(result =>
       expect(result == Left(OidcError.UnknownRepositoryVisibility("secret")))
     )
+  }
+
+  test("the repository's id is GHE's signed claim, a string of digits or a number") {
+    (
+      validate(token()),
+      validate(token(repositoryId = Some(java.lang.Long.valueOf(1296269L))))
+    ).tupled.map { (asString, asNumber) =>
+      expect.all(
+        asString.map(_.repositoryId) == Right(horizon.db.GheRepoId(74L)),
+        asNumber.map(_.repositoryId) == Right(horizon.db.GheRepoId(1296269L))
+      )
+    }
+  }
+
+  test("a token without a usable repository_id claim is rejected") {
+    (
+      validate(token(repositoryId = None)),
+      validate(token(repositoryId = Some("acme/widgets"))),
+      validate(token(repositoryId = Some(java.lang.Boolean.TRUE)))
+    ).tupled.map { (missing, notANumber, notAnId) =>
+      expect.all(
+        missing == Left(OidcError.MissingRepositoryIdClaim),
+        notANumber == Left(OidcError.InvalidRepositoryId("acme/widgets")),
+        notAnId == Left(OidcError.InvalidRepositoryId("true"))
+      )
+    }
   }
 
   test("a token naming a different repository is rejected, not silently resolved to ours") {

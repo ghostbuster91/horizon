@@ -1,5 +1,7 @@
 package horizon.auth
 
+import scala.concurrent.duration.*
+
 import cats.effect.{IO, Ref, Resource}
 import weaver.SimpleIOSuite
 
@@ -60,6 +62,29 @@ object LoginFlowSuite extends SimpleIOSuite {
         validated.map(_.gheLogin) == Some("octocat"),
         validated.map(_.accessToken) == Some("ghu_stub"),
         validated.map(_.scopes) == Some(List("repo", "read:org"))
+      )
+    }
+  }
+
+  test("a browser login's session lasts a day") {
+    val harness = AuthHarness.create("login_flow_lifetime")
+    harness.withSession { session =>
+      val flow = LoginFlow.instance(stubOAuth(), Resource.pure(session), harness.cipher)
+      for {
+        url    <- flow.start
+        result <- flow.complete(url.params("state"), "the-code")
+        now    <- IO.realTimeInstant
+        authed <- UserSessions
+                    .sql(session, harness.cipher)
+                    .authenticate(result.toOption.get.cookieValue)
+      } yield expect.all(
+        UserSessions.Lifetime == 24.hours,
+        authed.exists(s =>
+          java.time.Duration
+            .between(now.plusSeconds(UserSessions.Lifetime.toSeconds), s.expiresAt)
+            .abs
+            .getSeconds < 60
+        )
       )
     }
   }

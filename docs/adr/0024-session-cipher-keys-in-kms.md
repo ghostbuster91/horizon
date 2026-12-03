@@ -84,8 +84,9 @@ every request.
 - A rotation or a retirement reaches every api process within 5 minutes, with no restart.
   Until then a retired key still opens its sessions in a process that has not reloaded.
 - Rotating does not re-seal anything. A session keeps the key it was sealed with, so a key
-  is unused only once the sessions sealed under it have expired: one session lifetime
-  after the rotation that replaced it. Old keys are not deleted automatically.
+  is unused only once the sessions sealed under it have expired: one session lifetime (24
+  hours, ADR 0022) after the rotation that replaced it. Old keys are not deleted
+  automatically.
 - Retiring a key is the way to cut off every session sealed under it. It does not revoke
   the GHE tokens themselves; that is done on GHE, for the OAuth app.
 - Changing the master (the environment key's value, the KMS key, or only how the KMS key

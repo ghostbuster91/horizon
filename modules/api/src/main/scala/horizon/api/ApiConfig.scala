@@ -4,9 +4,10 @@ import cats.syntax.all.*
 import ciris.*
 import org.http4s.Uri
 import org.http4s.headers.Origin
+import scodec.bits.ByteVector
 
 import horizon.api.http.CorsPolicy
-import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig, SessionCipherConfig}
+import horizon.auth.{GheActionsOidcConfig, GheOAuthConfig, GheWebhook, SessionCipherConfig}
 import horizon.db.DbConfig
 import horizon.objects.S3Config
 
@@ -23,7 +24,11 @@ final case class ApiConfig(
     corsAllowedOrigins: Set[Origin.Host],
     adHocRateLimitPerMinute: Int,
     adHocRateLimitBurst: Int,
-    insecureCookies: Boolean
+    insecureCookies: Boolean,
+    /** The secret GHE signs its webhook deliveries with (ADR 0021). Without one the
+      * webhook endpoint does not exist.
+      */
+    gheWebhookSecret: Option[ByteVector]
 )
 
 object ApiConfig {
@@ -59,6 +64,13 @@ object ApiConfig {
       env("HORIZON_GHE_OIDC_AUDIENCE").default("horizon"),
       env("HORIZON_GHE_OIDC_JWKS_URI").map(uri)
     ).parMapN(GheActionsOidcConfig.apply)
+
+  private def gheWebhookSecret: ConfigValue[Effect, Option[ByteVector]] =
+    env("HORIZON_GHE_WEBHOOK_SECRET").secret.option.flatMap {
+      case Some(secret) if secret.value.trim.isEmpty =>
+        ConfigValue.failed(ConfigError("HORIZON_GHE_WEBHOOK_SECRET must not be blank"))
+      case other => ConfigValue.default(other.map(secret => GheWebhook.secret(secret.value)))
+    }
 
   private def positiveInt(name: String, defaultValue: Int): ConfigValue[Effect, Int] =
     env(name)
@@ -102,6 +114,7 @@ object ApiConfig {
       corsAllowedOrigins,
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE", AdHocRateLimiter.DefaultPermitsPerMinute),
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_BURST", AdHocRateLimiter.DefaultBurst),
-      env("HORIZON_INSECURE_COOKIES").as[Boolean].default(false)
+      env("HORIZON_INSECURE_COOKIES").as[Boolean].default(false),
+      gheWebhookSecret
     ).parMapN(ApiConfig.apply)
 }

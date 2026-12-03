@@ -32,16 +32,16 @@ final case class IngestJob(
   * (`ingestJob(id)` is a read spec §6 asks for; `IngestJobs` only ever claims and updates).
   *
   * Three kinds of uploader may call `createIndexUpload` and `finalizeIndexUpload`, and each
-  * brings both its authorization and the repository's visibility from a source it cannot
-  * forge (ADR 0018):
+  * brings its authorization, the repository's visibility (ADR 0018) and GHE's own id for
+  * the repository (ADR 0023) from a source it cannot forge:
   *
   *   - a bearer that is a GHE Actions OIDC token for the repository *this mutation names*:
-  *     the visibility is the token's signed `repository_visibility` claim;
+  *     the token's signed `repository_visibility` and `repository_id` claims;
   *   - any other bearer, as a scoped `UploadTokens` secret (spec §5's "non-Actions runners"
-  *     path): the visibility is what GHE answers for `gheToken`, a GHE token the upload
-  *     brings along, used once and never stored;
-  *   - a signed-in human (`horizon login`), whom GHE lets push to the repository: the
-  *     visibility is GHE's answer to the same question, asked with their session's token.
+  *     path): what GHE answers for `gheToken`, a GHE token the upload brings along, used
+  *     once and never stored;
+  *   - a signed-in human (`horizon login`), whom GHE lets push to the repository: GHE's
+  *     answer to the same question, asked with their session's token.
   */
 object IngestResolver {
 
@@ -87,13 +87,14 @@ object IngestResolver {
       // across outbound GHE / JWKS HTTP calls): `upsertRepo` updates visibility on
       // conflict, so running it beforehand would let an unauthorized caller rewrite a
       // repo's visibility even when authorization rejects the request.
-      visibility <- authorizeUpload(env, viewer.identity, input)
-      created    <- uploads.create(
+      described <- authorizeUpload(env, viewer.identity, input)
+      created   <- uploads.create(
                    RepoCoordinates(
                      org = input.repo.org,
                      name = input.repo.name,
                      defaultBranch = input.repo.defaultBranch,
-                     visibility = visibility
+                     visibility = described.visibility,
+                     gheId = Some(described.id)
                    ),
                    input.commitSha,
                    input.ref,
@@ -149,9 +150,8 @@ object IngestResolver {
       expected = s"${row.repo.org}/${row.repo.name}"
       // Never leak the upload's owning repository name (or distinguish unknown upload
       // from unauthorized) when authorization fails.
-      _ <- authorizeUploader(env, viewer.identity, row.repoId, expected).adaptError { case _ =>
-             FinalizeUnauthorized
-           }
+      _ <- authorizeUploader(env, viewer.identity, row.repoId, expected, row.repo.gheId)
+             .adaptError { case _ => FinalizeUnauthorized }
       result <- uploads.finalize(uploadId)
       jobId  <- result match {
                  case Right(id)     => IO.pure(id)
@@ -159,68 +159,107 @@ object IngestResolver {
                }
       job    <- env.resources.pool.use(loadJobRow(_, jobId))
       result <- job match {
-                  case Some(loaded) => IO.pure(toJob(loaded, env))
+                  case Some(loaded) => IO.pure(toJob(loaded, env, viewer.identity))
                   case None         =>
                     IO.raiseError(GraphQLError("ingest job vanished immediately after creation"))
                 }
     } yield result
   }
 
-  /** Who may upload for the repository `input` names, and how visible that repository is:
-    * each uploader's answer to both comes from GHE, never from the mutation (ADR 0018).
+  /** What GHE says about the repository an upload names: which repository it is, by GHE's
+    * own id, and how visible.
+    */
+  private final case class Described(id: GheRepoId, visibility: Visibility)
+
+  /** Who may upload for the repository `input` names, which repository that is and how
+    * visible: each uploader's answer to all three comes from GHE, never from the mutation
+    * (ADR 0018, 0023).
     */
   private def authorizeUpload(
       env: Env,
       identity: RequestIdentity,
       input: CreateIndexUploadInput
-  ): IO[Visibility] = {
+  ): IO[Described] = {
     val org          = input.repo.org
     val name         = input.repo.name
     val expectedRepo = s"$org/$name"
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
-          case Right(claims) => IO.pure(claims.repositoryVisibility)
-          case Left(oidc)    =>
+          case Right(claims) =>
+            IO.pure(Described(claims.repositoryId, claims.repositoryVisibility))
+          case Left(oidc) =>
             env.resources.pool
               .use { session =>
-                session.option(Statements.findRepoId)((org, name)).flatMap {
-                  case Some(repoId) =>
-                    verifyUploadToken(session, token, repoId, expectedRepo, oidc)
+                session.option(Statements.findRepo)((org, name)).flatMap {
+                  case Some((repoId, boundTo)) =>
+                    verifyUploadToken(session, token, repoId, expectedRepo, oidc).as(boundTo)
                   case None =>
                     IO.raiseError(
                       GraphQLError(s"not authorized to upload for $expectedRepo (OIDC: $oidc)")
                     )
                 }
               }
-              .productR(visibilityFromGhe(env, input.gheToken, org, name))
+              .flatMap(boundTo =>
+                describedWith(env, input.gheToken, org, name)
+                  .flatTap(sameRepository(expectedRepo, boundTo, _))
+                  .map(repository => Described(repository.id, repository.visibility))
+              )
         }
-      case RequestIdentity.Human(human) => pushable(env, human, org, name).map(_.visibility)
-      case RequestIdentity.Anonymous    => IO.raiseError(NoCredential)
+      case RequestIdentity.Human(human) =>
+        pushable(env, human, org, name).map(repository =>
+          Described(repository.id, repository.visibility)
+        )
+      case RequestIdentity.Anonymous => IO.raiseError(NoCredential)
     }
   }
 
-  /** [[authorizeUpload]]'s authorization alone, for an upload that already has its repo. */
+  /** An upload token is an operator's word that its holder may upload for one repository.
+    * If GHE now serves a different repository under that one's name, the token does not
+    * cover it: the name changed hands, the operator's decision did not (ADR 0023).
+    */
+  private def sameRepository(
+      expectedRepo: String,
+      boundTo: Option[GheRepoId],
+      described: GheRepository
+  ): IO[Unit] =
+    IO.raiseWhen(boundTo.exists(_ != described.id))(
+      GraphQLError(
+        s"not authorized to upload for $expectedRepo: this upload token is for the repository " +
+          "that used to have that name. Register the repository and issue a token for it."
+      )
+    )
+
+  /** [[authorizeUpload]]'s authorization alone, for an upload that already has its repo:
+    * the credential must be for the repository in that row, by GHE's id where the row has
+    * one, so that a name changing hands does not pass a job on with it.
+    */
   private def authorizeUploader(
       env: Env,
       identity: RequestIdentity,
       repoId: RepoId,
-      expectedRepo: String
-  ): IO[Unit] =
+      expectedRepo: String,
+      gheId: Option[GheRepoId]
+  ): IO[Unit] = {
+    def same(id: GheRepoId): IO[Unit] =
+      IO.raiseWhen(gheId.exists(_ != id))(
+        GraphQLError(s"not authorized for $expectedRepo: it is no longer that repository")
+      )
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.validate(token, expectedRepo).flatMap {
-          case Right(_)   => IO.unit
-          case Left(oidc) =>
+          case Right(claims) => same(claims.repositoryId)
+          case Left(oidc)    =>
             env.resources.pool.use(verifyUploadToken(_, token, repoId, expectedRepo, oidc))
         }
       case RequestIdentity.Human(human) =>
         expectedRepo.split('/') match {
-          case Array(org, name) => pushable(env, human, org, name).void
+          case Array(org, name) => pushable(env, human, org, name).flatMap(r => same(r.id))
           case _                => IO.raiseError(GraphQLError(s"not a repository: $expectedRepo"))
         }
       case RequestIdentity.Anonymous => IO.raiseError(NoCredential)
     }
+  }
 
   private val NoCredential: GraphQLError =
     GraphQLError(
@@ -258,18 +297,18 @@ object IngestResolver {
       ).as(repository)
     }
 
-  /** An upload token's visibility, from GHE as `gheToken` sees the repository. The token
-    * goes in GHE's `Authorization` header and nowhere else: not stored, not logged, not in
-    * an error.
+  /** An upload token's repository, as GHE describes it to `gheToken`. The token goes in
+    * GHE's `Authorization` header and nowhere else: not stored, not logged, not in an
+    * error.
     */
-  private def visibilityFromGhe(
+  private def describedWith(
       env: Env,
       gheToken: Option[String],
       org: String,
       name: String
-  ): IO[Visibility] =
+  ): IO[GheRepository] =
     gheToken match {
-      case Some(token) => described(env, token, org, name).map(_.visibility)
+      case Some(token) => described(env, token, org, name)
       case None        =>
         IO.raiseError(
           GraphQLError(
@@ -336,7 +375,8 @@ object IngestResolver {
       repoId: RepoId,
       repoOrg: String,
       repoName: String,
-      repoVisibility: Visibility
+      repoVisibility: Visibility,
+      repoGheId: Option[GheRepoId]
   )
 
   private def loadJob(viewer: ViewerContext, env: Env, rawId: String): IO[Option[IngestJob]] =
@@ -348,16 +388,16 @@ object IngestResolver {
           case None      => IO.pure(None)
           case Some(row) =>
             identity match {
-              case RequestIdentity.Human(_) =>
+              case human: RequestIdentity.Human =>
                 IO.pure(
                   Option.when(viewer.access.allows(row.repoId, row.repoVisibility))(
-                    toJob(row, env)
+                    toJob(row, env, human)
                   )
                 )
               case bearer: RequestIdentity.Bearer =>
                 val expected = s"${row.repoOrg}/${row.repoName}"
-                authorizeUploader(env, bearer, row.repoId, expected).attempt.map {
-                  case Right(_) => Some(toJob(row, env))
+                authorizeUploader(env, bearer, row.repoId, expected, row.repoGheId).attempt.map {
+                  case Right(_) => Some(toJob(row, env, bearer))
                   case Left(_)  => None
                 }
               case RequestIdentity.Anonymous => IO.pure(None)
@@ -368,16 +408,22 @@ object IngestResolver {
   private def loadJobRow(session: skunk.Session[IO], id: IngestJobId): IO[Option[JobRow]] =
     session.option(Statements.byId)(id)
 
-  /** The job's snapshot is in the job's repository, so whoever may read the job may read
-    * the snapshot: neither caller of this needs a second check.
+  /** The job as `identity` may see it. Both callers have already decided that it may see the
+    * job at all.
+    *
+    * A human who may read the job may read its repository, so gets the snapshot the job
+    * produced. A bearer never does (ADR 0020): an upload credential says its holder may
+    * replace a repository's index, not read it, and a snapshot leads to every file in it.
+    * `horizon upload --wait` needs the job's progress and nothing else.
     */
-  private def toJob(row: JobRow, env: Env): IngestJob =
+  private def toJob(row: JobRow, env: Env, identity: RequestIdentity): IngestJob =
     IngestJob(
       id = row.id.value.toString,
       status = Mappings.jobStatus(row.status),
-      snapshot = row.snapshotId.fold(ZQuery.succeed(Option.empty[Snapshot]))(
-        snapshotOf(_, row.repoId, env)
-      ),
+      snapshot = (identity, row.snapshotId) match {
+        case (RequestIdentity.Human(_), Some(snapshotId)) => snapshotOf(snapshotId, row.repoId, env)
+        case _                                            => ZQuery.succeed(Option.empty[Snapshot])
+      },
       documentsIngested = row.documentsIngested,
       attempts = row.attempts,
       lastError = row.lastError,
@@ -435,14 +481,19 @@ object IngestResolver {
       })
 
   private object Statements {
-    val findRepoId: skunk.Query[(String, String), RepoId] =
-      sql"""SELECT id FROM repo
+
+    /** The row an upload token is checked against, with the GHE repository it is, if an
+      * upload has said.
+      */
+    val findRepo: skunk.Query[(String, String), (RepoId, Option[GheRepoId])] =
+      sql"""SELECT id, ghe_repo_id FROM repo
              WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""
-        .query(Codecs.repoId)
+        .query(Codecs.repoId *: Codecs.gheRepoId.opt)
 
     private val jobDecoder: skunk.Decoder[JobRow] =
       (Codecs.ingestJobId *: Codecs.jobStatus *: Codecs.snapshotId.opt *: int4 *: int4 *: text.opt *:
-        Codecs.instant *: Codecs.instant *: Codecs.repoId *: text *: text *: Codecs.visibility)
+        Codecs.instant *: Codecs.instant *: Codecs.repoId *: text *: text *: Codecs.visibility *:
+        Codecs.gheRepoId.opt)
         .map {
           case (
                 id,
@@ -456,7 +507,8 @@ object IngestResolver {
                 repoId,
                 org,
                 name,
-                visibility
+                visibility,
+                gheId
               ) =>
             JobRow(
               id,
@@ -470,13 +522,15 @@ object IngestResolver {
               repoId,
               org,
               name,
-              visibility
+              visibility,
+              gheId
             )
         }
 
     val byId: skunk.Query[IngestJobId, JobRow] =
       sql"""SELECT j.id, j.status, j.snapshot_id, j.documents_ingested, j.attempts, j.last_error,
-                   j.created_at, j.updated_at, r.id, r.ghe_org, r.ghe_name, r.visibility
+                   j.created_at, j.updated_at, r.id, r.ghe_org, r.ghe_name, r.visibility,
+                   r.ghe_repo_id
               FROM ingest_job j
               JOIN index_upload iu ON iu.id = j.upload_id
               JOIN repo r ON r.id = iu.repo_id

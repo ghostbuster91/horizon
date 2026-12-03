@@ -45,7 +45,7 @@ devShell; config is `HORIZON_*` env vars, listed in the README):
 
 ```sh
 sbt "cli/run worker"   # runs migrations, provisions the S3 bucket — start it before the api
-sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /login, /callback, /healthz, /readyz
+sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /login, /callback, /healthz, /readyz, /webhooks/ghe
 sbt "cli/run repo register --repo org/name"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"
@@ -139,7 +139,9 @@ scip  →  scipIndex  →  occurrenceBlob
   (`LoginFlow`, `UserSessions`), Actions OIDC JWT validation against a cached JWKS
   (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions
   CI (`UploadTokens`). `GheOAuthConfig` keeps the OAuth host and the REST `apiBase`
-  separate: GHE serves both off one host (`/api/v3`), github.com splits them.
+  separate: GHE serves both off one host (`/api/v3`), github.com splits them. Also GHE's
+  webhook deliveries (`GheWebhook`, ADR 0021). Every session lasts
+  `UserSessions.Lifetime`, 24 hours (ADR 0022).
   The retained GHE token is sealed by `TokenCipher` (ADR 0024): data keys live wrapped in
   `session_cipher_key` and are unwrapped by a master (`KeyWrapping`: AWS KMS, or the
   environment key), `CipherKeys` is the keyring a running process reloads, and every
@@ -277,12 +279,21 @@ check `/readyz` against a real `cli/run api` when touching startup.
   `auth.DeviceFlow`). Its handle is GHE's device code sealed with the session cipher, so
   no pending-login state is stored. Ad-hoc queries are allowed
   only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
-  must be a persisted query, and CI may only call the ingest root fields.
+  must be a persisted query, and CI may only call the ingest root fields. A bearer gets a
+  job's progress and never `IngestJob.snapshot`, which leads to file contents (ADR 0020).
 - **ACL filtering happens in SQL**, counts included (spec §5 "leak vector"), through
   `RepoAccess.visible(alias)` with the request's `RepoAccess` as a parameter (ADR 0013).
   `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's
   `/user/repos` cached per user in `auth.RepoGrants`, failing closed. Every new statement
   over repo data must use the fragment, and every `DataSource` request carries `access`.
+- **`repo.visibility` has two kinds of writer** (ADR 0018, 0021): an upload's handshake
+  (`SnapshotWriter.upsertRepo`), which records GHE's answer either way, and GHE's webhook
+  (`ingest.RepoVisibility`), which can only hide. Ingest must not write it
+  (`resolveRepo`), and nothing else may make a repository more visible.
+- **A `repo` row's identity is `ghe_repo_id`, GHE's own id, not `org/name`** (ADR 0023,
+  `ingest.RepoIdentity`). Find a row for something GHE said by that id first; grant a
+  private row with `GheGrants.covers`, never by comparing names; only an upload gives a
+  row its id. A row without one (registered, or older than V8) is still known by name.
 - Unhandled route errors are logged by `ErrorAction` in `Main.serve`; ember itself logs
   nothing through our SLF4J config.
 

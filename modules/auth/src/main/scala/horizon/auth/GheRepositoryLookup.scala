@@ -6,15 +6,22 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.{Status, Uri}
 
-import horizon.db.Visibility
+import horizon.db.{GheRepoId, Visibility}
 
 /** One repository as GHE describes it to the owner of an access token.
   *
-  * `canPush` is false when GHE does not say: it reports `permissions` for a user's token,
-  * but not for a GitHub App installation token, which is what a Jenkins-style CI usually
-  * holds. Only a human upload's authorization reads it (ADR 0018).
+  * `id` is GHE's own, which a rename does not change and a new repository under the same
+  * name does not share (ADR 0023). `canPush` is false when GHE does not say: it reports
+  * `permissions` for a user's token, but not for a GitHub App installation token, which is
+  * what a Jenkins-style CI usually holds. Only a human upload's authorization reads it
+  * (ADR 0018).
   */
-final case class GheRepository(fullName: String, visibility: Visibility, canPush: Boolean)
+final case class GheRepository(
+    id: GheRepoId,
+    fullName: String,
+    visibility: Visibility,
+    canPush: Boolean
+)
 
 /** GHE's answer, for one repository, to "how visible is it, and may this token's owner push
   * to it" — asked with the uploader's own token, since Horizon holds no GHE credential of
@@ -70,13 +77,14 @@ object GheRepositoryLookup {
         }
     }
 
-  /** `visibility` where GHE reports it; otherwise only `private`, which an older GHE also
-    * sets on an `internal` repository, so its absence reads as the more hidden answer.
+  /** How visible a repository object from GHE says it is, in a REST answer and in a webhook
+    * delivery alike: `visibility` where GHE reports it; otherwise only `private`, which an
+    * older GHE also sets on an `internal` repository, so its absence reads as the more
+    * hidden answer.
     */
-  private val repository: Decoder[GheRepository] =
+  private[auth] val visibility: Decoder[Visibility] =
     Decoder.instance { cursor =>
       for {
-        fullName   <- cursor.get[String]("full_name")
         reported   <- cursor.get[Option[String]]("visibility")
         isPrivate  <- cursor.get[Option[Boolean]]("private")
         visibility <- reported match {
@@ -91,7 +99,16 @@ object GheRepositoryLookup {
                             else Visibility.Private
                           )
                       }
-        canPush <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
-      } yield GheRepository(fullName, visibility, canPush.contains(true))
+      } yield visibility
+    }
+
+  private val repository: Decoder[GheRepository] =
+    Decoder.instance { cursor =>
+      for {
+        id       <- cursor.get[Long]("id")
+        fullName <- cursor.get[String]("full_name")
+        visible  <- cursor.as(using visibility)
+        canPush  <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
+      } yield GheRepository(GheRepoId(id), fullName, visible, canPush.contains(true))
     }
 }

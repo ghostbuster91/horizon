@@ -9,7 +9,7 @@ import zio.{Task, TaskLayer, ZIO, ZLayer}
 
 import horizon.api.{AppResources, Bridge, RepoAccess, RequestIdentity, ViewerContext}
 import horizon.auth.{AuthenticatedSession, SessionToken, UserSessions}
-import horizon.db.Codecs
+import horizon.db.{Codecs, GheRepoId}
 import horizon.scip.RepoId
 
 /** Builds [[ViewerContext]] from one incoming request — the one thing
@@ -25,9 +25,11 @@ import horizon.scip.RepoId
   *
   * Only a human gets `internal` and private repositories in its [[RepoAccess]] (ADR
   * 0015): every internal one, and those of Horizon's private repositories the viewer's
-  * GHE grants name. With no private repository indexed, GHE is not asked at all. Anonymous
-  * callers and CI bearers see public repositories only; a CI bearer reads its own uploads
-  * through `IngestResolver`, which checks the bearer against the repository instead.
+  * GHE grants cover, by GHE's own id for the repository where the row has one and by name
+  * where it does not yet (ADR 0023). With no private repository indexed, GHE is not asked
+  * at all. Anonymous
+  * callers and CI bearers see public repositories only; a CI bearer reads its own upload's
+  * job through `IngestResolver`, which checks the bearer against the repository instead.
   */
 object ViewerLayer {
 
@@ -75,14 +77,15 @@ object ViewerLayer {
       else
         resources.repoGrants.readablePrivate(session.userId, session.accessToken).map { granted =>
           RepoAccess.signedIn(repos.collect {
-            case (id, fullName) if granted(fullName) => id
+            case (id, gheId, fullName) if granted.covers(gheId, fullName) => id
           }.toSet)
         }
     }
 
   private object Statements {
-    val privateRepos: skunk.Query[skunk.Void, (RepoId, String)] =
-      sql"""SELECT id, lower(ghe_org || '/' || ghe_name) FROM repo
-             WHERE visibility = 'private'""".query(Codecs.repoId *: text)
+    val privateRepos: skunk.Query[skunk.Void, (RepoId, Option[GheRepoId], String)] =
+      sql"""SELECT id, ghe_repo_id, lower(ghe_org || '/' || ghe_name) FROM repo
+             WHERE visibility = 'private'"""
+        .query(Codecs.repoId *: Codecs.gheRepoId.opt *: text)
   }
 }

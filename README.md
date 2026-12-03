@@ -149,7 +149,7 @@ cleanly, so a CI retry does no harm.
 ([ADR 0010](docs/adr/0010-lsp-server.md)).
 
 ```sh
-horizon login --url https://horizon.example.com   # GHE device flow; once per machine
+horizon login --url https://horizon.example.com   # GHE device flow; the login lasts 24 hours
 horizon lsp                                       # what the editor runs
 horizon logout --url https://horizon.example.com  # revokes the session
 ```
@@ -233,12 +233,26 @@ tokens see `public` repositories only, so `horizon lsp` and `horizon mcp` need
 `horizon login` first.
 Horizon asks GHE (`/user/repos`) as that user and caches the answer for 5 minutes, so a
 revoked grant can stay visible that long. If GHE can't be reached, private repositories
-are hidden. CI tokens see only the jobs of the repository they upload for.
+are hidden. CI tokens see only the jobs of the repository they upload for, and only their
+progress: not the snapshot, and so none of its files (ADR 0020).
+
+A login lasts 24 hours, in the browser and for `horizon login` alike (ADR 0022). Horizon
+does not ask GHE about a session again while it lives, so someone removed from GHE keeps
+its `internal` repositories for at most that long.
 
 Horizon records a repository's visibility as GHE reports it, on every upload: from the
 Actions OIDC token's `repository_visibility` claim, or by asking GHE with the uploader's
 GHE token or login session. The uploader cannot set it (ADR 0018). `horizon repo register`
 creates a repository as `private` until its first upload.
+
+Between uploads, [GHE's webhook](#ghe-webhook) keeps that from going stale: a repository
+made private or deleted on GHE is hidden at once (ADR 0021), and one renamed or moved to
+another owner keeps everything Horizon indexed for it, under its new name (ADR 0023).
+
+Horizon knows a repository by GHE's own id for it, which every upload brings, not by its
+name. So a rename loses nothing, and a new repository created under a name an old one gave
+up starts empty: the old one's snapshots are hidden, not inherited. A private repository is
+shown to whoever GHE grants *that repository*, whatever it is called now.
 
 ## Deployment
 
@@ -293,6 +307,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GHE_OIDC_ISSUER`, `HORIZON_GHE_OIDC_JWKS_URI` | `api` | required; see [Actions OIDC](#actions-oidc) |
 | `HORIZON_GHE_OIDC_AUDIENCE` | `api` | `horizon`, what `horizon upload --oidc-audience` asks for by default |
 | `HORIZON_GHE_API_BASE` | `api` | `$HORIZON_GHE_HOST/api/v3`; set `https://api.github.com` for github.com |
+| `HORIZON_GHE_WEBHOOK_SECRET` | `api` | unset: no webhook endpoint. The secret of the [GHE webhook](#ghe-webhook) |
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_WORKER_MAX_ATTEMPTS`, `HORIZON_WORKER_MIN_POLL_INTERVAL`, `HORIZON_WORKER_MAX_POLL_INTERVAL` | `worker` | `5`, `2s`, `30s` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
@@ -312,8 +327,8 @@ signed by a key from `HORIZON_GHE_OIDC_JWKS_URI`:
 
 The issuer's `/.well-known/openid-configuration` names its `jwks_uri`. To see what your GHE
 actually puts in a token, run this once from any repository; `iss` is the issuer to set,
-and `repository_visibility` must be present, since Horizon records it as the repository's
-visibility and refuses a token without it:
+and `repository_visibility` and `repository_id` must be present, since Horizon records
+them as the repository's visibility and identity and refuses a token without either:
 
 ```yaml
 on: workflow_dispatch
@@ -327,7 +342,7 @@ jobs:
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=horizon" | jq -r .value)
           payload=$(echo "$token" | cut -d. -f2 | tr '_-' '/+')
           while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
-          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_visibility}'
+          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_id, repository_visibility}'
 ```
 
 It prints the token's claims, not the token.
@@ -353,9 +368,38 @@ horizon session-key retire --id 1   # delete a key: every session sealed under i
 
 These read the same `HORIZON_DB_*` and `HORIZON_SESSION_CIPHER_*` as the api. A rotation or
 a retirement reaches every running api within 5 minutes, with no restart. A key is no
-longer in use once the last session sealed under it has expired, one session lifetime after
-the rotation that replaced it. Changing the master key itself (another KMS key, or the same
-one under another name) signs everyone out.
+longer in use once the last session sealed under it has expired, 24 hours after the
+rotation that replaced it. Changing the master key itself (another KMS key, or the same one
+under another name) signs everyone out.
+
+### GHE webhook
+
+A repository's visibility is recorded when it uploads. The webhook is what tells Horizon
+about a change in between: without it, a repository made private on GHE stays visible in
+Horizon until its next upload, which for one that has stopped building is never.
+
+1. Choose a secret and set it as `HORIZON_GHE_WEBHOOK_SECRET` on the `api`.
+2. In GHE, add a webhook: on GHE Server a global one (*Site admin → Hooks*) covers every
+   organization; otherwise one per organization.
+   - Payload URL: `https://<horizon>/webhooks/ghe`
+   - Content type: `application/json`
+   - Secret: the same secret
+   - Events: *Repositories* (the `repository` event) is all Horizon reads
+3. GHE sends a `ping`; the delivery should show a `200`.
+
+A delivery does three things to the repository it names, found by GHE's id for it: one
+GHE made more private is tightened to match, one GHE deleted is hidden, and one GHE renamed
+or transferred takes its new name, keeping its history. It never makes a repository more
+visible and never changes who may read a private one, so replaying an old delivery, or
+forging one with a stolen secret, can at worst hide a repository or mislabel it until its
+next upload. Deliveries without a valid `X-Hub-Signature-256` get a `403`.
+
+A repository that has not uploaded since Horizon began recording ids is known by name
+only: for it, a rename or transfer hides the old name, as there is nothing to follow it by.
+
+GHE does not retry a failed delivery by itself. One lost while Horizon was down leaves
+that repository as it was until its next upload; redeliver it from the webhook's *Recent
+Deliveries* in GHE.
 
 ### On AWS
 
@@ -443,7 +487,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | `modules/object-store` | Occurrence blobs and raw uploads over S3 (tested against a real Garage), including presigned PUTs and bucket lifecycle provisioning *(spec §3, §6)* |
 | `modules/ingest` | Streaming snapshot ingest, Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, stale-job reaper, and `SnapshotGc` *(spec §4)* |
 | `modules/resolution` | Definition resolution (local → sentinel stop → exact `symbol_hash` → approximate `symbol_key` ranked by `VersionOrder` → ACL predicate) *(spec §2)* |
-| `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, and Argon2id scoped upload tokens *(spec §5)* |
+| `modules/auth` | GHE OAuth + PKCE + AES-256-GCM sessions, GHE Actions OIDC JWKS verification, Argon2id scoped upload tokens, and GHE webhook signatures *(spec §5)* |
 | `modules/api-queries` | The GraphQL documents `horizon lsp` and `horizon mcp` send by hash. The api registers them and checks them against the schema *(ADR 0010, 0011)* |
 | `modules/api-client` | The client side of the API: persisted-query requests, the stored `hzs_` session, and the user's checkout read with JGit *(ADR 0010, 0011)* |
 | `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |

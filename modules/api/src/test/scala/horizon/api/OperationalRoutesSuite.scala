@@ -205,6 +205,50 @@ object OperationalRoutesSuite extends SimpleIOSuite {
     }
   }
 
+  test("a browser login's session cookie lasts as long as the session: a day") {
+    import horizon.api.http.ViewerLayer
+    import horizon.auth.{GheOAuth, GheOAuthError, GheTokenResponse, GheViewer, UserSessions}
+
+    val ghe = new GheOAuth[IO] {
+      def authorizeUrl(state: String, challenge: String): Uri =
+        Uri.unsafeFromString("https://ghe.example.com/authorize").withQueryParam("state", state)
+      def exchangeCode(
+          code: String,
+          verifier: String
+      ): IO[Either[GheOAuthError, GheTokenResponse]] =
+        IO.pure(Right(GheTokenResponse("ghu_cookie", "bearer", "repo")))
+      def fetchViewer(accessToken: String): IO[GheViewer] =
+        IO.pure(GheViewer(9101L, "cookie-user"))
+    }
+
+    harness.withResources { resources =>
+      val routes = LoginRoutes.routes(resources.copy(gheOAuth = ghe)).orNotFound
+      for {
+        login <- runZio(routes.run(Request[Task](Method.GET, Uri.unsafeFromString("/login"))))
+        state  = login.cookies
+                  .find(_.name == LoginRoutes.OAuthStateCookieName)
+                  .map(_.content)
+                  .getOrElse("")
+        callback <- runZio(
+                      routes.run(
+                        Request[Task](
+                          Method.GET,
+                          Uri
+                            .unsafeFromString("/callback")
+                            .withQueryParam("state", state)
+                            .withQueryParam("code", "the-code")
+                        ).addCookie(LoginRoutes.OAuthStateCookieName, state)
+                      )
+                    )
+        session = callback.cookies.find(_.name == ViewerLayer.SessionCookieName)
+      } yield expect.all(
+        callback.status == Status.TemporaryRedirect,
+        session.flatMap(_.maxAge) == Some(UserSessions.Lifetime.toSeconds),
+        UserSessions.Lifetime.toSeconds == 86400L
+      )
+    }
+  }
+
   test("an hzs_ bearer is the human whose session it is; logging out with it revokes it") {
     import scala.concurrent.duration.*
     import horizon.auth.{AppUsers, UserSessions}

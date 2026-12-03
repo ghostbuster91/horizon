@@ -1,7 +1,8 @@
 # 0010: An LSP server over the Horizon API (`horizon lsp`)
 
 - **Status**: Accepted; the protocol library (Langoustine) is superseded by
-  [0012](0012-lsp-on-lsp-smithy.md)
+  [0012](0012-lsp-on-lsp-smithy.md), and the device session's longer lifetime by
+  [0022](0022-sessions-last-24-hours.md)
 
 ## Context
 

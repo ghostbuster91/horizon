@@ -1,6 +1,7 @@
 package horizon.api
 
 import java.net.URI
+import java.time.Instant
 
 import caliban.GraphQLRequest
 import cats.effect.unsafe.IORuntime
@@ -9,7 +10,7 @@ import cats.syntax.all.*
 import io.circe.{ACursor, Decoder}
 import zio.{Runtime, Unsafe, ZEnvironment, ZIO}
 
-import horizon.auth.UploadTokens
+import horizon.auth.{AuthenticatedSession, UploadTokens, UserId}
 import horizon.db.Visibility
 import horizon.ingest.IngestWorker
 
@@ -25,9 +26,15 @@ object CrossRepoIngest {
   private given IORuntime = IORuntime.global
 
   /** What the shared ingest left behind: how many jobs the worker claimed, and what
-    * `ingestJob` reported for each upload afterwards.
+    * `ingestJob` reported for each upload afterwards, to a human who may read the
+    * repository (`jobs`) and to the upload token that made the upload (`jobsAsUploader`).
     */
-  final case class Ingested(harness: ApiHarness, claimed: Int, jobs: List[(RepoFixture, Job)])
+  final case class Ingested(
+      harness: ApiHarness,
+      claimed: Int,
+      jobs: List[(RepoFixture, Job)],
+      jobsAsUploader: List[(RepoFixture, Job)]
+  )
 
   final case class Job(status: String, documentsIngested: Int, snapshot: Option[JobSnapshot])
       derives Decoder
@@ -48,21 +55,28 @@ object CrossRepoIngest {
       // One scoped upload token for all four repos: spec §5's non-Actions fallback, which
       // the OIDC-less test environment needs, and which `createIndexUpload` checks against
       // the repository each mutation names.
-      issued   <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
-      ci        = ViewerContext(RequestIdentity.Bearer(issued._2), RepoAccess.publicOnly)
-      queued   <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
-      worker    = IngestWorker.instance(env.resources.pool, harness.objects, "cross-repo-e2e")
-      claimed  <- drain(worker, 0)
-      finished <-
-        queued.traverse { (repo, jobId) =>
-          graphql[Job](
-            env,
-            ci,
-            s"""{ ingestJob(id: "$jobId") { status documentsIngested snapshot { commitSha } } }""",
-            "ingestJob"
-          ).tupleLeft(repo)
-        }
-    } yield Ingested(harness, claimed, finished)
+      issued     <- env.resources.pool.use(UploadTokens.sql(_).issue("cross-repo-e2e", repoIds, None))
+      ci          = ViewerContext(RequestIdentity.Bearer(issued._2), RepoAccess.publicOnly)
+      queued     <- repos.traverse(repo => upload(harness, env, ci, repo).tupleLeft(repo))
+      worker      = IngestWorker.instance(env.resources.pool, harness.objects, "cross-repo-e2e")
+      claimed    <- drain(worker, 0)
+      finished   <- queued.traverse((repo, jobId) => job(env, reader, jobId).tupleLeft(repo))
+      asUploader <- queued.traverse((repo, jobId) => job(env, ci, jobId).tupleLeft(repo))
+    } yield Ingested(harness, claimed, finished, asUploader)
+
+  /** A signed-in human with no private grants: the fixture repositories are internal. */
+  private val reader: ViewerContext = ViewerContext(
+    RequestIdentity.Human(AuthenticatedSession(UserId(1L), "octocat", "token", Nil, Instant.MAX)),
+    RepoAccess.signedIn(Set.empty)
+  )
+
+  private def job(env: Env, viewer: ViewerContext, jobId: String): IO[Job] =
+    graphql[Job](
+      env,
+      viewer,
+      s"""{ ingestJob(id: "$jobId") { status documentsIngested snapshot { commitSha } } }""",
+      "ingestJob"
+    )
 
   private def upload(
       harness: ApiHarness,
