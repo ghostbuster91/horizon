@@ -36,38 +36,48 @@ object AgentServer {
       |both ends. A location's `commit` is the indexed commit it belongs to: pass it as
       |`revision` to read_file to read the code around it.""".stripMargin
 
-  /** The tools as an MCP server, answering from the checkout containing the working
-    * directory when there is one: the directory an agent starts its MCP servers in is the
-    * project it works on. stdout may be the protocol, so the note about it goes to stderr.
+  /** The checkout containing the working directory, when there is one: the directory an
+    * agent starts its MCP servers in is the project it works on.
     */
-  def server(graphql: GraphQLClient[IO], version: String): IO[McpServerApi[IO]] =
-    IO.blocking(Paths.get("").toAbsolutePath.normalize).flatMap(Checkout.discover).flatMap {
-      checkout =>
-        checkout.traverse_(local =>
-          Console[IO]
-            .errorln(s"horizon mcp: answering for ${local.repository.render} from this checkout")
-        ) *>
-          IO.fromEither(
-            McpServer
-              .instance(
-                AgentTools.instance(graphql, checkout),
-                ServerInfo("horizon", version, Some(Instructions))
-              )(using HorizonTools)
-              .left
-              .map(IllegalStateException(_))
-          )
+  private val checkout: IO[Option[Checkout[IO]]] =
+    IO.blocking(Paths.get("").toAbsolutePath.normalize).flatMap(Checkout.discover)
+
+  private def server(
+      graphql: GraphQLClient[IO],
+      version: String,
+      checkout: Option[Checkout[IO]]
+  ): IO[McpServerApi[IO]] =
+    IO.fromEither(
+      McpServer
+        .instance(
+          AgentTools.instance(graphql, checkout),
+          ServerInfo("horizon", version, Some(Instructions))
+        )(using HorizonTools)
+        .left
+        .map(IllegalStateException(_))
+    )
+
+  /** `horizon mcp`: the tools over MCP's stdio transport. stdout is the protocol, so the
+    * note about which checkout it answers for goes to stderr: nobody reads a stdio server's
+    * output, so this is how a person setting it up sees what it picked.
+    */
+  def run(graphql: GraphQLClient[IO], version: String): IO[Unit] =
+    checkout.flatMap { local =>
+      local.traverse_(c =>
+        Console[IO].errorln(s"horizon mcp: answering for ${c.repository.render} from this checkout")
+      ) *> server(graphql, version, local).flatMap(McpStdio.serve)
     }
 
-  /** `horizon mcp`: [[server]] over MCP's stdio transport. */
-  def run(graphql: GraphQLClient[IO], version: String): IO[Unit] =
-    server(graphql, version).flatMap(McpStdio.serve)
-
-  /** `horizon mcp <tool>`: one call, as an agent would make it. */
+  /** `horizon mcp <tool>`: one call, as an agent would make it, from the same checkout but
+    * without the note: the caller sees the answer, and asked for nothing else.
+    */
   def call(
       graphql: GraphQLClient[IO],
       version: String,
       tool: String,
       arguments: Document
   ): IO[CallToolResult] =
-    server(graphql, version).flatMap(_.callTool(tool, Some(arguments), None, None))
+    checkout
+      .flatMap(server(graphql, version, _))
+      .flatMap(_.callTool(tool, Some(arguments), None, None))
 }

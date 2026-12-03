@@ -41,17 +41,17 @@ object Main
     }
 
   private def runCommand(command: CliCommand): IO[ExitCode] = command match {
-    case CliCommand.Api                 => horizon.api.Main.serve(runtime)
-    case CliCommand.Worker              => horizon.ingest.Main.run(Nil)
-    case CliCommand.Upload(options)     => runUpload(options)
-    case CliCommand.RegisterRepo(opts)  => runRegisterRepo(opts)
-    case CliCommand.IssueToken(options) => runIssueToken(options)
-    case CliCommand.ListTokens          => runListTokens
-    case CliCommand.RevokeToken(id)     => runRevokeToken(id)
-    case CliCommand.Login(url)          => EditorCommands.login(url)
-    case CliCommand.Logout(url)         => EditorCommands.logout(url)
-    case CliCommand.Lsp(url)            => EditorCommands.lsp(url)
-    case CliCommand.Mcp(url)            => EditorCommands.mcp(url)
+    case CliCommand.Api                           => horizon.api.Main.serve(runtime)
+    case CliCommand.Worker                        => horizon.ingest.Main.run(Nil)
+    case CliCommand.Upload(options)               => runUpload(options)
+    case CliCommand.RegisterRepo(opts)            => runRegisterRepo(opts)
+    case CliCommand.IssueToken(options)           => runIssueToken(options)
+    case CliCommand.ListTokens                    => runListTokens
+    case CliCommand.RevokeToken(id)               => runRevokeToken(id)
+    case CliCommand.Login(url)                    => EditorCommands.login(url)
+    case CliCommand.Logout(url)                   => EditorCommands.logout(url)
+    case CliCommand.Lsp(url)                      => EditorCommands.lsp(url)
+    case CliCommand.Mcp(url)                      => EditorCommands.mcp(url)
     case CliCommand.McpCall(url, tool, arguments) =>
       EditorCommands.mcpCall(url, tool, arguments)
   }

@@ -41,8 +41,8 @@ object McpToolCommands {
     }
 
   def arguments(schema: ToolSchema): Opts[Document] = {
-    val props    = members(schema.properties)
-    val required = schema.required.getOrElse(Nil)
+    val props                   = members(schema.properties)
+    val required                = schema.required.getOrElse(Nil)
     val positional: Set[String] =
       if required.nonEmpty then required.toSet
       else props.headOption.filter((_, p) => scalar(p)).map(_._1).toSet
@@ -69,18 +69,25 @@ object McpToolCommands {
           .map(_.flatten)
           .map(children => if children.isEmpty then Nil else List(name -> Document.obj(children*)))
       case Some("boolean") =>
-        Opts.flag(flag, help).orFalse.map(set => if set then List(name -> Document.fromBoolean(true)) else Nil)
+        Opts
+          .flag(flag, help)
+          .orFalse
+          .map(set => if set then List(name -> Document.fromBoolean(true)) else Nil)
       case kind =>
-        val metavar = kind.getOrElse("json")
+        val metavar  = kind.getOrElse("json")
         val supplied =
           if positional then Opts.argument[String](kebab(name))
           else Opts.option[String](flag, help, metavar = metavar)
-        val value   = if required then supplied.map(Some(_)) else supplied.orNone
+        val value = if required then supplied.map(Some(_)) else supplied.orNone
         value.mapValidated(_.traverse(read(flag, kind, _)).map(_.map(name -> _).toList))
     }
   }
 
-  private def read(flag: String, kind: Option[String], raw: String): ValidatedNel[String, Document] =
+  private def read(
+      flag: String,
+      kind: Option[String],
+      raw: String
+  ): ValidatedNel[String, Document] =
     (kind match {
       case Some("string")  => Right(Document.fromString(raw))
       case Some("integer") =>
@@ -97,7 +104,8 @@ object McpToolCommands {
     val choices = field(prop, "enum").collect { case Document.DArray(values) =>
       values.collect { case Document.DString(s) => s }.mkString("One of: ", ", ", ".")
     }
-    val default = field(prop, "default").map(d => s"Default: ${Json.writeDocumentAsPrettyString(d)}.")
+    val default =
+      field(prop, "default").map(d => s"Default: ${Json.writeDocumentAsPrettyString(d)}.")
     List(text, choices, default).flatten.mkString(" ")
   }
 

@@ -335,7 +335,16 @@ object CliCommandsSuite extends SimpleIOSuite {
           )
         )
       ),
-      mcp("symbols_at", "acme/widgets", "src/A.java", "12", "--end-line", "14", "--url", "https://h")
+      mcp(
+        "symbols_at",
+        "acme/widgets",
+        "src/A.java",
+        "12",
+        "--end-line",
+        "14",
+        "--url",
+        "https://h"
+      )
     )
   }
 

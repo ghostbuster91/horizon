@@ -498,9 +498,7 @@ object McpEndToEndSuite extends IOSuite {
       LibGreet,
       "--exclude-repository",
       s"$Org/consumer"
-    ).map(out =>
-      expect.same(List(location(billing, billingMain, billingOldGreet)), out.locations)
-    )
+    ).map(out => expect.same(List(location(billing, billingMain, billingOldGreet)), out.locations))
   }
 
   test("the CLI's describe_symbol takes a position as flattened --at-* flags") { agents =>
@@ -519,15 +517,14 @@ object McpEndToEndSuite extends IOSuite {
     ).map(out => expect.same(SentinelFormat, out.symbol))
   }
 
-  test("the CLI's symbols_at takes its required members positionally, integers parsed") {
-    agents =>
-      val line = consumerGreet1.line + 1
-      fromCli[SymbolsAtOutput](
-        agents.human,
-        "symbols_at",
-        s"$Org/consumer",
-        appJava.path,
-        line.toString
-      ).map(out => expect(out.occurrences.exists(_.symbol == LibGreet), out.toString))
+  test("the CLI's symbols_at takes its required members positionally, integers parsed") { agents =>
+    val line = consumerGreet1.line + 1
+    fromCli[SymbolsAtOutput](
+      agents.human,
+      "symbols_at",
+      s"$Org/consumer",
+      appJava.path,
+      line.toString
+    ).map(out => expect(out.occurrences.exists(_.symbol == LibGreet), out.toString))
   }
 }

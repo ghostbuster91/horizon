@@ -7,11 +7,11 @@ import cats.effect.{ExitCode, IO, Resource}
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
+import modelcontextprotocol.ContentBlock
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.Authorization
-import modelcontextprotocol.ContentBlock
 import org.http4s.{AuthScheme, Credentials as HttpCredentials, Method, Request, Uri}
 import smithy4s.Document
 
@@ -151,7 +151,8 @@ object EditorCommands {
       AgentServer
         .call(GraphQLClient.instance(http, base, token), version, tool, arguments)
         .flatMap { result =>
-          val text = result.content.collect { case ContentBlock.TextCase(t) => t.text }.mkString("\n")
+          val text =
+            result.content.collect { case ContentBlock.TextCase(t) => t.text }.mkString("\n")
           if result.isError.contains(true) then
             Console[IO].errorln(s"horizon mcp $tool: $text").as(ExitCode.Error)
           else Console[IO].println(text).as(ExitCode.Success)
