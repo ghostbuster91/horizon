@@ -10,23 +10,31 @@ import org.http4s.{HttpRoutes, Request, Response}
 import org.slf4j.LoggerFactory
 import org.typelevel.ci.CIString
 import scodec.bits.ByteVector
+import skunk.Session
 import zio.Task
 import zio.interop.catz.*
 
 import horizon.api.{AppResources, Bridge}
 import horizon.auth.{GheRepositoryEvent, GheWebhook}
-import horizon.ingest.{RepoVisibility, VisibilityChange}
+import horizon.db.GheRepoId
+import horizon.ingest.{Followed, KnownRepo, RepoIdentity, RepoVisibility, VisibilityChange}
 
-/** GHE's `repository` webhook (ADR 0021): what keeps `repo.visibility` from going stale
-  * between uploads. `POST /webhooks/ghe`, mounted only when `HORIZON_GHE_WEBHOOK_SECRET` is
-  * set.
+/** GHE's `repository` webhook (ADR 0021, 0023): what keeps a `repo` row in step with its
+  * repository between uploads. `POST /webhooks/ghe`, mounted only when
+  * `HORIZON_GHE_WEBHOOK_SECRET` is set.
   *
   *   - A delivery is GHE's only if its `X-Hub-Signature-256` is the HMAC of the body under
   *     that secret. Anything else is refused before the body is parsed.
-  *   - A `repository` event can only hide: the repository it names is tightened to the
-  *     visibility GHE reports, never loosened, and a name GHE deleted, renamed or moved
-  *     away is hidden outright. A delivery is a signed body with no nonce, so whoever
-  *     captured one can send it again; replaying one that can only hide exposes nothing.
+  *   - A `repository` event is about the row with GHE's id for that repository. Its
+  *     visibility is tightened to what GHE reports, never loosened; it takes the name GHE
+  *     gives the repository now, if no other row has it; and it is hidden if GHE deleted
+  *     the repository.
+  *   - Nothing a delivery can do changes who reads a repository, except to hide it: a
+  *     private row is granted by GHE's id, not by the name it is filed under. A delivery is
+  *     a signed body with no nonce, so whoever captured one can send it again, and the
+  *     most that does is hide a repository or put an old name back until its next upload.
+  *   - A row no upload has given a GHE id yet is reached by name, and can only be hidden:
+  *     it cannot follow a repository it is not known to be.
   *   - Every other event is acknowledged and ignored.
   */
 object GheWebhookRoutes {
@@ -72,34 +80,84 @@ object GheWebhookRoutes {
           case Right(event) =>
             Bridge
               .task(record(resources, event))(using resources.ioRuntime)
-              .flatMap(changes => Ok(Json.obj("hidden" -> changes.map(_.repository).asJson)))
+              .flatMap(changes =>
+                Ok(
+                  Json.obj(
+                    "hidden"  -> changes.collect { case Change.Hidden(v) => v.repository }.asJson,
+                    "renamed" -> changes.collect { case Change.Renamed(from, to) =>
+                      Json.obj("from" -> from.asJson, "to" -> to.asJson)
+                    }.asJson
+                  )
+                )
+              )
         }
     }
 
-  /** Retired names first: after a rename the old row is hidden whether or not Horizon has
-    * the repository under its new name yet.
-    */
-  private def record(
-      resources: AppResources,
-      event: GheRepositoryEvent
-  ): IO[List[VisibilityChange]] =
+  private enum Change {
+    case Hidden(change: VisibilityChange)
+    case Renamed(from: String, to: String)
+  }
+
+  private def record(resources: AppResources, event: GheRepositoryEvent): IO[List[Change]] =
     resources.pool
       .use { session =>
-        val visibility = RepoVisibility.sql(session)
-        for {
-          retired  <- event.retired.traverse(name => visibility.hide(name.owner, name.name))
-          standing <- event.standing
-                        .flatTraverse((name, now) => visibility.tighten(name.owner, name.name, now))
-        } yield retired.flatten ++ standing.toList
+        event.id match {
+          case None        => byName(session, event)
+          case Some(gheId) =>
+            RepoIdentity.sql(session).find(gheId).flatMap {
+              case Some(row) => byId(session, gheId, row, event)
+              case None      => byName(session, event)
+            }
+        }
       }
-      .flatTap(
-        _.traverse_(change =>
-          IO(
-            logger.info(
-              s"GHE webhook repository.${event.action}: ${change.repository} " +
-                s"${change.from.wireName} -> ${change.to.wireName}"
-            )
-          )
-        )
-      )
+      .flatTap(_.traverse_(change => IO(logger.info(describe(event, change)))))
+
+  /** Horizon has the repository this delivery is about, by GHE's id (ADR 0023). */
+  private def byId(
+      session: Session[IO],
+      gheId: GheRepoId,
+      row: KnownRepo,
+      event: GheRepositoryEvent
+  ): IO[List[Change]] = {
+    val visibility                                                     = RepoVisibility.sql(session)
+    def hidden(change: IO[Option[VisibilityChange]]): IO[List[Change]] =
+      change.map(_.map(Change.Hidden(_)).toList)
+    if event.deleted then hidden(visibility.hideRow(row.id))
+    else
+      RepoIdentity
+        .sql(session)
+        .follow(gheId, event.repository.owner, event.repository.name)
+        .flatMap {
+          case Some(Followed.Renamed(_, from, to)) =>
+            hidden(visibility.tightenRow(row.id, event.visibility))
+              .map(Change.Renamed(from, to) :: _)
+          // GHE gives this repository a name another row holds. Which of the two is right
+          // is for an upload to say; until one does, this row is not shown under a name
+          // GHE no longer gives it.
+          case Some(Followed.NameTaken(_)) => hidden(visibility.hideRow(row.id))
+          case _                           => hidden(visibility.tightenRow(row.id, event.visibility))
+        }
+  }
+
+  /** No row has this delivery's GHE id, so it can only be about one that has none yet,
+    * found by name and only ever hidden (ADR 0021). Retired names first: after a rename
+    * the old row is hidden whether or not Horizon has the repository under its new name.
+    */
+  private def byName(session: Session[IO], event: GheRepositoryEvent): IO[List[Change]] = {
+    val visibility = RepoVisibility.sql(session)
+    for {
+      retired  <- event.retired.traverse(name => visibility.hide(name.owner, name.name))
+      standing <-
+        event.standing.flatTraverse((name, now) => visibility.tighten(name.owner, name.name, now))
+    } yield (retired.flatten ++ standing.toList).map(Change.Hidden(_))
+  }
+
+  private def describe(event: GheRepositoryEvent, change: Change): String =
+    change match {
+      case Change.Hidden(v) =>
+        s"GHE webhook repository.${event.action}: ${v.repository} " +
+          s"${v.from.wireName} -> ${v.to.wireName}"
+      case Change.Renamed(from, to) =>
+        s"GHE webhook repository.${event.action}: $from is now $to"
+    }
 }

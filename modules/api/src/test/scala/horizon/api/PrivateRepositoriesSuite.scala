@@ -13,8 +13,9 @@ import weaver.SimpleIOSuite
 import zio.{Runtime, Task, Unsafe}
 
 import horizon.api.http.ViewerLayer
-import horizon.auth.{AppUsers, AuthenticatedSession, RepoGrants, UserId, UserSessions}
-import horizon.db.{Rows, TestPostgres}
+import horizon.auth.{AppUsers, AuthenticatedSession, GheGrants, RepoGrants, UserId, UserSessions}
+import horizon.db.Jdbc.*
+import horizon.db.{GheRepoId, Rows, TestPostgres}
 import horizon.scip.RepoId
 
 /** Spec §5's non-public repositories, everywhere a repository can surface — by name, in
@@ -155,10 +156,13 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
 
   // ---- ViewerLayer: GHE's grants turned into RepoAccess ----
 
-  private final class Grants(answer: Set[String], calls: Ref[IO, Int]) extends RepoGrants[IO] {
-    def readablePrivate(user: UserId, accessToken: String): IO[Set[String]] =
+  private final class Grants(answer: GheGrants, calls: Ref[IO, Int]) extends RepoGrants[IO] {
+    def readablePrivate(user: UserId, accessToken: String): IO[GheGrants] =
       calls.update(_ + 1).as(answer)
   }
+
+  /** GHE granting repositories by name alone, which is all a row without a GHE id has. */
+  private def named(names: String*): GheGrants = GheGrants(Set.empty, names.toSet)
 
   private def viewerFor(resources: AppResources, bearer: String): IO[ViewerContext] =
     runZio(
@@ -186,7 +190,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
   test("a human's access is GHE's grants intersected with Horizon's private repositories") {
     for {
       calls  <- Ref.of[IO, Int](0)
-      grants  = Grants(Set("acme/secret", "acme/not-indexed"), calls)
+      grants  = Grants(named("acme/secret", "acme/not-indexed"), calls)
       viewer <- harness.resources.map(_.copy(repoGrants = grants)(using IORuntime.global)).use {
                   resources => signIn(resources, 4242L).flatMap(viewerFor(resources, _))
                 }
@@ -199,12 +203,36 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     )
   }
 
+  test("a private row that knows its GHE id is granted by that id, whatever name it is under") {
+    // `acme/other-secret` has been uploaded to since ids were recorded: it is GHE's 4242.
+    val _ = harness.database.withConnection(
+      _.exec("UPDATE repo SET ghe_repo_id = 4242 WHERE id = ?", otherSecretRepo.value)
+    )
+    def accessWith(grants: GheGrants, gheUser: Long): IO[RepoAccess] =
+      Ref.of[IO, Int](0).flatMap { calls =>
+        harness.resources
+          .map(_.copy(repoGrants = Grants(grants, calls))(using IORuntime.global))
+          .use(resources => signIn(resources, gheUser).flatMap(viewerFor(resources, _)))
+          .map(_.access)
+      }
+    for {
+      // Granted a repository of that name, but not that repository: a new one took the
+      // name, or the row was put under a name this viewer can read.
+      byNameOnly <- accessWith(GheGrants(Set(GheRepoId(1L)), Set("acme/other-secret")), 4401L)
+      // Granted that repository, which GHE now calls something else.
+      byId <- accessWith(GheGrants(Set(GheRepoId(4242L)), Set("acme/renamed-since")), 4402L)
+    } yield expect.all(
+      !byNameOnly.privateRepos.contains(otherSecretRepo),
+      byId.privateRepos.contains(otherSecretRepo)
+    )
+  }
+
   test("a CI bearer gets public repositories only, and GHE is not asked") {
     for {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         harness.resources
-          .map(_.copy(repoGrants = Grants(Set("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
           .use(viewerFor(_, "an-upload-token"))
       count <- calls.get
     } yield expect.all(viewer.access == RepoAccess.publicOnly, count == 0)
@@ -219,7 +247,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         empty.resources
-          .map(_.copy(repoGrants = Grants(Set("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
           .use(resources => signIn(resources, 4343L).flatMap(viewerFor(resources, _)))
       count <- calls.get
     } yield expect.all(
@@ -234,7 +262,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         harness.resources
-          .map(_.copy(repoGrants = Grants(Set("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
           .use(resources =>
             runZio(
               zio.ZIO.scoped(

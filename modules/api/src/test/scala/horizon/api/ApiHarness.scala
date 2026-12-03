@@ -10,6 +10,7 @@ import horizon.auth.{
   GheActionsOidc,
   GheActionsOidcConfig,
   GheDeviceAuth,
+  GheGrants,
   GheOAuth,
   GheOAuthConfig,
   GheRepository,
@@ -19,7 +20,7 @@ import horizon.auth.{
   TokenCipher,
   UserId
 }
-import horizon.db.{Rows, Sessions, TestPostgres, Visibility}
+import horizon.db.{GheRepoId, Rows, Sessions, TestPostgres, Visibility}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.RepoId
 
@@ -101,11 +102,19 @@ object ApiHarness {
           owner: String,
           name: String
       ): IO[Option[GheRepository]] =
-        IO.pure(Some(GheRepository(s"$owner/$name", visibility, canPush = true)))
+        IO.pure(
+          Some(GheRepository(gheIdOf(owner, name), s"$owner/$name", visibility, canPush = true))
+        )
     }
 
+  /** The id [[gheSaying]]'s GHE has for a repository: its own for every name, the same
+    * each time it is asked.
+    */
+  def gheIdOf(owner: String, name: String): GheRepoId =
+    GheRepoId(s"$owner/$name".toLowerCase.hashCode.toLong & 0x7fffffffL)
+
   private[api] object NoGrants extends RepoGrants[IO] {
-    override def readablePrivate(user: UserId, accessToken: String): IO[Set[String]] =
+    override def readablePrivate(user: UserId, accessToken: String): IO[GheGrants] =
       IO.raiseError(new UnsupportedOperationException("ApiHarness does not reach GHE"))
   }
 

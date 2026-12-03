@@ -5,7 +5,7 @@ import io.circe.syntax.*
 import scodec.bits.ByteVector
 import weaver.SimpleIOSuite
 
-import horizon.db.Visibility
+import horizon.db.{GheRepoId, Visibility}
 
 /** GHE's webhook deliveries (ADR 0021): which ones carry GHE's signature, and what a
   * `repository` event is read as.
@@ -45,6 +45,7 @@ object GheWebhookSuite extends SimpleIOSuite {
   ): Json =
     Json.obj(
       (List(
+        "id"        -> 1296269.asJson,
         "name"      -> name.asJson,
         "full_name" -> s"$owner/$name".asJson,
         "owner"     -> Json.obj("login" -> owner.asJson)
@@ -59,6 +60,7 @@ object GheWebhookSuite extends SimpleIOSuite {
   pureTest("privatized names the repository and GHE's visibility for it, and retires nothing") {
     val read = GheWebhook.repositoryEvent(event("privatized", repository()))
     expect.all(
+      read.map(_.id) == Right(Some(GheRepoId(1296269L))),
       read.map(_.repository) == Right(GheRepositoryName("acme", "widgets")),
       read.map(_.visibility) == Right(Visibility.Private),
       read.map(_.retired) == Right(Nil),

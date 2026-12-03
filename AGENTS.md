@@ -284,6 +284,10 @@ check `/readyz` against a real `cli/run api` when touching startup.
   (`SnapshotWriter.upsertRepo`), which records GHE's answer either way, and GHE's webhook
   (`ingest.RepoVisibility`), which can only hide. Ingest must not write it
   (`resolveRepo`), and nothing else may make a repository more visible.
+- **A `repo` row's identity is `ghe_repo_id`, GHE's own id, not `org/name`** (ADR 0023,
+  `ingest.RepoIdentity`). Find a row for something GHE said by that id first; grant a
+  private row with `GheGrants.covers`, never by comparing names; only an upload gives a
+  row its id. A row without one (registered, or older than V8) is still known by name.
 - Unhandled route errors are logged by `ErrorAction` in `Main.serve`; ember itself logs
   nothing through our SLF4J config.
 

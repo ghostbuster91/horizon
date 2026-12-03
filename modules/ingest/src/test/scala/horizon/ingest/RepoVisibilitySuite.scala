@@ -97,6 +97,47 @@ object RepoVisibilitySuite extends SimpleIOSuite {
     )
   }
 
+  test("a row found by GHE's id is tightened and hidden by row, never loosened") {
+    for {
+      harness <- seeded("visibility_by_row")()
+      row     <- session(harness)(
+               SnapshotWriter
+                 .sql(_, harness.objects)
+                 .upsertRepo(
+                   coordinates("widgets", Visibility.Internal).copy(gheId = Some(GheRepoId(74L)))
+                 )
+             )
+      looser    <- session(harness)(RepoVisibility.sql(_).tightenRow(row, Visibility.Public))
+      tightened <- session(harness)(RepoVisibility.sql(_).tightenRow(row, Visibility.Private))
+      again     <- session(harness)(RepoVisibility.sql(_).hideRow(row))
+      recorded  <- visibilityOf(harness, "widgets")
+    } yield expect.all(
+      looser.isEmpty,
+      tightened == Some(VisibilityChange("acme/widgets", Visibility.Internal, Visibility.Private)),
+      again.isEmpty,
+      recorded == "private"
+    )
+  }
+
+  test(
+    "a row that has a GHE id is not reached by name: a delivery naming it is about another repository"
+  ) {
+    for {
+      harness <- seeded("visibility_not_by_name")()
+      _       <- session(harness)(
+             SnapshotWriter
+               .sql(_, harness.objects)
+               .upsertRepo(
+                 coordinates("widgets", Visibility.Internal).copy(gheId = Some(GheRepoId(74L)))
+               )
+           )
+      tightened <-
+        session(harness)(RepoVisibility.sql(_).tighten("acme", "widgets", Visibility.Private))
+      hidden   <- session(harness)(RepoVisibility.sql(_).hide("acme", "widgets"))
+      recorded <- visibilityOf(harness, "widgets")
+    } yield expect.all(tightened.isEmpty, hidden.isEmpty, recorded == "internal")
+  }
+
   test("an upload's handshake records GHE's answer in either direction") {
     def upload(harness: IngestHarness, repo: String, visibility: Visibility, sha: Char): IO[Unit] =
       Sessions.pooled(harness.database.config).use { sessions =>

@@ -6,15 +6,22 @@ import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.{Status, Uri}
 
-import horizon.db.Visibility
+import horizon.db.{GheRepoId, Visibility}
 
 /** One repository as GHE describes it to the owner of an access token.
   *
-  * `canPush` is false when GHE does not say: it reports `permissions` for a user's token,
-  * but not for a GitHub App installation token, which is what a Jenkins-style CI usually
-  * holds. Only a human upload's authorization reads it (ADR 0018).
+  * `id` is GHE's own, which a rename does not change and a new repository under the same
+  * name does not share (ADR 0023). `canPush` is false when GHE does not say: it reports
+  * `permissions` for a user's token, but not for a GitHub App installation token, which is
+  * what a Jenkins-style CI usually holds. Only a human upload's authorization reads it
+  * (ADR 0018).
   */
-final case class GheRepository(fullName: String, visibility: Visibility, canPush: Boolean)
+final case class GheRepository(
+    id: GheRepoId,
+    fullName: String,
+    visibility: Visibility,
+    canPush: Boolean
+)
 
 /** GHE's answer, for one repository, to "how visible is it, and may this token's owner push
   * to it" — asked with the uploader's own token, since Horizon holds no GHE credential of
@@ -98,9 +105,10 @@ object GheRepositoryLookup {
   private val repository: Decoder[GheRepository] =
     Decoder.instance { cursor =>
       for {
+        id       <- cursor.get[Long]("id")
         fullName <- cursor.get[String]("full_name")
         visible  <- cursor.as(using visibility)
         canPush  <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
-      } yield GheRepository(fullName, visible, canPush.contains(true))
+      } yield GheRepository(GheRepoId(id), fullName, visible, canPush.contains(true))
     }
 }

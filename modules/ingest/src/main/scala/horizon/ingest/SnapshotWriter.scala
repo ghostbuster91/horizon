@@ -48,20 +48,21 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   def transact[A](work: IO[A]): IO[A] =
     session.transaction.use(_ => work)
 
-  /** An upload's handshake: resolves or creates the repository and records `repo.visibility`
-    * as what GHE just answered for this upload (ADR 0018). The one place that may make a
-    * repository *more* visible (ADR 0021).
+  /** An upload's handshake: the row for the repository GHE just described, with
+    * `repo.visibility` as GHE answered for this upload (ADR 0018). The one place that may
+    * make a repository *more* visible (ADR 0021), and the one that decides which row a
+    * GHE repository is ([[RepoIdentity.record]], ADR 0023).
     */
   def upsertRepo(repo: RepoCoordinates): IO[RepoId] =
-    one(SnapshotWriterStatements.upsertRepo, repo)
+    RepoIdentity.sql(session).record(repo)
 
-  /** Ingest's own lookup: resolves the repository, creating it if a caller got here without
-    * an upload. An existing row keeps its visibility. The worker read `repo` from that row
-    * when it claimed the job, so writing it back could only undo a change that landed in
-    * between: GHE's webhook hiding the repository, or a newer upload (ADR 0021).
+  /** Ingest's own lookup ([[RepoIdentity.resolve]]). An existing row keeps its visibility:
+    * the worker read `repo` from that row when it claimed the job, so writing it back
+    * could only undo a change that landed in between, GHE's webhook hiding the repository
+    * or a newer upload (ADR 0021).
     */
   def resolveRepo(repo: RepoCoordinates): IO[RepoId] =
-    one(SnapshotWriterStatements.resolveRepo, repo)
+    RepoIdentity.sql(session).resolve(repo)
 
   /** Creates the snapshot row, replacing any previous index of the same commit by the same
     * tool.
@@ -297,33 +298,6 @@ final case class DocumentRow(
 )
 
 private object SnapshotWriterStatements {
-
-  private val repoEncoder: Encoder[RepoCoordinates] =
-    (text *: text *: text *: Codecs.visibility).contramap { repo =>
-      (repo.org, repo.name, repo.defaultBranch, repo.visibility)
-    }
-
-  /** `ON CONFLICT` names the expressions of `repo_ghe_identity`, the case-insensitive
-    * unique index — so a repository renamed only in its casing updates rather than
-    * duplicating (see the migration for why a duplicate repo row is a correctness bug).
-    */
-  val upsertRepo: Query[RepoCoordinates, RepoId] =
-    sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
-          VALUES ($repoEncoder)
-          ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET default_branch = EXCLUDED.default_branch,
-                visibility = EXCLUDED.visibility
-          RETURNING id""".query(Codecs.repoId)
-
-  /** The `DO UPDATE` writes nothing new; it is there because `DO NOTHING` returns no row
-    * for a repository that already exists.
-    */
-  val resolveRepo: Query[RepoCoordinates, RepoId] =
-    sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
-          VALUES ($repoEncoder)
-          ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET default_branch = repo.default_branch
-          RETURNING id""".query(Codecs.repoId)
 
   /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`
     * is unique — so the caller can clean up that snapshot's object storage afterwards.

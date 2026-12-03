@@ -7,14 +7,37 @@ import org.http4s.client.Client
 import org.http4s.headers.{Accept, Authorization}
 import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
 
+import horizon.db.GheRepoId
+
+/** The private repositories GHE lets one user read, each by GHE's own id and by its
+  * lowercase `owner/name` (GHE names are case-insensitive, and Horizon's `repo` rows keep
+  * whatever case the upload spelled them in).
+  *
+  * A `repo` row that knows its GHE id is granted by id and by nothing else (ADR 0023): the
+  * name it is filed under does not decide who reads it, so nothing that can change a name
+  * can change that. A row no upload has given an id yet is granted by name, as before.
+  */
+final case class GheGrants(ids: Set[GheRepoId], names: Set[String]) {
+
+  /** Whether these grants cover the `repo` row with this GHE id, or else this name. */
+  def covers(gheId: Option[GheRepoId], fullName: String): Boolean =
+    gheId.fold(names(fullName.toLowerCase))(ids)
+
+  def ++(other: GheGrants): GheGrants = GheGrants(ids ++ other.ids, names ++ other.names)
+}
+
+object GheGrants {
+  val none: GheGrants = GheGrants(Set.empty, Set.empty)
+
+  def of(repositories: Iterable[(GheRepoId, String)]): GheGrants =
+    GheGrants(repositories.map(_._1).toSet, repositories.map(_._2.toLowerCase).toSet)
+}
+
 /** Spec §5's per-user half of authorization: which private repositories GHE lets the
   * owner of an access token read.
-  *
-  * Repositories are named as lowercase `owner/name`, since GHE names are case-insensitive
-  * and Horizon's `repo` rows keep whatever case the upload spelled them in.
   */
 trait GheRepositories[F[_]] {
-  def readablePrivate(accessToken: String): F[Set[String]]
+  def readablePrivate(accessToken: String): F[GheGrants]
 }
 
 object GheRepositories {
@@ -36,16 +59,17 @@ object GheRepositories {
   def instance(client: Client[IO], apiBase: Uri): GheRepositories[IO] =
     new GheRepositories[IO] {
 
-      def readablePrivate(accessToken: String): IO[Set[String]] = from(accessToken, 1, Set.empty)
+      def readablePrivate(accessToken: String): IO[GheGrants] =
+        from(accessToken, 1, GheGrants.none)
 
-      private def from(accessToken: String, page: Int, read: Set[String]): IO[Set[String]] =
-        fetchPage(accessToken, page).flatMap { names =>
-          val all = read ++ names
-          if names.size < PageSize || page >= MaxPages then IO.pure(all)
+      private def from(accessToken: String, page: Int, read: GheGrants): IO[GheGrants] =
+        fetchPage(accessToken, page).flatMap { repositories =>
+          val all = read ++ GheGrants.of(repositories)
+          if repositories.size < PageSize || page >= MaxPages then IO.pure(all)
           else from(accessToken, page + 1, all)
         }
 
-      private def fetchPage(accessToken: String, page: Int): IO[List[String]] = {
+      private def fetchPage(accessToken: String, page: Int): IO[List[(GheRepoId, String)]] = {
         val uri = (apiBase / "user" / "repos")
           .withQueryParam("visibility", "private")
           .withQueryParam("per_page", PageSize)
@@ -55,7 +79,7 @@ object GheRepositories {
           .flatMap(json =>
             IO.fromEither(
               json
-                .as(using fullNames)
+                .as(using repositories)
                 .left
                 .map(failure => IllegalStateException(s"GHE /user/repos: ${failure.message}"))
             )
@@ -72,6 +96,13 @@ object GheRepositories {
       )
     )
 
-  private val fullNames: Decoder[List[String]] =
-    Decoder.decodeList(using Decoder.decodeString.at("full_name").map(_.toLowerCase))
+  private val repositories: Decoder[List[(GheRepoId, String)]] =
+    Decoder.decodeList(using
+      Decoder.instance(cursor =>
+        for {
+          id       <- cursor.get[Long]("id")
+          fullName <- cursor.get[String]("full_name")
+        } yield (GheRepoId(id), fullName)
+      )
+    )
 }

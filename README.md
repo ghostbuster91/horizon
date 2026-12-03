@@ -245,8 +245,14 @@ Actions OIDC token's `repository_visibility` claim, or by asking GHE with the up
 GHE token or login session. The uploader cannot set it (ADR 0018). `horizon repo register`
 creates a repository as `private` until its first upload.
 
-Between uploads, [GHE's webhook](#ghe-webhook) keeps that visibility from going stale: a
-repository made private, deleted, renamed or moved on GHE is hidden at once (ADR 0021).
+Between uploads, [GHE's webhook](#ghe-webhook) keeps that from going stale: a repository
+made private or deleted on GHE is hidden at once (ADR 0021), and one renamed or moved to
+another owner keeps everything Horizon indexed for it, under its new name (ADR 0023).
+
+Horizon knows a repository by GHE's own id for it, which every upload brings, not by its
+name. So a rename loses nothing, and a new repository created under a name an old one gave
+up starts empty: the old one's snapshots are hidden, not inherited. A private repository is
+shown to whoever GHE grants *that repository*, whatever it is called now.
 
 ## Deployment
 
@@ -319,8 +325,8 @@ signed by a key from `HORIZON_GHE_OIDC_JWKS_URI`:
 
 The issuer's `/.well-known/openid-configuration` names its `jwks_uri`. To see what your GHE
 actually puts in a token, run this once from any repository; `iss` is the issuer to set,
-and `repository_visibility` must be present, since Horizon records it as the repository's
-visibility and refuses a token without it:
+and `repository_visibility` and `repository_id` must be present, since Horizon records
+them as the repository's visibility and identity and refuses a token without either:
 
 ```yaml
 on: workflow_dispatch
@@ -334,7 +340,7 @@ jobs:
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=horizon" | jq -r .value)
           payload=$(echo "$token" | cut -d. -f2 | tr '_-' '/+')
           while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
-          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_visibility}'
+          echo "$payload" | base64 -d | jq '{iss, aud, repository, repository_id, repository_visibility}'
 ```
 
 It prints the token's claims, not the token.
@@ -354,11 +360,15 @@ Horizon until its next upload, which for one that has stopped building is never.
    - Events: *Repositories* (the `repository` event) is all Horizon reads
 3. GHE sends a `ping`; the delivery should show a `200`.
 
-A delivery can only hide a repository: one GHE made more private is tightened to match,
-and one GHE deleted, renamed or transferred is hidden under its old name. It is never made
-more visible that way, so replaying an old delivery exposes nothing; a hidden repository
-comes back with its next upload. Deliveries without a valid `X-Hub-Signature-256` get a
-`403`.
+A delivery does three things to the repository it names, found by GHE's id for it: one
+GHE made more private is tightened to match, one GHE deleted is hidden, and one GHE renamed
+or transferred takes its new name, keeping its history. It never makes a repository more
+visible and never changes who may read a private one, so replaying an old delivery, or
+forging one with a stolen secret, can at worst hide a repository or mislabel it until its
+next upload. Deliveries without a valid `X-Hub-Signature-256` get a `403`.
+
+A repository that has not uploaded since Horizon began recording ids is known by name
+only: for it, a rename or transfer hides the old name, as there is nothing to follow it by.
 
 GHE does not retry a failed delivery by itself. One lost while Horizon was down leaves
 that repository as it was until its next upload; redeliver it from the webhook's *Recent

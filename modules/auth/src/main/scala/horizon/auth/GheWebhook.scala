@@ -9,7 +9,7 @@ import cats.syntax.all.*
 import io.circe.{Decoder, Json}
 import scodec.bits.ByteVector
 
-import horizon.db.Visibility
+import horizon.db.{GheRepoId, Visibility}
 
 /** A repository as a webhook delivery names it. */
 final case class GheRepositoryName(owner: String, name: String) {
@@ -17,26 +17,32 @@ final case class GheRepositoryName(owner: String, name: String) {
 }
 
 /** What one delivery of GHE's `repository` webhook event says, as far as Horizon acts on it
-  * (ADR 0021): the repository as it is now, how visible GHE says it is, and the name it
-  * stopped having, if this event took one away.
+  * (ADR 0021, 0023): which repository it is about, by GHE's own id, what GHE calls it now,
+  * how visible GHE says it is, and the name it stopped having, if this event took one away.
   */
 final case class GheRepositoryEvent(
     action: String,
+    /** GHE's id for the repository. Every delivery carries one; `None` only for a payload
+      * that somehow does not, which is then acted on by name alone.
+      */
+    id: Option[GheRepoId],
     repository: GheRepositoryName,
     visibility: Visibility,
     /** `renamed`: the same owner under the old name. `transferred`: the old owner. */
     formerly: Option[GheRepositoryName]
 ) {
 
+  def deleted: Boolean = action == GheRepositoryEvent.Deleted
+
   /** The names that no longer lead to this repository on GHE: its own when GHE deleted it,
     * its former one when GHE renamed or moved it.
     */
   def retired: List[GheRepositoryName] =
-    if action == GheRepositoryEvent.Deleted then List(repository) else formerly.toList
+    if deleted then List(repository) else formerly.toList
 
   /** The repository this event leaves standing, with GHE's current visibility for it. */
   def standing: Option[(GheRepositoryName, Visibility)] =
-    Option.when(action != GheRepositoryEvent.Deleted)((repository, visibility))
+    Option.when(!deleted)((repository, visibility))
 }
 
 object GheRepositoryEvent {
@@ -120,7 +126,13 @@ object GheWebhook {
           case GheRepositoryEvent.Transferred => oldOwner.map(GheRepositoryName(_, name))
           case _                              => None
         }
-        GheRepositoryEvent(action, GheRepositoryName(owner, name), visibility, formerly)
+        GheRepositoryEvent(
+          action,
+          repository.get[Long]("id").toOption.map(GheRepoId(_)),
+          GheRepositoryName(owner, name),
+          visibility,
+          formerly
+        )
       }
     }
 }

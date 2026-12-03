@@ -1,6 +1,6 @@
 # 0021: Between uploads, a repository's visibility can only tighten
 
-- **Status**: Accepted
+- **Status**: Accepted (item 2's hiding of a renamed or transferred repository's row, and the last consequence, superseded by [0023](0023-a-repository-is-ghes-id-not-its-name.md): the row follows its repository by GHE's id)
 - **Extends**: [0018](0018-repository-visibility-from-ghe.md), which decided where an
   upload gets a repository's visibility and left it unchanged until the next one
 

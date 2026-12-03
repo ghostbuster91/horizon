@@ -54,6 +54,18 @@ object IngestJobId {
   extension (id: IngestJobId) def value: Long = id
 }
 
+/** GHE's own id for a repository (ADR 0023): the one here that Horizon does not mint. It
+  * stays the same when a repository is renamed or moved to another owner, and a new
+  * repository under an old name gets a new one, so it is what tells two repositories apart
+  * where their names cannot. Its own type so that it is never passed where Horizon's
+  * `RepoId` belongs: both are a repository's `bigint`.
+  */
+opaque type GheRepoId <: Long = Long
+object GheRepoId {
+  def apply(value: Long): GheRepoId         = value
+  extension (id: GheRepoId) def value: Long = id
+}
+
 // Each is declared `<: Long` rather than fully abstract. The bound keeps the useful half
 // of the opacity — a `Long` cannot be passed where an id is wanted, so the mistakes these
 // types exist to prevent are still compile errors — while letting the compiler see that an

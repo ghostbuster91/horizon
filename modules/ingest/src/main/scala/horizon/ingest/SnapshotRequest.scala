@@ -1,20 +1,26 @@
 package horizon.ingest
 
-import horizon.db.{SnapshotId, SnapshotKind, Visibility}
+import horizon.db.{GheRepoId, SnapshotId, SnapshotKind, Visibility}
 import horizon.scip.index.ScipMetadata
 
 /** The repository an index belongs to, as GHE describes it.
   *
-  * The `repo` row is resolved or created from this (spec §4). The identity is
-  * `(org, name)` case-insensitively; everything else is refreshed by each upload's
-  * handshake, because a repository can be made private or move its default branch between
-  * commits. Ingest itself only resolves the row (`SnapshotWriter.resolveRepo`).
+  * The `repo` row is resolved or created from this (spec §4). The identity is GHE's own
+  * id for the repository where the row has one (ADR 0023), and `(org, name)`
+  * case-insensitively where it does not yet; everything else, the name included, is
+  * refreshed by each upload's handshake, because a repository can be renamed, made
+  * private or move its default branch between commits. Ingest itself only resolves the row
+  * (`SnapshotWriter.resolveRepo`).
   */
 final case class RepoCoordinates(
     org: String,
     name: String,
     defaultBranch: String,
-    visibility: Visibility
+    visibility: Visibility,
+    /** GHE's own id for the repository (ADR 0023). An upload always brings it; `None` is a
+      * row no upload has given one yet, or a caller that reaches ingest without an upload.
+      */
+    gheId: Option[GheRepoId] = None
 )
 
 /** One ingest job's inputs, other than the index itself.
