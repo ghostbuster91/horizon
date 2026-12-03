@@ -308,6 +308,15 @@ check `/readyz` against a real `cli/run api` when touching startup.
   `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's
   `/user/repos` cached per user in `auth.RepoGrants`, failing closed. Every new statement
   over repo data must use the fragment, and every `DataSource` request carries `access`.
+- **Across repositories, a repository's references are its default branch's** (ADR 0027).
+  `GLOBAL` and `ORGANIZATION` count only the `ready` head of `refs/heads/<default_branch>`
+  (`SymbolReferencesDataSource`'s `DefaultBranchHead`), because every branch and pull-request
+  snapshot repeats most of `main`'s call sites; `REPOSITORY` and `DOCUMENT` read the snapshot
+  asked in. Anything new that adds up postings across repositories takes the same one
+  snapshot per repository. `repo.default_branch` is GHE's answer for an upload token or a
+  human (`GheRepository.defaultBranch`); an Actions token has no claim for it, so an
+  Actions upload's declared `defaultBranch` is recorded as it is. `repo register` sets it
+  for a new row only.
 - **`repo.visibility` has two kinds of writer** (ADR 0018, 0021): an upload's handshake
   (`SnapshotWriter.upsertRepo`), which records GHE's answer either way, and GHE's webhook
   (`ingest.RepoVisibility`), which can only hide. Ingest must not write it

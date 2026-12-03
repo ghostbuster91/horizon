@@ -124,7 +124,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       gheToken: Option[String] = None,
       commit: Int,
       ref: String = "refs/heads/main",
-      kind: String = "BRANCH_HEAD"
+      kind: String = "BRANCH_HEAD",
+      declaredDefaultBranch: String = "main"
   ): IO[(GraphQLResponse[CalibanError], List[(String, String)])] =
     Ref.of[IO, List[(String, String)]](Nil).flatMap { asked =>
       val harness  = new ApiHarness(database, objects, gheRepositories = Ghe(answers, asked))
@@ -132,7 +133,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       val mutation =
         s"""mutation {
            |  createIndexUpload(input: {
-           |    repo: { org: "$org", name: "$name", defaultBranch: "main" },
+           |    repo: { org: "$org", name: "$name", defaultBranch: "$declaredDefaultBranch" },
            |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind,
            |    sizeBytes: 100, toolName: "scip-java"$ghe
            |  }) { uploadId }
@@ -158,6 +159,17 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       database
         .withConnection(
           _.query("SELECT visibility FROM repo WHERE ghe_org = ? AND ghe_name = ?", org, name)(
+            _.getString(1)
+          )
+        )
+        .headOption
+    )
+
+  private def defaultBranchOf(org: String, name: String): IO[Option[String]] =
+    IO(
+      database
+        .withConnection(
+          _.query("SELECT default_branch FROM repo WHERE ghe_org = ? AND ghe_name = ?", org, name)(
             _.getString(1)
           )
         )
@@ -269,9 +281,21 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       id     <- IO(database.withConnection(Rows(_).repo("acme", "handed-over", "private")))
       secret <- uploadToken(id)
       mine    =
-        GheRepository(GheRepoId(801L), "acme/handed-over", Visibility.Internal, canPush = false)
+        GheRepository(
+          GheRepoId(801L),
+          "acme/handed-over",
+          Visibility.Internal,
+          canPush = false,
+          defaultBranch = "main"
+        )
       theirs =
-        GheRepository(GheRepoId(802L), "acme/handed-over", Visibility.Public, canPush = false)
+        GheRepository(
+          GheRepoId(802L),
+          "acme/handed-over",
+          Visibility.Public,
+          canPush = false,
+          defaultBranch = "main"
+        )
       first <- create(
                  bearer(secret),
                  "acme",
@@ -296,11 +320,34 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     )
   }
 
+  test("an Actions upload records the default branch it declares: its token has no claim for one") {
+    for {
+      result <- create(
+                  bearer(actionsToken("acme/declares", "internal", 310L, 71)),
+                  "acme",
+                  "declares",
+                  commit = 71,
+                  declaredDefaultBranch = "develop"
+                )
+      branch <- defaultBranchOf("acme", "declares")
+    } yield expect.all(
+      result._1.errors.isEmpty,
+      result._2.isEmpty,
+      branch == Some("develop")
+    )
+  }
+
   test("an upload-token upload records what GHE answers for the GHE token it brings") {
     for {
       id     <- IO(database.withConnection(Rows(_).repo("acme", "jenkins", "private")))
       secret <- uploadToken(id)
-      answer  = GheRepository(GheRepoId(301L), "acme/jenkins", Visibility.Internal, canPush = false)
+      answer  = GheRepository(
+                 GheRepoId(301L),
+                 "acme/jenkins",
+                 Visibility.Internal,
+                 canPush = false,
+                 defaultBranch = "trunk"
+               )
       result <- create(
                   bearer(secret),
                   "acme",
@@ -310,10 +357,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
                   commit = 3
                 )
       recorded <- visibilityOf("acme", "jenkins")
+      branch   <- defaultBranchOf("acme", "jenkins")
     } yield expect.all(
       result._1.errors.isEmpty,
       result._2 == List("ghp_jenkins" -> "acme/jenkins"),
-      recorded == Some("internal")
+      recorded == Some("internal"),
+      // GHE's, not the `main` the upload declared.
+      branch == Some("trunk")
     )
   }
 
@@ -339,7 +389,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("a GHE token alone, without an upload token, authorizes nothing") {
-    val answer = GheRepository(GheRepoId(302L), "acme/forged", Visibility.Public, canPush = true)
+    val answer = GheRepository(
+      GheRepoId(302L),
+      "acme/forged",
+      Visibility.Public,
+      canPush = true,
+      defaultBranch = "main"
+    )
     for {
       _      <- IO(database.withConnection(Rows(_).repo("acme", "forged", "private")))
       result <- create(
@@ -355,7 +411,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("a signed-in human GHE lets push uploads, and the repo gets GHE's visibility") {
-    val answer = GheRepository(GheRepoId(303L), "acme/manual", Visibility.Private, canPush = true)
+    val answer = GheRepository(
+      GheRepoId(303L),
+      "acme/manual",
+      Visibility.Private,
+      canPush = true,
+      defaultBranch = "trunk"
+    )
     for {
       result <- create(
                   human("ghu_alice"),
@@ -365,15 +427,24 @@ object UploadVisibilitySuite extends SimpleIOSuite {
                   commit = 7
                 )
       recorded <- visibilityOf("acme", "manual")
+      branch   <- defaultBranchOf("acme", "manual")
     } yield expect.all(
       result._1.errors.isEmpty,
       result._2 == List("ghu_alice" -> "acme/manual"),
-      recorded == Some("private")
+      recorded == Some("private"),
+      // GHE's, not the `main` the upload declared.
+      branch == Some("trunk")
     )
   }
 
   test("a signed-in human who can only read the repository may not upload for it") {
-    val answer = GheRepository(GheRepoId(304L), "acme/readonly", Visibility.Public, canPush = false)
+    val answer = GheRepository(
+      GheRepoId(304L),
+      "acme/readonly",
+      Visibility.Public,
+      canPush = false,
+      defaultBranch = "main"
+    )
     for {
       result <- create(
                   human("ghu_bob"),
@@ -387,7 +458,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   }
 
   test("GHE describing a different repository (a rename) refuses the upload") {
-    val answer = GheRepository(GheRepoId(305L), "acme/renamed", Visibility.Public, canPush = true)
+    val answer = GheRepository(
+      GheRepoId(305L),
+      "acme/renamed",
+      Visibility.Public,
+      canPush = true,
+      defaultBranch = "main"
+    )
     for {
       result <- create(
                   human("ghu_carol"),
@@ -564,7 +641,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
 
   test("an upload is recorded as from a protected ref on GHE's word alone") {
     val answer =
-      GheRepository(GheRepoId(906L), "acme/provenance", Visibility.Internal, canPush = true)
+      GheRepository(
+        GheRepoId(906L),
+        "acme/provenance",
+        Visibility.Internal,
+        canPush = true,
+        defaultBranch = "main"
+      )
     def token(commit: Int, refProtected: Boolean) =
       bearer(actionsToken("acme/provenance", "internal", 906L, commit, refProtected = refProtected))
     for {
@@ -590,7 +673,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       id     <- IO(database.withConnection(Rows(_).repo("acme", "jenkins-release", "private")))
       secret <- uploadToken(id)
       answer  =
-        GheRepository(GheRepoId(905L), "acme/jenkins-release", Visibility.Internal, canPush = false)
+        GheRepository(
+          GheRepoId(905L),
+          "acme/jenkins-release",
+          Visibility.Internal,
+          canPush = false,
+          defaultBranch = "main"
+        )
       result <- create(
                   bearer(secret),
                   "acme",
@@ -608,7 +697,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     "finalizeIndexUpload rejects anonymous callers before lookup and never leaks private repo names"
   ) {
     val secretRepo =
-      GheRepository(GheRepoId(306L), "secret-org/secret-repo", Visibility.Private, canPush = true)
+      GheRepository(
+        GheRepoId(306L),
+        "secret-org/secret-repo",
+        Visibility.Private,
+        canPush = true,
+        defaultBranch = "main"
+      )
     for {
       created <- create(
                    human("ghu_owner"),

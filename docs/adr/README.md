@@ -32,6 +32,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0024](0024-session-cipher-keys-in-kms.md) | Session cipher keys wrapped by KMS, versioned, and bound to their row | Accepted |
 | [0025](0025-actions-uploads-bound-to-commit-and-ref.md) | An Actions upload is for the commit and ref its job ran for | Accepted |
 | [0026](0026-what-may-replace-a-commits-snapshot.md) | What a protected ref uploaded, a branch or a pull request does not replace | Accepted |
+| [0027](0027-references-from-default-branch-heads.md) | Across repositories, a repository's references are its default branch's | Accepted |
 
 ## Conventions
 

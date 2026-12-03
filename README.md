@@ -18,7 +18,8 @@ API.
   version.
 - **Find references across the organization.** "Who calls this API?" covers every indexed
   repository, and all versions of the library are counted together. A reference to
-  `mylib 1.2` and one to `mylib 1.3` both show up.
+  `mylib 1.2` and one to `mylib 1.3` both show up. Each repository is counted as its
+  default branch has it, so indexing branches and pull requests does not repeat callers.
 - **Find implementations at any depth.** Subclasses and overrides in other repositories
   are included.
 - **Hover**: signature and documentation, including for symbols defined in another
@@ -119,6 +120,10 @@ with the OIDC token's `sha` and `ref` claims, so leave `--commit` and `--ref` at
 defaults (ADR 0025). A job that checked out some other commit than the one it was started
 for is refused.
 
+If the repository's default branch is not `main`, pass `--default-branch`. The OIDC token
+does not say which branch that is, and other repositories see this one as its default
+branch has it (ADR 0027).
+
 A pull request's job is the exception. GHE runs it for the pull request's *merge* commit,
 which no checkout has in its history, so index the head commit instead:
 
@@ -172,8 +177,8 @@ horizon token revoke --id 1
 
 CI also passes a GHE token that can read the repository, as `HORIZON_GHE_TOKEN` (or
 `--ghe-token`); the token the job clones with will do. Horizon asks GHE with it how
-visible the repository is, and does not store it. It does not authorize the upload; the
-upload token does.
+visible the repository is and which branch is its default, and does not store it. It does
+not authorize the upload; the upload token does.
 
 To upload by hand, run `horizon login --url https://horizon.example.com` first: with no
 other credential, `horizon upload` uses that session, and Horizon accepts it for
@@ -291,6 +296,10 @@ Horizon records a repository's visibility as GHE reports it, on every upload: fr
 Actions OIDC token's `repository_visibility` claim, or by asking GHE with the uploader's
 GHE token or login session. The uploader cannot set it (ADR 0018). `horizon repo register`
 creates a repository as `private` until its first upload.
+
+The repository's default branch comes from the same answer when GHE is asked, with an
+upload token or a login session. An Actions token has no claim for it, so an Actions
+upload records what `--default-branch` says (ADR 0027).
 
 Between uploads, [GHE's webhook](#ghe-webhook) keeps that from going stale: a repository
 made private or deleted on GHE is hidden at once (ADR 0021), and one renamed or moved to

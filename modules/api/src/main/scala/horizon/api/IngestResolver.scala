@@ -101,7 +101,7 @@ object IngestResolver {
                    RepoCoordinates(
                      org = input.repo.org,
                      name = input.repo.name,
-                     defaultBranch = input.repo.defaultBranch,
+                     defaultBranch = described.defaultBranch.getOrElse(input.repo.defaultBranch),
                      visibility = described.visibility,
                      gheId = Some(described.id)
                    ),
@@ -179,12 +179,20 @@ object IngestResolver {
   /** What GHE says about the repository an upload names: which repository it is, by GHE's
     * own id, and how visible. And, of the upload itself, whether it comes from a job on a
     * ref GHE protects, which only an Actions token can say (ADR 0026).
+    *
+    * `defaultBranch` is GHE's too where the uploader asked GHE (an upload token, a human).
+    * An Actions token has no claim for it, so it is `None` there and the upload's own
+    * `defaultBranch` is recorded, on the job's word (ADR 0027).
     */
   private final case class Described(
       id: GheRepoId,
       visibility: Visibility,
+      defaultBranch: Option[String],
       fromProtectedRef: Boolean = false
   )
+
+  private def describedByGhe(repository: GheRepository): Described =
+    Described(repository.id, repository.visibility, Some(repository.defaultBranch))
 
   /** Who may upload for the repository `input` names, which repository that is and how
     * visible: each uploader's answer to all three comes from GHE, never from the mutation
@@ -214,6 +222,7 @@ object IngestResolver {
               Described(
                 claims.repositoryId,
                 claims.repositoryVisibility,
+                defaultBranch = None,
                 // Never a pull request's upload, whatever GHE says of its ref: its commit
                 // is the one thing GHE does not vouch for.
                 fromProtectedRef = claims.refProtected && !claims.pullRequest
@@ -234,13 +243,11 @@ object IngestResolver {
               .flatMap(boundTo =>
                 describedWith(env, input.gheToken, org, name)
                   .flatTap(sameRepository(expectedRepo, boundTo, _))
-                  .map(repository => Described(repository.id, repository.visibility))
+                  .map(describedByGhe)
               )
         }
       case RequestIdentity.Human(human) =>
-        pushable(env, human, org, name).map(repository =>
-          Described(repository.id, repository.visibility)
-        )
+        pushable(env, human, org, name).map(describedByGhe)
       case RequestIdentity.Anonymous => IO.raiseError(NoCredential)
     }
   }

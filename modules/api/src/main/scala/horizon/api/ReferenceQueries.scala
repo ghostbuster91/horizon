@@ -55,7 +55,7 @@ object ReferencesResolver {
       case Some(GqlReferenceScope.ORGANIZATION)  =>
         origin.map(o => ReferenceScopeFilter.Organization(o.repoOrg))
       case Some(GqlReferenceScope.REPOSITORY) =>
-        origin.map(o => ReferenceScopeFilter.Repository(o.repoId))
+        origin.map(o => ReferenceScopeFilter.Snapshot(o.snapshotId))
       case Some(GqlReferenceScope.DOCUMENT) =>
         origin.flatMap(_.documentId).map(ReferenceScopeFilter.Document(_))
     }

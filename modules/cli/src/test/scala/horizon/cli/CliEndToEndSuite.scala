@@ -50,9 +50,14 @@ object CliEndToEndSuite extends SimpleIOSuite {
         _ <- session.execute(
                sql"UPDATE repo SET visibility = 'public' WHERE id = ${horizon.db.Codecs.repoId}".command
              )(repoId)
-        // Re-registering with different casing updates the existing row instead of duplicating.
-        sameId            <- admin.registerRepo("Acme", "Widgets", "develop")
-        reRegistered      <- visibilityOf(session, repoId)
+        // Re-registering with different casing finds the existing row instead of duplicating,
+        // and leaves its default branch alone, as it does its visibility.
+        sameId       <- admin.registerRepo("Acme", "Widgets", "develop")
+        reRegistered <- visibilityOf(session, repoId)
+        branch       <- session.unique(
+                    sql"SELECT default_branch FROM repo WHERE id = ${horizon.db.Codecs.repoId}"
+                      .query(skunk.codec.all.text)
+                  )(repoId)
         (tokenId, secret) <-
           admin.issueToken("jenkins", List(RepoSlug("acme", "widgets")), Some(7.days))
         listedBefore <- admin.listTokens()
@@ -64,6 +69,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
         repoId == sameId,
         registered == "private",
         reRegistered == "public",
+        branch == "main",
         secret.nonEmpty,
         listedBefore.map(_.id) == List(tokenId),
         listedBefore.head.repos == List("acme/widgets"),

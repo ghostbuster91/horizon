@@ -112,13 +112,14 @@ object GheRepositoriesSuite extends SimpleIOSuite {
   private def describe(body: Json, token: String = "ghu_token", name: String = "widgets") =
     GheRepositoryLookup.instance(describing(body), apiBase).describe(token, "acme", name)
 
-  test("describe reads GHE's visibility and whether the token's owner may push") {
+  test("describe reads GHE's visibility, default branch and whether the token's owner may push") {
     val body = Json.obj(
-      "id"          -> 1296269.asJson,
-      "full_name"   -> "acme/widgets".asJson,
-      "private"     -> true.asJson,
-      "visibility"  -> "internal".asJson,
-      "permissions" -> Json.obj("pull" -> true.asJson, "push" -> true.asJson)
+      "id"             -> 1296269.asJson,
+      "full_name"      -> "acme/widgets".asJson,
+      "private"        -> true.asJson,
+      "visibility"     -> "internal".asJson,
+      "default_branch" -> "trunk".asJson,
+      "permissions"    -> Json.obj("pull" -> true.asJson, "push" -> true.asJson)
     )
     describe(body).map(found =>
       expect(
@@ -127,7 +128,8 @@ object GheRepositoriesSuite extends SimpleIOSuite {
             horizon.db.GheRepoId(1296269L),
             "acme/widgets",
             horizon.db.Visibility.Internal,
-            true
+            true,
+            "trunk"
           )
         )
       )
@@ -136,10 +138,11 @@ object GheRepositoriesSuite extends SimpleIOSuite {
 
   test("describe of a repository without permissions (an installation token) cannot push") {
     val body = Json.obj(
-      "id"         -> 42.asJson,
-      "full_name"  -> "acme/widgets".asJson,
-      "private"    -> false.asJson,
-      "visibility" -> "public".asJson
+      "id"             -> 42.asJson,
+      "full_name"      -> "acme/widgets".asJson,
+      "private"        -> false.asJson,
+      "visibility"     -> "public".asJson,
+      "default_branch" -> "main".asJson
     )
     describe(body).map(found =>
       expect(
@@ -148,7 +151,8 @@ object GheRepositoriesSuite extends SimpleIOSuite {
             horizon.db.GheRepoId(42L),
             "acme/widgets",
             horizon.db.Visibility.Public,
-            false
+            false,
+            "main"
           )
         )
       )
@@ -156,8 +160,12 @@ object GheRepositoriesSuite extends SimpleIOSuite {
   }
 
   test("describe falls back to `private` when GHE does not report a visibility") {
-    val body =
-      Json.obj("id" -> 42.asJson, "full_name" -> "acme/widgets".asJson, "private" -> true.asJson)
+    val body = Json.obj(
+      "id"             -> 42.asJson,
+      "full_name"      -> "acme/widgets".asJson,
+      "private"        -> true.asJson,
+      "default_branch" -> "main".asJson
+    )
     describe(body).map(found =>
       expect(found.map(_.visibility) == Some(horizon.db.Visibility.Private))
     )
@@ -176,15 +184,29 @@ object GheRepositoriesSuite extends SimpleIOSuite {
 
   test("describe of a visibility Horizon does not know is an error") {
     val body = Json.obj(
-      "id"         -> 42.asJson,
-      "full_name"  -> "acme/widgets".asJson,
-      "visibility" -> "secret".asJson
+      "id"             -> 42.asJson,
+      "full_name"      -> "acme/widgets".asJson,
+      "visibility"     -> "secret".asJson,
+      "default_branch" -> "main".asJson
     )
     describe(body).attempt.map(result => expect(result.isLeft))
   }
 
   test("describe of an answer without GHE's id for the repository is an error") {
-    val body = Json.obj("full_name" -> "acme/widgets".asJson, "visibility" -> "public".asJson)
+    val body = Json.obj(
+      "full_name"      -> "acme/widgets".asJson,
+      "visibility"     -> "public".asJson,
+      "default_branch" -> "main".asJson
+    )
+    describe(body).attempt.map(result => expect(result.isLeft))
+  }
+
+  test("describe of an answer without a default branch is an error") {
+    val body = Json.obj(
+      "id"         -> 42.asJson,
+      "full_name"  -> "acme/widgets".asJson,
+      "visibility" -> "public".asJson
+    )
     describe(body).attempt.map(result => expect(result.isLeft))
   }
 

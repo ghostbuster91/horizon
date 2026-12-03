@@ -30,7 +30,9 @@ object AdminDbConfig {
   * modifying an existing repo's visibility), so a non-Actions repository must be
   * registered once before an operator issues a scoped token for it. It does not say how
   * visible the repository is: a new row is `private` until its first upload records what
-  * GHE reports, and an existing row keeps its visibility (ADR 0018).
+  * GHE reports, and an existing row keeps its visibility (ADR 0018). Its default branch is
+  * the operator's guess for a new row only: an existing row keeps its own, and the first
+  * upload with the token records GHE's (ADR 0027).
   */
 final class AdminSql private (session: Session[IO]) {
 
@@ -98,7 +100,7 @@ private object AdminStatements {
     sql"""INSERT INTO repo (ghe_org, ghe_name, default_branch, visibility)
           VALUES ($text, $text, $text, 'private')
           ON CONFLICT (lower(ghe_org), lower(ghe_name)) DO UPDATE
-            SET default_branch = EXCLUDED.default_branch
+            SET default_branch = repo.default_branch
           RETURNING id""".query(Codecs.repoId)
 
   val findRepoId: Query[(String, String), RepoId] =

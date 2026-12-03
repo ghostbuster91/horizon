@@ -104,7 +104,9 @@ operation DescribeSymbol {
 
 /// Find every place, across all repositories you can see, that references a symbol: the
 /// files with a count per file, and the exact locations. Use it to find the callers of an
-/// API in other repositories before changing it. Name the symbol either by its SCIP symbol
+/// API in other repositories before changing it. Each repository is searched as its
+/// default branch has it: code that is only on another branch or in an open pull request
+/// is not included. Name the symbol either by its SCIP symbol
 /// string (`symbol`) or by a place it occurs (`at`); give exactly one.
 @mcpTool(name: "find_references")
 @readonly

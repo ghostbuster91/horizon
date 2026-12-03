@@ -106,7 +106,15 @@ object ApiHarness {
           name: String
       ): IO[Option[GheRepository]] =
         IO.pure(
-          Some(GheRepository(gheIdOf(owner, name), s"$owner/$name", visibility, canPush = true))
+          Some(
+            GheRepository(
+              gheIdOf(owner, name),
+              s"$owner/$name",
+              visibility,
+              canPush = true,
+              defaultBranch = "main"
+            )
+          )
         )
     }
 

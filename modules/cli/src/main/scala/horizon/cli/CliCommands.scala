@@ -181,7 +181,11 @@ object CliCommands {
           .orElse(Opts.env[RepoSlug]("GITHUB_REPOSITORY", help = "Repository in org/name format."))
       val defaultBranch =
         Opts
-          .option[String]("default-branch", help = "Repository default branch.")
+          .option[String](
+            "default-branch",
+            help = "Repository default branch. Only an Actions upload's is recorded; with an " +
+              "upload token or a `horizon login` session, GHE says which it is."
+          )
           .withDefault("main")
       val commit =
         Opts
@@ -330,7 +334,11 @@ object CliCommands {
         (
           Opts.option[RepoSlug]("repo", short = "r", help = "Repository in org/name format."),
           Opts
-            .option[String]("default-branch", help = "Repository default branch.")
+            .option[String](
+              "default-branch",
+              help = "Default branch to record until the first upload, which records GHE's. " +
+                "Ignored for a repository that is already registered."
+            )
             .withDefault("main")
         ).mapN((repo, defaultBranch) =>
           CliCommand.RegisterRepo(RegisterRepoOptions(repo, defaultBranch))

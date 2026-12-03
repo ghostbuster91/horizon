@@ -416,6 +416,10 @@ A repository's visibility is never the uploader's word: the OIDC token's
 `repository_visibility` claim, or GHE asked with a GHE token the upload brings (upload
 tokens) or with the session of the human uploading, who must have push access (ADR 0018).
 
+Where GHE is asked, the same answer gives `repo.default_branch`, which decides the
+snapshot a repository is seen by from other repositories (ADR 0027). An Actions token has
+no claim for it, so an Actions upload's `defaultBranch` is still the job's own word.
+
 The same source says *which* repository it is: GHE's own id for it (`repository_id`, or
 the `id` in GHE's answer), recorded as `repo.ghe_repo_id`. That id, not `org/name`, is a
 row's identity (ADR 0023): a renamed repository keeps its row, a new repository under an
@@ -541,6 +545,9 @@ type Symbol {
 
 input RepositoryRefInput { owner: String!  name: String! }   # case-insensitive
 
+# DOCUMENT and REPOSITORY are answered from the snapshot the question is asked in.
+# ORGANIZATION and GLOBAL count each repository once, from its default branch's head:
+# a branch or pull-request snapshot repeats most of what `main` has (ADR 0027).
 enum ReferenceScope { DOCUMENT, REPOSITORY, ORGANIZATION, GLOBAL }
 
 type ReferenceConnection {

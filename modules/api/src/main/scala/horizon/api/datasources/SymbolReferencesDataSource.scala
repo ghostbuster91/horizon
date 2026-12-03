@@ -10,14 +10,24 @@ import zio.Chunk
 import zio.query.{DataSource, Request}
 
 import horizon.api.{Bridge, Pagination, RepoAccess}
-import horizon.db.{Codecs, DocumentId}
+import horizon.db.{Codecs, DocumentId, SnapshotId}
 import horizon.scip.{Digest128, RepoId}
 
-/** Scope constraint applied to `Symbol.references` / `Document.references` (spec §6). */
+/** Scope constraint applied to `Symbol.references` / `Document.references` (spec §6), and
+  * with it which snapshots are read (ADR 0027).
+  *
+  * Across repositories ([[Global]], [[Organization]]) a repository is one snapshot, the
+  * head of its default branch: every other `ready` snapshot of it, a branch's or a pull
+  * request's, holds mostly the same call sites again. Inside one checkout ([[Snapshot]],
+  * [[Document]]) the answer comes from the snapshot the question was asked in, whatever
+  * ref that is.
+  */
 enum ReferenceScopeFilter {
   case Global
   case Organization(org: String)
-  case Repository(repoId: RepoId)
+
+  /** GraphQL's `REPOSITORY`: the repository as the snapshot being browsed has it. */
+  case Snapshot(snapshotId: SnapshotId)
   case Document(documentId: DocumentId)
 }
 
@@ -153,8 +163,10 @@ object SymbolReferencesDataSource {
           session.execute(Statements.totalsGlobal(keys.size))((keys, access, excluded))
         case ReferenceScopeFilter.Organization(org) =>
           session.execute(Statements.totalsOrg(keys.size))((keys, access, excluded, org))
-        case ReferenceScopeFilter.Repository(repoId) =>
-          session.execute(Statements.totalsRepo(keys.size))((keys, access, excluded, repoId))
+        case ReferenceScopeFilter.Snapshot(snapshotId) =>
+          session.execute(Statements.totalsSnapshot(keys.size))(
+            (keys, access, excluded, snapshotId)
+          )
         case ReferenceScopeFilter.Document(documentId) =>
           session.execute(Statements.totalsDocument(keys.size))(
             (keys, access, excluded, documentId)
@@ -181,9 +193,9 @@ object SymbolReferencesDataSource {
           session.execute(Statements.pageOrg(keys.size))(
             (keys, access, excluded, org, after, limit)
           )
-        case ReferenceScopeFilter.Repository(repoId) =>
-          session.execute(Statements.pageRepo(keys.size))(
-            (keys, access, excluded, repoId, after, limit)
+        case ReferenceScopeFilter.Snapshot(snapshotId) =>
+          session.execute(Statements.pageSnapshot(keys.size))(
+            (keys, access, excluded, snapshotId, after, limit)
           )
         case ReferenceScopeFilter.Document(documentId) =>
           session.execute(Statements.pageDocument(keys.size))(
@@ -195,6 +207,14 @@ object SymbolReferencesDataSource {
     // Every totals & page query joins `snapshot s` with `s.status = 'ready'` (spec §2, §4):
     // partial (`ingesting`), `failed`, and retained `superseded` snapshots must never inflate
     // reference counts or surface in postings.
+
+    /** The one snapshot that stands for a repository when references are added up across
+      * repositories (ADR 0027): the `ready` head of its default branch, per tool. Spelled
+      * as `DefinitionDataSource` spells the default branch, `refs/heads/` included.
+      */
+    private val DefaultBranchHead: String =
+      "s.kind = 'branch_head' AND s.ref = 'refs/heads/' || r.default_branch"
+
     def totalsGlobal(
         size: Int
     ): skunk.Query[(List[Digest128], RepoAccess, ExcludedRepository), (Digest128, Int)] =
@@ -204,6 +224,7 @@ object SymbolReferencesDataSource {
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
+               AND #$DefaultBranchHead
                AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
              GROUP BY sd.symbol_key"""
@@ -218,15 +239,19 @@ object SymbolReferencesDataSource {
               JOIN repo r ON r.id = sd.repo_id
              WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                AND s.status = 'ready'
+               AND #$DefaultBranchHead
                AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                AND lower(r.ghe_org) = lower($text)
              GROUP BY sd.symbol_key"""
         .query(Codecs.digest128 *: int4)
 
-    def totalsRepo(
+    def totalsSnapshot(
         size: Int
-    ): skunk.Query[(List[Digest128], RepoAccess, ExcludedRepository, RepoId), (Digest128, Int)] =
+    ): skunk.Query[
+      (List[Digest128], RepoAccess, ExcludedRepository, SnapshotId),
+      (Digest128, Int)
+    ] =
       sql"""SELECT sd.symbol_key, COALESCE(SUM(sd.ref_count), 0)::int
               FROM symbol_document sd
               JOIN snapshot s ON s.id = sd.snapshot_id
@@ -235,7 +260,7 @@ object SymbolReferencesDataSource {
                AND s.status = 'ready'
                AND ${RepoAccess.visible("r")}
                AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
-               AND sd.repo_id = ${Codecs.repoId}
+               AND sd.snapshot_id = ${Codecs.snapshotId}
              GROUP BY sd.symbol_key"""
         .query(Codecs.digest128 *: int4)
 
@@ -294,6 +319,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
+                   AND #$DefaultBranchHead
                    AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND sd.ref_count > 0
@@ -323,6 +349,7 @@ object SymbolReferencesDataSource {
                   JOIN repo r ON r.id = sd.repo_id
                  WHERE sd.symbol_key IN (${Codecs.digest128.list(size)})
                    AND s.status = 'ready'
+                   AND #$DefaultBranchHead
                    AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
                    AND lower(r.ghe_org) = lower($text)
@@ -333,10 +360,10 @@ object SymbolReferencesDataSource {
              ORDER BY symbol_key, document_id"""
         .query(pageDecoder)
 
-    def pageRepo(
+    def pageSnapshot(
         size: Int
     ): skunk.Query[
-      (List[Digest128], RepoAccess, ExcludedRepository, RepoId, Long, Int),
+      (List[Digest128], RepoAccess, ExcludedRepository, SnapshotId, Long, Int),
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
@@ -355,7 +382,7 @@ object SymbolReferencesDataSource {
                    AND s.status = 'ready'
                    AND ${RepoAccess.visible("r")}
                    AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
-                   AND sd.repo_id = ${Codecs.repoId}
+                   AND sd.snapshot_id = ${Codecs.snapshotId}
                    AND sd.ref_count > 0
                    AND doc.id > $int8
               ) ranked

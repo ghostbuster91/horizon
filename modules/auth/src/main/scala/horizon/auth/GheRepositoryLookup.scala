@@ -14,13 +14,15 @@ import horizon.db.{GheRepoId, Visibility}
   * name does not share (ADR 0023). `canPush` is false when GHE does not say: it reports
   * `permissions` for a user's token, but not for a GitHub App installation token, which is
   * what a Jenkins-style CI usually holds. Only a human upload's authorization reads it
-  * (ADR 0018).
+  * (ADR 0018). `defaultBranch` is the branch that stands for the repository across
+  * repositories (ADR 0027), as a bare name, `main` and not `refs/heads/main`.
   */
 final case class GheRepository(
     id: GheRepoId,
     fullName: String,
     visibility: Visibility,
-    canPush: Boolean
+    canPush: Boolean,
+    defaultBranch: String
 )
 
 /** GHE's answer, for one repository, to "how visible is it, and may this token's owner push
@@ -109,6 +111,7 @@ object GheRepositoryLookup {
         fullName <- cursor.get[String]("full_name")
         visible  <- cursor.as(using visibility)
         canPush  <- cursor.downField("permissions").get[Option[Boolean]]("push").orElse(Right(None))
-      } yield GheRepository(GheRepoId(id), fullName, visible, canPush.contains(true))
+        branch   <- cursor.get[String]("default_branch")
+      } yield GheRepository(GheRepoId(id), fullName, visible, canPush.contains(true), branch)
     }
 }

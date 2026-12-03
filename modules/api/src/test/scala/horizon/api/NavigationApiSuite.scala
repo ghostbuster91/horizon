@@ -423,6 +423,102 @@ object NavigationApiSuite extends SimpleIOSuite {
   }
 
   test(
+    "references across repositories count a repository's default-branch head only; REPOSITORY scope reads the snapshot asked in"
+  ) {
+    val targetSym = "scip-java maven maven/com.heads/api 1.0.0 com/heads/Api#call()."
+
+    val (featureSnapshot, featureDoc) = database.withConnection { conn =>
+      val rows     = Rows(conn)
+      val service  = rows.repo("heads-org", "service", "public")
+      val branches = rows.repo("heads-org", "branches-only", "public")
+
+      val main    = rows.snapshot(service, commitSha = Rows.sha(1601), ref = "refs/heads/main")
+      val feature = rows.snapshot(service, commitSha = Rows.sha(1602), ref = "refs/heads/feature")
+      val pull    = rows.snapshot(service, commitSha = Rows.sha(1603), ref = "refs/pull/7/merge")
+      val release =
+        rows.snapshot(service, commitSha = Rows.sha(1604), kind = "release", ref = "refs/tags/v1")
+      // A repository whose default branch was never indexed stands for nothing across
+      // repositories.
+      val stray = rows.snapshot(branches, commitSha = Rows.sha(1605), ref = "refs/heads/topic")
+
+      val symId = rows.symbol(targetSym, service)
+      // The same call sites on every ref, as a branch off `main` has them, plus one file
+      // that only the feature branch has.
+      rows.posting(symId, rows.document(main, "Caller.java"), main, service, refCount = 2)
+      rows.posting(symId, rows.document(feature, "Caller.java"), feature, service, refCount = 2)
+      val added = rows.document(feature, "Added.java")
+      rows.posting(symId, added, feature, service, refCount = 5)
+      rows.posting(symId, rows.document(pull, "Caller.java"), pull, service, refCount = 2)
+      rows.posting(symId, rows.document(release, "Caller.java"), release, service, refCount = 2)
+      rows.posting(symId, rows.document(stray, "Stray.java"), stray, branches, refCount = 7)
+      (feature, added)
+    }
+
+    val addedBlob = OccurrenceBlobContents.of(
+      ScipDocument(
+        "Added.java",
+        Some("java"),
+        (1 to 5).toVector.map(i => ScipOccurrence(ScipRange(i, 0, i, 4), targetSym, 0, None)),
+        Vector.empty,
+        None
+      )
+    )
+
+    for {
+      store <- InMemoryObjectStore.create
+      uri   <- store.put(
+               ObjectKeys.occurrenceBlob(featureSnapshot, "Added.java"),
+               OccurrenceBlob.encode(addedBlob)
+             )
+      _       = setBlobUri(featureDoc, uri.render)
+      result <-
+        withEnv(store) { env =>
+          for {
+            bySymbol <-
+              execute(
+                env,
+                s"""{ symbol(text: "$targetSym") { references(first: 10) { totalCount groups { path count } } } }"""
+              )
+            fromFeature <- execute(
+                             env,
+                             """{
+                                  |  repository(owner: "heads-org", name: "service") {
+                                  |    snapshot(revision: "refs/heads/feature") {
+                                  |      document(path: "Added.java") {
+                                  |        docScope: references(line: 1, character: 0, scope: DOCUMENT) { totalCount }
+                                  |        repoScope: references(line: 1, character: 0, scope: REPOSITORY) { totalCount groups { path count } }
+                                  |        orgScope: references(line: 1, character: 0, scope: ORGANIZATION) { totalCount }
+                                  |        globalScope: references(line: 1, character: 0, scope: GLOBAL) { totalCount }
+                                  |      }
+                                  |    }
+                                  |  }
+                                  |}""".stripMargin
+                           )
+          } yield (bySymbol, fromFeature)
+        }
+    } yield {
+      val (bySymbol, fromFeature) = result
+      val bySymbolStr             = bySymbol.toResponseValue.toString
+      val fromFeatureStr          = fromFeature.toResponseValue.toString
+      expect(bySymbol.errors.isEmpty) and
+        // `main`'s two, once: not the feature branch's, the pull request's or the release's
+        // copies of them, and nothing from the repository with no default-branch snapshot.
+        expect(bySymbolStr.contains(""""totalCount":2""")) and
+        expect(bySymbolStr.contains(""""path":"Caller.java","count":2""")) and
+        expect(!bySymbolStr.contains("Added.java")) and
+        expect(!bySymbolStr.contains("Stray.java")) and
+        expect(fromFeature.errors.isEmpty) and
+        expect(fromFeatureStr.contains(""""docScope":{"totalCount":5}""")) and
+        // The feature branch as checked out: its own two files, and no other ref's.
+        expect(fromFeatureStr.contains(""""repoScope":{"totalCount":7""")) and
+        expect(fromFeatureStr.contains(""""path":"Added.java","count":5""")) and
+        // Asked from a branch, the wider scopes still answer from default branches.
+        expect(fromFeatureStr.contains(""""orgScope":{"totalCount":2}""")) and
+        expect(fromFeatureStr.contains(""""globalScope":{"totalCount":2}"""))
+    }
+  }
+
+  test(
     "Symbol.definitions returns all versions, relationships scope to snapshot, and implementations walk transitively"
   ) {
     val ifaceV1    = "scip-java maven maven/com.hier/api 1.0.0 com/hier/Service#"
