@@ -1,0 +1,16 @@
+{
+  "name": "horizon",
+  "owner": {
+    "name": "horizon"
+  },
+  "metadata": {
+    "description": "Claude Code plugin for Horizon"
+  },
+  "plugins": [
+    {
+      "name": "horizon",
+      "source": "./",
+      "description": "Horizon's cross-repository navigation as MCP tools"
+    }
+  ]
+}

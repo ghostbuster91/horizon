@@ -28,6 +28,34 @@
         in {
           inherit cli;
           default = cli;
+
+          # The Neovim plugin (editors/nvim) from the same commit as the binary, with its
+          # default `cmd` pinned to this build's `horizon` (still overridable through
+          # `setup({ cmd = ... })`). For home-manager:
+          # `programs.neovim.plugins = [ inputs.horizon.packages.<system>.nvim-plugin ]`.
+          # Built apart from `cli` rather than installed by it: `cli`'s source is
+          # filtered down to what scala.lock.json lists.
+          nvim-plugin = pkgs.vimUtils.buildVimPlugin {
+            pname = "horizon-nvim";
+            inherit (cli) version;
+            src = ./editors/nvim;
+            postPatch = ''
+              substituteInPlace lua/horizon/init.lua \
+                --replace-fail 'local HORIZON_BIN = "horizon"' \
+                  'local HORIZON_BIN = "${cli}/bin/horizon"'
+            '';
+          };
+
+          # The Claude Code plugin (editors/claude-plugin): `horizon mcp` as an MCP server,
+          # pinned to this build's `horizon` (still overridable with $HORIZON_BIN). Pass it
+          # with `claude --plugin-dir`, or list it in a home-manager plugin list:
+          # `inputs.horizon.packages.<system>.claude-plugin`.
+          claude-plugin = pkgs.runCommand "horizon-claude-plugin" { } ''
+            cp -r ${./editors/claude-plugin} $out
+            chmod -R u+w $out
+            substituteInPlace $out/.claude-plugin/plugin.json \
+              --replace-fail '"''${HORIZON_BIN:-horizon}"' '"''${HORIZON_BIN:-${cli}/bin/horizon}"'
+          '';
         });
 
       devShells = eachSystem (system:

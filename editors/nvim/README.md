@@ -15,6 +15,21 @@ Requires Neovim 0.10 or later.
   end }
 ```
 
+With Nix, the flake's `nvim-plugin` package is this directory, with its default `cmd`
+pinned to the `horizon` from the same build. You can still override it with `setup({ cmd = ... })`:
+
+```nix
+# home-manager
+programs.neovim.plugins = [{
+  plugin = inputs.horizon.packages.${pkgs.system}.nvim-plugin;
+  type = "lua";
+  config = ''require("horizon").setup({ filetypes = { "scala", "java" } })'';
+}];
+```
+
+Without home-manager, `nix build github:ghostbuster91/horizon#nvim-plugin` and put
+`result` on your `runtimepath` (or give lazy.nvim `dir = "/path/to/result"`).
+
 Log in once with `horizon login --url https://horizon.example.com`.
 
 - The usual LSP mappings (`gd`, `gr`, `gi`, `K`, workspace symbols) work. In your own

@@ -1,0 +1,15 @@
+{
+  "name": "horizon",
+  "description": "Cross-repository code navigation for coding agents: `horizon mcp`'s tools (search symbols, find references and implementations, read files of other repositories at an indexed commit)",
+  "version": "0.1.0",
+  "author": {
+    "name": "horizon"
+  },
+  "keywords": ["code-intelligence", "scip", "navigation", "mcp"],
+  "mcpServers": {
+    "horizon": {
+      "command": "${HORIZON_BIN:-horizon}",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -233,6 +233,17 @@ horizon login --url https://horizon.example.com
 claude mcp add horizon -- horizon mcp             # Claude Code; other clients: run `horizon mcp`
 ```
 
+For Claude Code there is also a plugin ([`editors/claude-plugin`](editors/claude-plugin)),
+which registers the same server:
+
+- **Nix / home-manager:** `inputs.horizon.packages.<system>.claude-plugin` is the plugin
+  with `horizon` pinned to the same build (`$HORIZON_BIN` still overrides it). Pass it with
+  `claude --plugin-dir`, or add it to your Claude Code plugin list.
+- **Without Nix:** `/plugin install horizon --marketplace https://github.com/ghostbuster91/horizon.git`
+  in Claude Code (2.1.275 or later), or
+  `claude plugin marketplace add ghostbuster91/horizon && claude plugin install horizon@horizon`.
+  It runs the `horizon` on your `PATH`, or `$HORIZON_BIN`.
+
 Every tool is also a command, for a person or a script: `horizon mcp <tool>` makes the
 call an agent would make and prints the result as JSON. Required arguments are
 positional; the rest are flags named after the tool's arguments (`--exclude-repository`,

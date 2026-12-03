@@ -13,8 +13,12 @@ local M = {}
 
 local SCHEME = "horizon://"
 
+-- The Nix package (`packages.<system>.nvim-plugin`) pins this to its build's binary;
+-- `setup({ cmd = ... })` still overrides it.
+local HORIZON_BIN = "horizon"
+
 local defaults = {
-  cmd = { "horizon", "lsp" },
+  cmd = { HORIZON_BIN, "lsp" },
   filetypes = { "scala", "java" },
 }
 
