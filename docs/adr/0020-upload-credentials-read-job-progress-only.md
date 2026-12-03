@@ -1,6 +1,7 @@
 # 0020: An upload credential reads its job's progress, never the snapshot
 
-- **Status**: Accepted
+- **Status**: Accepted (and, since [0030](0030-skipping-an-upload-whose-snapshot-is-there.md),
+  whether the upload it may make is already indexed)
 - **Supersedes**: [0013](0013-private-repository-access.md) item 6 and
   [0015](0015-internal-repositories-for-signed-in-users.md) item 2, as far as a CI bearer
   reading "its own upload's job and snapshot"

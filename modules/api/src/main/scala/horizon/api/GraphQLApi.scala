@@ -46,7 +46,7 @@ object GraphQLApi {
   val MaxCost: Double = 10000.0
 
   private val CiAllowedRootFields: Set[String] =
-    Set("createIndexUpload", "finalizeIndexUpload", "ingestJob")
+    Set("createIndexUpload", "finalizeIndexUpload", "ingestJob", "isIndexed")
 
   private def fieldCost(field: Field): Double =
     if field.name == "text" then 50.0 else 1.0
@@ -100,7 +100,7 @@ object GraphQLApi {
     * resolve only against the pre-registered allowlist above.
     *
     * Unvalidated `Bearer` requests are allowed past this gate *only* into
-    * [[ciOperationGate]], which restricts them to the three CI control-plane operations
+    * [[ciOperationGate]], which restricts them to the four CI control-plane operations
     * that authenticate the bearer token before touching data.
     */
   private def adHocGate(

@@ -256,6 +256,69 @@ object CliCommandsSuite extends SimpleIOSuite {
     )
   }
 
+  pureTest("indexed takes upload's options without the index, and infers the kind the same way") {
+    def parsed(env: Map[String, String], args: String*) =
+      CliCommands.command.parse(
+        "indexed" :: args.toList,
+        Map("HORIZON_URL" -> "https://horizon.example.com") ++ env
+      ) match {
+        case Right(CliCommand.Indexed(opts)) => Some(opts)
+        case _                               => None
+      }
+    // A sync repository's job, before it has checked anything out.
+    val sync = parsed(
+      Map(
+        "GITHUB_REPOSITORY" -> "acme/sync",
+        "GITHUB_REF"        -> "refs/heads/main",
+        "GITHUB_SHA"        -> ("a" * 40),
+        "GITHUB_EVENT_NAME" -> "schedule"
+      ),
+      "--repo",
+      "acme/widgets",
+      "--ref",
+      "refs/tags/v1.2.3",
+      "--commit",
+      validSha
+    )
+    // A repository's own job: everything from the environment.
+    val own = parsed(
+      Map("GITHUB_REPOSITORY" -> "acme/widgets", "GITHUB_REF" -> "refs/heads/main")
+    )
+    expect.all(
+      sync.map(o => (o.repo, o.ref, o.kind, o.commitSource.commit, o.commitSource.jobCommit)) ==
+        Some(
+          (
+            RepoSlug("acme", "widgets"),
+            "refs/tags/v1.2.3",
+            SnapshotKind.Release,
+            Some(validSha),
+            Some("a" * 40)
+          )
+        ),
+      own.map(o => (o.repo, o.ref, o.kind, o.toolName, o.commitSource.commit)) ==
+        Some(
+          (
+            RepoSlug("acme", "widgets"),
+            "refs/heads/main",
+            SnapshotKind.BranchHead,
+            "scip-java",
+            None
+          )
+        ),
+      // No index to name.
+      parsed(
+        Map("GITHUB_REPOSITORY" -> "acme/widgets", "GITHUB_REF" -> "refs/heads/main"),
+        "--index",
+        "x"
+      ).isEmpty,
+      parsed(
+        Map("GITHUB_REPOSITORY" -> "acme/widgets", "GITHUB_REF" -> "refs/heads/main"),
+        "--commit",
+        "abc123"
+      ).isEmpty
+    )
+  }
+
   pureTest("rejects malformed repo slugs, abbreviated SHAs, and the removed --clone-url") {
     val badRepo = CliCommands.command.parse(
       List(

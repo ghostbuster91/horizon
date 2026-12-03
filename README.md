@@ -220,15 +220,32 @@ jobs:
     strategy:
       matrix:
         repo: [acme/widgets, acme/gadgets]
+    env:
+      HORIZON_URL: https://horizon.example.com
     steps:
-      - uses: actions/checkout@v4
+      # Skip the build when Horizon already has this commit (ADR 0030).
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.READ_TOKEN }}   # can read the repositories in the list
+          GH_HOST: ghe.example.com
+        run: |
+          sha=$(gh api "repos/${{ matrix.repo }}/commits/main" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if horizon indexed --repo ${{ matrix.repo }} --ref refs/heads/main --commit "$sha"
+          then echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v4
         with:
           repository: ${{ matrix.repo }}
-          token: ${{ secrets.READ_TOKEN }}   # can read the repositories in the list
-      # … set up the JDK and build tool …
-      - run: scip-java index
-      - run: >
-          horizon upload --url https://horizon.example.com
+          ref: ${{ steps.check.outputs.sha }}
+          token: ${{ secrets.READ_TOKEN }}
+      # … set up the JDK and build tool, with the same `if:` …
+      - if: steps.check.outputs.skip != 'true'
+        run: scip-java index
+      - if: steps.check.outputs.skip != 'true'
+        run: >
+          horizon upload
           --index index.scip
           --repo ${{ matrix.repo }}
           --ref refs/heads/main
@@ -236,9 +253,18 @@ jobs:
 ```
 
 Pass `--repo` and `--ref`: their defaults are the sync repository's own. `--commit`
-defaults to the checkout, as everywhere. `READ_TOKEN` is only for cloning; Horizon learns
-the repository's visibility, id and default branch from GHE through its reader App. To
-index a release, check out the tag and pass `--ref refs/tags/<tag>`.
+defaults to the checkout, as everywhere; `horizon indexed` runs before there is one, so it
+is given the commit the checkout then takes. `READ_TOKEN` is only for reading and cloning
+the repositories; Horizon learns their visibility, id and default branch from GHE through
+its reader App. To index a release, check out the tag and pass `--ref refs/tags/<tag>`.
+
+`horizon indexed` takes `horizon upload`'s options without `--index`, and exits 0 when
+Horizon has a ready snapshot of that repository, commit and tool, with that ref and kind:
+what the upload would make. Anything else, an error included, exits 1, so the job builds
+when in doubt. Re-indexing a commit that is already there (a new scip-java, a fixed build)
+is running the upload without the check. Use it for default branches and tags: a branch
+that is never uploaded again is retired after `HORIZON_GC_BRANCH_IDLE_RETENTION`, however
+often it was checked (ADR 0028, 0030).
 
 A sync repository's job is refused from a pull request, from any branch but the default,
 and for a repository outside its organization. Anyone who can push to its default branch
@@ -433,7 +459,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
-| `HORIZON_URL` | `upload`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
+| `HORIZON_URL` | `upload`, `indexed`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 
 ### Actions OIDC

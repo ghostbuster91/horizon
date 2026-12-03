@@ -25,7 +25,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
 | [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted (extended between uploads by 0021; a renamed repository's row by 0023; an Actions upload's commit and ref by 0025; a sync repository's uploads by 0029) |
 | [0019](0019-postgres-connections-fail-on-silence-not-idleness.md) | Postgres connections fail on an unanswered request, never on idleness | Accepted |
-| [0020](0020-upload-credentials-read-job-progress-only.md) | An upload credential reads its job's progress, never the snapshot | Accepted |
+| [0020](0020-upload-credentials-read-job-progress-only.md) | An upload credential reads its job's progress, never the snapshot | Accepted (whether its upload is already indexed by 0030) |
 | [0021](0021-visibility-between-uploads.md) | Between uploads, a repository's visibility can only tighten | Accepted (a renamed or transferred repository's row superseded by 0023; pull-request and branch-deletion events added by 0028) |
 | [0022](0022-sessions-last-24-hours.md) | A session lasts 24 hours | Accepted |
 | [0023](0023-a-repository-is-ghes-id-not-its-name.md) | A repository is GHE's id for it, not its name | Accepted |
@@ -35,6 +35,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0027](0027-references-from-default-branch-heads.md) | Across repositories, a repository's references are its default branch's | Accepted |
 | [0028](0028-retiring-the-snapshot-of-a-finished-ref.md) | The last snapshot of a ref that stops uploading is retired | Accepted |
 | [0029](0029-sync-repository-uploads-for-its-organization.md) | A sync repository uploads for the rest of its organization | Accepted |
+| [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
 
 ## Conventions
 

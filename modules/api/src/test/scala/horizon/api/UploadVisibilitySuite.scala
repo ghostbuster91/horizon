@@ -1026,4 +1026,187 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       errorsOf(noApp).contains("upload not found or not authorized")
     )
   }
+
+  /** Runs `isIndexed` for `org/name` as `viewer`; returns the answer, or the errors. */
+  private def isIndexed(
+      viewer: ViewerContext,
+      org: String,
+      name: String,
+      commit: Int,
+      ref: String = "refs/heads/main",
+      kind: String = "BRANCH_HEAD",
+      tool: String = "scip-java",
+      answers: Map[(String, String), GheRepository] = Map.empty,
+      gheToken: Option[String] = None,
+      sync: SyncRepositories[IO] = SyncRepositories.disabled
+  ): IO[Either[String, Boolean]] = {
+    val asked   = Ref.unsafe[IO, List[(String, String)]](Nil)
+    val harness = new ApiHarness(
+      database,
+      objects,
+      gheRepositories = Ghe(answers, asked),
+      syncRepositories = sync
+    )
+    val ghe   = gheToken.fold("")(token => s""", gheToken: "$token"""")
+    val query =
+      s"""query {
+         |  isIndexed(input: {
+         |    repo: { owner: "$org", name: "$name" },
+         |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind,
+         |    toolName: "$tool"$ghe
+         |  })
+         |}""".stripMargin
+    harness.resources
+      .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+      .use { resources =>
+        runZio(
+          GraphQLApi.build(Env.live(resources)).flatMap { api =>
+            ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
+              interpreter
+                .provideEnvironment(ZEnvironment(viewer))
+                .executeRequest(GraphQLRequest(query = Some(query)))
+            }
+          }
+        )
+      }
+      .map(response =>
+        if response.errors.nonEmpty then Left(errorsOf(response))
+        else Right(response.data.toString.contains("\"isIndexed\":true"))
+      )
+  }
+
+  /** A repository row GHE's `id` is, with `snapshots` of it: `(commit, ref, kind, status)`. */
+  private def indexedRepo(
+      name: String,
+      id: Option[Long],
+      snapshots: (Int, String, String, String)*
+  ): IO[Unit] =
+    IO(database.withConnection { connection =>
+      val rows   = Rows(connection)
+      val repoId = rows.repo("acme", name)
+      id.foreach(gheId =>
+        connection.exec("UPDATE repo SET ghe_repo_id = ? WHERE id = ?", gheId, repoId)
+      )
+      snapshots.foreach((commit, ref, kind, status) =>
+        rows.snapshot(repoId, Rows.sha(commit), kind = kind, status = status, ref = ref)
+      )
+    })
+
+  test("isIndexed answers whether exactly this upload's snapshot is there and ready (ADR 0030)") {
+    val tag                                                 = "refs/tags/v1.0.0"
+    def token(commit: Int, ref: String = "refs/heads/main") =
+      bearer(actionsToken("acme/indexed", "internal", 1101L, commit, ref))
+    for {
+      _ <- indexedRepo(
+             "indexed",
+             Some(1101L),
+             (90, "refs/heads/main", "branch_head", "ready"),
+             (91, "refs/heads/main", "branch_head", "failed"),
+             (92, "refs/heads/main", "branch_head", "ingesting")
+           )
+      ready <- isIndexed(token(90), "acme", "indexed", 90)
+      // The same commit, tagged: its release has still to be uploaded.
+      tagged    <- isIndexed(token(90, tag), "acme", "indexed", 90, ref = tag, kind = "RELEASE")
+      otherTool <- isIndexed(token(90), "acme", "indexed", 90, tool = "scip-python")
+      failed    <- isIndexed(token(91), "acme", "indexed", 91)
+      inFlight  <- isIndexed(token(92), "acme", "indexed", 92)
+      never     <- isIndexed(token(93), "acme", "indexed", 93)
+    } yield expect.all(
+      ready == Right(true),
+      tagged == Right(false),
+      otherTool == Right(false),
+      failed == Right(false),
+      inFlight == Right(false),
+      never == Right(false)
+    )
+  }
+
+  test("isIndexed is authorized as the upload would be, and answers nothing to anyone else") {
+    for {
+      _           <- indexedRepo("guarded", Some(1102L), (94, "refs/heads/main", "branch_head", "ready"))
+      otherCommit <- isIndexed(
+                       bearer(actionsToken("acme/guarded", "internal", 1102L, 95)),
+                       "acme",
+                       "guarded",
+                       94
+                     )
+      otherRepo <- isIndexed(
+                     bearer(actionsToken("acme/elsewhere", "internal", 1103L, 94)),
+                     "acme",
+                     "guarded",
+                     94
+                   )
+      notAToken <- isIndexed(bearer("not-a-token"), "acme", "guarded", 94)
+      anonymous <- isIndexed(
+                     ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly),
+                     "acme",
+                     "guarded",
+                     94
+                   )
+    } yield expect.all(
+      otherCommit.left.exists(_.contains("is for commit")),
+      otherRepo.left.exists(_.contains("not authorized to upload for acme/guarded")),
+      notAToken.left.exists(_.contains("not authorized to upload for acme/guarded")),
+      anonymous.isLeft
+    )
+  }
+
+  test("isIndexed finds the repository by GHE's id, and by name only for a row without one") {
+    for {
+      // A row GHE's 1104 used to be filed under this name; the token is for 1105.
+      _      <- indexedRepo("handed-on", Some(1104L), (96, "refs/heads/main", "branch_head", "ready"))
+      _      <- indexedRepo("unnamed", None, (97, "refs/heads/main", "branch_head", "ready"))
+      handed <- isIndexed(
+                  bearer(actionsToken("acme/handed-on", "internal", 1105L, 96)),
+                  "acme",
+                  "handed-on",
+                  96
+                )
+      byName <- isIndexed(
+                  bearer(actionsToken("acme/unnamed", "internal", 1106L, 97)),
+                  "acme",
+                  "unnamed",
+                  97
+                )
+    } yield expect.all(handed == Right(false), byName == Right(true))
+  }
+
+  test("isIndexed takes an upload token with its GHE token, and a sync repository's job") {
+    for {
+      _ <-
+        indexedRepo("token-checked", Some(1107L), (98, "refs/heads/main", "branch_head", "ready"))
+      rowId <- IO(
+                 database
+                   .withConnection(
+                     _.query("SELECT id FROM repo WHERE ghe_name = 'token-checked'")(_.getLong(1))
+                   )
+                   .head
+               )
+      secret <- uploadToken(rowId)
+      answer  = GheRepository(
+                 GheRepoId(1107L),
+                 "acme/token-checked",
+                 Visibility.Internal,
+                 canPush = false,
+                 defaultBranch = "main",
+                 ownerId = ApiHarness.ownerIdOf("acme")
+               )
+      byToken <- isIndexed(
+                   bearer(secret),
+                   "acme",
+                   "token-checked",
+                   98,
+                   answers = Map(("ghp_ci", "acme/token-checked") -> answer),
+                   gheToken = Some("ghp_ci")
+                 )
+      asked  <- Ref.of[IO, List[String]](Nil)
+      bySync <- isIndexed(
+                  syncToken(),
+                  "acme",
+                  "token-checked",
+                  98,
+                  sync = Sync(asked, Map("acme/token-checked" -> answer))
+                )
+    } yield expect.all(byToken == Right(true), bySync == Right(true))
+  }
 }

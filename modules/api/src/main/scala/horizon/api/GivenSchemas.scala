@@ -56,6 +56,7 @@ given pageInfoSchema: Schema[ViewerContext, PageInfo]                           
 given repoInputSchema: Schema[ViewerContext, RepoInput]                           = Schema.gen
 given repositoryRefInputSchema: Schema[ViewerContext, RepositoryRefInput]         = Schema.gen
 given createIndexUploadInputSchema: Schema[ViewerContext, CreateIndexUploadInput] = Schema.gen
+given isIndexedInputSchema: Schema[ViewerContext, IsIndexedInput]                 = Schema.gen
 given indexUploadSchema: Schema[ViewerContext, IndexUpload]                       = Schema.gen
 given symbolSchema: Schema[ViewerContext, Symbol]                                 = Schema.gen
 given documentSchema: Schema[ViewerContext, Document]                             = Schema.gen

@@ -31,6 +31,7 @@ enum CliCommand {
   case Api
   case Worker
   case Upload(options: UploadOptions)
+  case Indexed(options: IndexedOptions)
   case RegisterRepo(options: RegisterRepoOptions)
   case IssueToken(options: IssueTokenOptions)
   case ListTokens
@@ -86,6 +87,35 @@ final case class UploadOptions(
       * names the head commit the job was started for, which nothing else does.
       */
     eventPath: Option[Path] = None
+) {
+
+  /** Which commit to upload: `--commit`, or what the checkout and the job say. */
+  def commitSource: CommitSource = CommitSource(commit, jobCommit, pullRequest, eventPath)
+}
+
+/** What decides which commit an upload is of (`CheckoutCommit`): `--commit`, and in an
+  * Actions job the commit it was started for, whether it is a pull request's, and its event
+  * payload.
+  */
+final case class CommitSource(
+    commit: Option[String],
+    jobCommit: Option[String],
+    pullRequest: Boolean,
+    eventPath: Option[Path]
+)
+
+/** `horizon indexed`: the upload `horizon upload` would make, less the index (ADR 0030). */
+final case class IndexedOptions(
+    url: Uri,
+    repo: RepoSlug,
+    ref: String,
+    kind: SnapshotKind,
+    toolName: String,
+    token: Option[String],
+    gheToken: Option[String],
+    oidcAudience: String,
+    sourceRoot: Option[Path],
+    commitSource: CommitSource
 )
 
 final case class RegisterRepoOptions(
@@ -167,18 +197,98 @@ object CliCommands {
       Opts(CliCommand.Worker)
     )
 
+  // What an upload is of, and with which credential: `upload` and `indexed`, which asks
+  // about the upload it would make (ADR 0030), read them the same way.
+  private val uploadUrl: Opts[Uri] =
+    Opts
+      .option[Uri]("url", help = "Horizon base URL or GraphQL endpoint.")
+      .orElse(Opts.env[Uri]("HORIZON_URL", help = "Horizon base URL or GraphQL endpoint."))
+
+  private val uploadRepo: Opts[RepoSlug] =
+    Opts
+      .option[RepoSlug]("repo", short = "r", help = "Repository in org/name format.")
+      .orElse(Opts.env[RepoSlug]("GITHUB_REPOSITORY", help = "Repository in org/name format."))
+
+  private val uploadCommit: Opts[Option[String]] =
+    Opts
+      .option[String](
+        "commit",
+        short = "c",
+        help = "Full git commit SHA (40 or 64 hex chars). Defaults to the commit checked " +
+          "out in the source root."
+      )
+      .mapValidated(validateSha)
+      .orNone
+
+  private val uploadJobCommit: Opts[Option[String]] =
+    Opts
+      .env[String]("GITHUB_SHA", help = "The commit GitHub Actions started the job for.")
+      .mapValidated(validateSha)
+      .orNone
+
+  private val uploadPullRequest: Opts[Boolean] =
+    Opts
+      .env[String]("GITHUB_EVENT_NAME", help = "The GitHub Actions event the job runs for.")
+      .orNone
+      .map(_.contains("pull_request"))
+
+  private val uploadEventPath: Opts[Option[Path]] =
+    Opts.env[Path]("GITHUB_EVENT_PATH", help = "The GitHub Actions event payload.").orNone
+
+  private val uploadRef: Opts[String] =
+    Opts
+      .option[String]("ref", help = "Git ref (e.g. refs/heads/main or refs/tags/v1.0.0).")
+      .orElse(Opts.env[String]("GITHUB_REF", help = "Git ref."))
+
+  private val uploadKind: Opts[Option[SnapshotKind]] =
+    Opts
+      .option[SnapshotKind](
+        "kind",
+        help = "Snapshot profile (branch_head|release). Defaults to release for refs/tags/*."
+      )
+      .orNone
+
+  private val uploadToolName: Opts[String] =
+    Opts.option[String]("tool", help = "Indexer tool name.").withDefault("scip-java")
+
+  private val uploadToken: Opts[Option[String]] =
+    Opts
+      .option[String](
+        "token",
+        help = "Upload token or OIDC JWT. Without one: the GitHub Actions OIDC token, " +
+          "then the session `horizon login` stored for --url."
+      )
+      .orElse(Opts.env[String]("HORIZON_UPLOAD_TOKEN", help = "Fallback CI upload token."))
+      .orNone
+
+  private val uploadGheToken: Opts[Option[String]] =
+    Opts
+      .option[String](
+        "ghe-token",
+        help = "GHE token that can read the repository; an upload token needs one, for GHE " +
+          "to say how visible the repository is. Sent to Horizon, which uses it once."
+      )
+      .orElse(Opts.env[String]("HORIZON_GHE_TOKEN", help = "GHE token for --ghe-token."))
+      .orNone
+
+  private val uploadOidcAudience: Opts[String] =
+    Opts
+      .option[String]("oidc-audience", help = "Audience requested from GitHub Actions OIDC.")
+      .withDefault("horizon")
+
+  private val uploadSourceRoot: Opts[Option[Path]] =
+    Opts
+      .option[Path](
+        "source-root",
+        help = "Checkout to fill in missing source text from (default: the git top level " +
+          "of the working directory). Files outside it are never read."
+      )
+      .orNone
+
   private val uploadCmd: Opts[CliCommand] =
     Opts.subcommand("upload", "Upload an aggregated SCIP index to Horizon.") {
-      val url =
-        Opts
-          .option[Uri]("url", help = "Horizon base URL or GraphQL endpoint.")
-          .orElse(Opts.env[Uri]("HORIZON_URL", help = "Horizon base URL or GraphQL endpoint."))
       val indexPath =
         Opts.option[Path]("index", short = "i", help = "Path to the aggregated index.scip file.")
-      val repo =
-        Opts
-          .option[RepoSlug]("repo", short = "r", help = "Repository in org/name format.")
-          .orElse(Opts.env[RepoSlug]("GITHUB_REPOSITORY", help = "Repository in org/name format."))
       val defaultBranch =
         Opts
           .option[String](
@@ -187,63 +297,6 @@ object CliCommands {
               "upload token or a `horizon login` session, GHE says which it is."
           )
           .withDefault("main")
-      val commit =
-        Opts
-          .option[String](
-            "commit",
-            short = "c",
-            help = "Full git commit SHA (40 or 64 hex chars). Defaults to the commit checked " +
-              "out in the source root."
-          )
-          .mapValidated(validateSha)
-          .orNone
-      val jobCommit =
-        Opts
-          .env[String]("GITHUB_SHA", help = "The commit GitHub Actions started the job for.")
-          .mapValidated(validateSha)
-          .orNone
-      val pullRequest =
-        Opts
-          .env[String]("GITHUB_EVENT_NAME", help = "The GitHub Actions event the job runs for.")
-          .orNone
-          .map(_.contains("pull_request"))
-      val eventPath =
-        Opts.env[Path]("GITHUB_EVENT_PATH", help = "The GitHub Actions event payload.").orNone
-      val ref =
-        Opts
-          .option[String]("ref", help = "Git ref (e.g. refs/heads/main or refs/tags/v1.0.0).")
-          .orElse(Opts.env[String]("GITHUB_REF", help = "Git ref."))
-      val kind =
-        Opts
-          .option[SnapshotKind](
-            "kind",
-            help = "Snapshot profile (branch_head|release). Defaults to release for refs/tags/*."
-          )
-          .orNone
-      val toolName =
-        Opts.option[String]("tool", help = "Indexer tool name.").withDefault("scip-java")
-      val token =
-        Opts
-          .option[String](
-            "token",
-            help = "Upload token or OIDC JWT. Without one: the GitHub Actions OIDC token, " +
-              "then the session `horizon login` stored for --url."
-          )
-          .orElse(Opts.env[String]("HORIZON_UPLOAD_TOKEN", help = "Fallback CI upload token."))
-          .orNone
-      val gheToken =
-        Opts
-          .option[String](
-            "ghe-token",
-            help = "GHE token that can read the repository; an upload token needs one, for GHE " +
-              "to say how visible the repository is. Sent to Horizon, which uses it once."
-          )
-          .orElse(Opts.env[String]("HORIZON_GHE_TOKEN", help = "GHE token for --ghe-token."))
-          .orNone
-      val oidcAudience =
-        Opts
-          .option[String]("oidc-audience", help = "Audience requested from GitHub Actions OIDC.")
-          .withDefault("horizon")
       val waitForReady =
         Opts.flag("wait", short = "w", help = "Poll ingestJob until READY or FAILED.").orFalse
       val pollInterval =
@@ -257,14 +310,6 @@ object CliCommands {
             help = "Maximum wait duration when --wait is set."
           )
           .withDefault(15.minutes)
-      val sourceRoot =
-        Opts
-          .option[Path](
-            "source-root",
-            help = "Checkout to fill in missing source text from (default: the git top level " +
-              "of the working directory). Files outside it are never read."
-          )
-          .orNone
       val noFillText =
         Opts
           .flag(
@@ -275,18 +320,26 @@ object CliCommands {
 
       val core =
         (
-          url,
+          uploadUrl,
           indexPath,
-          repo,
+          uploadRepo,
           defaultBranch,
-          commit,
-          ref,
-          kind,
-          toolName
+          uploadCommit,
+          uploadRef,
+          uploadKind,
+          uploadToolName
         ).tupled
       val authAndWait =
-        (token, gheToken, oidcAudience, waitForReady, pollInterval, waitTimeout).tupled
-      val sources = (sourceRoot, noFillText, jobCommit, pullRequest, eventPath).tupled
+        (
+          uploadToken,
+          uploadGheToken,
+          uploadOidcAudience,
+          waitForReady,
+          pollInterval,
+          waitTimeout
+        ).tupled
+      val sources =
+        (uploadSourceRoot, noFillText, uploadJobCommit, uploadPullRequest, uploadEventPath).tupled
 
       (core, authAndWait, sources).mapN {
         case (
@@ -294,10 +347,7 @@ object CliCommands {
               (tok, ghe, aud, waitFlag, poll, timeout),
               (root, noFill, jobSha, pull, payload)
             ) =>
-          val resolvedKind =
-            maybeKind.getOrElse(
-              if rf.startsWith("refs/tags/") then SnapshotKind.Release else SnapshotKind.BranchHead
-            )
+          val resolvedKind = kindOf(maybeKind, rf)
           CliCommand.Upload(
             UploadOptions(
               url = u,
@@ -319,6 +369,46 @@ object CliCommands {
               jobCommit = jobSha,
               pullRequest = pull,
               eventPath = payload
+            )
+          )
+      }
+    }
+
+  /** `--kind`, or a release for a tag and a branch head for anything else. */
+  private def kindOf(kind: Option[SnapshotKind], ref: String): SnapshotKind =
+    kind.getOrElse(
+      if ref.startsWith("refs/tags/") then SnapshotKind.Release else SnapshotKind.BranchHead
+    )
+
+  private val indexedCmd: Opts[CliCommand] =
+    Opts.subcommand(
+      "indexed",
+      "Exit 0 if Horizon already has the snapshot this upload would make (same repository, " +
+        "commit, tool, ref and kind), so it can be skipped; 1 otherwise, an error included. " +
+        "Takes upload's options, without the index."
+    ) {
+      (
+        (uploadUrl, uploadRepo, uploadCommit, uploadRef, uploadKind, uploadToolName).tupled,
+        (uploadToken, uploadGheToken, uploadOidcAudience).tupled,
+        (uploadSourceRoot, uploadJobCommit, uploadPullRequest, uploadEventPath).tupled
+      ).mapN {
+        case (
+              (url, repo, commit, ref, kind, tool),
+              (token, gheToken, audience),
+              (root, jobCommit, pullRequest, eventPath)
+            ) =>
+          CliCommand.Indexed(
+            IndexedOptions(
+              url = url,
+              repo = repo,
+              ref = ref,
+              kind = kindOf(kind, ref),
+              toolName = tool,
+              token = token,
+              gheToken = gheToken,
+              oidcAudience = audience,
+              sourceRoot = root,
+              commitSource = CommitSource(commit, jobCommit, pullRequest, eventPath)
             )
           )
       }
@@ -438,6 +528,7 @@ object CliCommands {
     apiCmd
       .orElse(workerCmd)
       .orElse(uploadCmd)
+      .orElse(indexedCmd)
       .orElse(registerRepoCmd)
       .orElse(tokenCmd)
       .orElse(sessionKeyCmd)

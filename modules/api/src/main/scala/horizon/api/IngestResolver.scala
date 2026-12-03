@@ -82,6 +82,18 @@ object IngestResolver {
       ZQuery.fromZIO(Bridge.task(finalize(viewer, args, env))(using env.resources.ioRuntime))
     }
 
+  /** Whether the upload `args` describes would find its snapshot already there (ADR 0030),
+    * asked by whoever could make that upload: the same authorization as
+    * `createIndexUpload`, and nothing but a yes or a no back.
+    */
+  def isIndexed(
+      args: IsIndexedArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Boolean] =
+    ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
+      ZQuery.fromZIO(Bridge.task(indexed(viewer, args.input, env))(using env.resources.ioRuntime))
+    }
+
   def ingestJob(
       args: IngestJobArgs,
       env: Env
@@ -103,7 +115,7 @@ object IngestResolver {
       // across outbound GHE / JWKS HTTP calls): `upsertRepo` updates visibility on
       // conflict, so running it beforehand would let an unauthorized caller rewrite a
       // repo's visibility even when authorization rejects the request.
-      described <- authorizeUpload(env, viewer.identity, input)
+      described <- authorizeUpload(env, viewer.identity, UploadSubject.of(input))
       created   <- uploads.create(
                    RepoCoordinates(
                      org = input.repo.org,
@@ -135,16 +147,84 @@ object IngestResolver {
       _ <- IO.raiseWhen(input.sizeBytes > MaxUploadBytes)(
              GraphQLError(s"sizeBytes exceeds maximum upload size ($MaxUploadBytes bytes)")
            )
+      _ <- validateSubject(UploadSubject.of(input))
+    } yield ()
+
+  private def validateSubject(subject: UploadSubject): IO[Unit] =
+    for {
       _ <- IO.raiseUnless(
-             horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.org) &&
-               horizon.auth.GheRepositoryLookup.isValidSegment(input.repo.name)
+             horizon.auth.GheRepositoryLookup.isValidSegment(subject.org) &&
+               horizon.auth.GheRepositoryLookup.isValidSegment(subject.name)
            )(GraphQLError("invalid repository org or name"))
-      _ <- input.gheToken match {
+      _ <- subject.gheToken match {
              case Some(token) if token.isEmpty || token.exists(c => c <= 0x20 || c == 0x7f) =>
                IO.raiseError(GraphQLError("invalid gheToken"))
              case _ => IO.unit
            }
     } yield ()
+
+  /** What an upload says of itself that decides who may make it: `createIndexUpload`'s
+    * input, and `isIndexed`'s, which is the same less its size.
+    */
+  private final case class UploadSubject(
+      org: String,
+      name: String,
+      commitSha: String,
+      ref: String,
+      kind: SnapshotKind,
+      toolName: String,
+      gheToken: Option[String]
+  )
+
+  private object UploadSubject {
+    def of(input: CreateIndexUploadInput): UploadSubject =
+      UploadSubject(
+        input.repo.org,
+        input.repo.name,
+        input.commitSha,
+        input.ref,
+        Mappings.snapshotKind(input.kind),
+        input.toolName,
+        input.gheToken
+      )
+
+    def of(input: IsIndexedInput): UploadSubject =
+      UploadSubject(
+        input.repo.owner,
+        input.repo.name,
+        input.commitSha,
+        input.ref,
+        Mappings.snapshotKind(input.kind),
+        input.toolName,
+        input.gheToken
+      )
+  }
+
+  /** ADR 0030. Authorized as the upload would be, before the database is read, so that
+    * the answer says nothing to anyone who could not have made the upload. The repository
+    * is the one the authorization found, by GHE's id, or by name for a row no upload has
+    * given one.
+    */
+  private def indexed(viewer: ViewerContext, input: IsIndexedInput, env: Env): IO[Boolean] = {
+    val subject = UploadSubject.of(input)
+    for {
+      _         <- validateSubject(subject)
+      described <- authorizeUpload(env, viewer.identity, subject)
+      found     <- env.resources.pool.use(
+                 _.unique(Statements.isIndexed)(
+                   (
+                     described.id,
+                     subject.org,
+                     subject.name,
+                     subject.commitSha,
+                     subject.toolName,
+                     subject.ref,
+                     subject.kind
+                   )
+                 )
+               )
+    } yield found
+  }
 
   private val FinalizeUnauthorized: GraphQLError =
     GraphQLError("upload not found or not authorized")
@@ -201,34 +281,28 @@ object IngestResolver {
   private def describedByGhe(repository: GheRepository): Described =
     Described(repository.id, repository.visibility, Some(repository.defaultBranch))
 
-  /** Who may upload for the repository `input` names, which repository that is and how
+  /** Who may upload for the repository `subject` names, which repository that is and how
     * visible: each uploader's answer to all three comes from GHE, never from the mutation
     * (ADR 0018, 0023).
     */
   private def authorizeUpload(
       env: Env,
       identity: RequestIdentity,
-      input: CreateIndexUploadInput
+      subject: UploadSubject
   ): IO[Described] = {
-    val org          = input.repo.org
-    val name         = input.repo.name
+    val org          = subject.org
+    val name         = subject.name
     val expectedRepo = s"$org/$name"
     identity match {
       case RequestIdentity.Bearer(token) =>
         env.resources.gheActionsOidc.verify(token).flatMap {
           case Right(claims) if !claims.repository.equalsIgnoreCase(expectedRepo) =>
             // Nor is a token GHE signed for another repository tried as an upload token.
-            delegated(env, claims, input)
+            delegated(env, claims, org, name)
           case Right(claims) =>
             // A token GHE signed for this repository is not tried as an upload token when
             // it is for another commit or ref: it is not one.
-            covered(
-              expectedRepo,
-              claims,
-              input.commitSha,
-              input.ref,
-              Mappings.snapshotKind(input.kind)
-            ).as(
+            covered(expectedRepo, claims, subject.commitSha, subject.ref, subject.kind).as(
               Described(
                 claims.repositoryId,
                 claims.repositoryVisibility,
@@ -251,7 +325,7 @@ object IngestResolver {
                 }
               }
               .flatMap(boundTo =>
-                describedWith(env, input.gheToken, org, name)
+                describedWith(env, subject.gheToken, org, name)
                   .flatTap(sameRepository(expectedRepo, boundTo, _))
                   .map(describedByGhe)
               )
@@ -275,10 +349,9 @@ object IngestResolver {
   private def delegated(
       env: Env,
       claims: OidcClaims,
-      input: CreateIndexUploadInput
+      org: String,
+      name: String
   ): IO[Described] = {
-    val org          = input.repo.org
-    val name         = input.repo.name
     val expectedRepo = s"$org/$name"
     for {
       sync   <- syncRepositoryOf(env, expectedRepo, org, claims)
@@ -681,6 +754,29 @@ object IngestResolver {
     /** The row an upload token is checked against, with the GHE repository it is, if an
       * upload has said.
       */
+    /** A `ready` snapshot of exactly this upload: its repository, commit and tool (the
+      * snapshot's key), and its ref and kind. Another ref's snapshot of the same commit is
+      * not this upload's: a tag on an indexed commit still has its release to upload.
+      */
+    val isIndexed: skunk.Query[
+      (GheRepoId, String, String, String, String, String, SnapshotKind),
+      Boolean
+    ] =
+      sql"""SELECT EXISTS (
+               SELECT 1
+                 FROM snapshot s
+                 JOIN repo r ON r.id = s.repo_id
+                WHERE (r.ghe_repo_id = ${Codecs.gheRepoId}
+                       OR (r.ghe_repo_id IS NULL
+                           AND lower(r.ghe_org) = lower($text)
+                           AND lower(r.ghe_name) = lower($text)))
+                  AND lower(s.commit_sha) = lower($text)
+                  AND s.tool_name = $text
+                  AND s.ref = $text
+                  AND s.kind = ${Codecs.snapshotKind}
+                  AND s.status = 'ready'
+             )""".query(bool)
+
     val findRepo: skunk.Query[(String, String), (RepoId, Option[GheRepoId])] =
       sql"""SELECT id, ghe_repo_id FROM repo
              WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""

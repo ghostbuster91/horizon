@@ -32,6 +32,19 @@ final case class UploadRequest(
     gheToken: Option[String] = None
 )
 
+/** `isIndexed`: the upload [[UploadRequest]] would make, less the index (ADR 0030). */
+final case class IndexedRequest(
+    endpoint: Uri,
+    bearerToken: String,
+    org: String,
+    name: String,
+    commitSha: String,
+    ref: String,
+    kind: SnapshotKind,
+    toolName: String,
+    gheToken: Option[String] = None
+)
+
 final case class CreatedUploadResponse(
     uploadId: String,
     presignedPutUrl: String,
@@ -64,10 +77,15 @@ final case class IngestJobStatus(
   *   3. `finalizeIndexUpload` over GraphQL to verify the uploaded size and enqueue an
   *      ingest job.
   *   4. Optional polling of `ingestJob(id)` until `READY` or `FAILED`.
+  *
+  * And, before any of it, `isIndexed`: whether that upload would find its snapshot already
+  * there, so the build behind it can be skipped (ADR 0030).
   */
 trait UploadClient[F[_]] {
 
   def upload(request: UploadRequest): F[IngestJobStatus]
+
+  def isIndexed(request: IndexedRequest): F[Boolean]
 
   def pollUntilDone(
       endpoint: Uri,
@@ -127,11 +145,32 @@ object UploadClient {
       |  }
       |}""".stripMargin
 
-  private def createMutation(kind: SnapshotKind): String = {
-    val kindEnum = kind match {
+  private def kindEnum(kind: SnapshotKind): String =
+    kind match {
       case SnapshotKind.BranchHead => "BRANCH_HEAD"
       case SnapshotKind.Release    => "RELEASE"
     }
+
+  private def isIndexedQuery(kind: SnapshotKind): String =
+    s"""query IsIndexed(
+       |  $$owner: String!,
+       |  $$name: String!,
+       |  $$commitSha: String!,
+       |  $$ref: String!,
+       |  $$toolName: String!,
+       |  $$gheToken: String
+       |) {
+       |  isIndexed(input: {
+       |    repo: { owner: $$owner, name: $$name },
+       |    commitSha: $$commitSha,
+       |    ref: $$ref,
+       |    kind: ${kindEnum(kind)},
+       |    toolName: $$toolName,
+       |    gheToken: $$gheToken
+       |  })
+       |}""".stripMargin
+
+  private def createMutation(kind: SnapshotKind): String = {
     s"""mutation CreateIndexUpload(
        |  $$org: String!,
        |  $$name: String!,
@@ -150,7 +189,7 @@ object UploadClient {
        |    },
        |    commitSha: $$commitSha,
        |    ref: $$ref,
-       |    kind: $kindEnum,
+       |    kind: ${kindEnum(kind)},
        |    sizeBytes: $$sizeBytes,
        |    toolName: $$toolName,
        |    gheToken: $$gheToken
@@ -187,6 +226,22 @@ object UploadClient {
         _   <- putIndex(putUri, request.indexPath, sizeBytes)
         job <- finalizeUpload(request.endpoint, request.bearerToken, created.uploadId)
       } yield job
+
+    override def isIndexed(request: IndexedRequest): IO[Boolean] =
+      postGraphQL[Boolean](
+        request.endpoint,
+        request.bearerToken,
+        isIndexedQuery(request.kind),
+        Json.obj(
+          "owner"     -> request.org.asJson,
+          "name"      -> request.name.asJson,
+          "commitSha" -> request.commitSha.asJson,
+          "ref"       -> request.ref.asJson,
+          "toolName"  -> request.toolName.asJson,
+          "gheToken"  -> request.gheToken.asJson
+        ),
+        "isIndexed"
+      )
 
     override def pollUntilDone(
         endpoint: Uri,

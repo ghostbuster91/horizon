@@ -192,6 +192,9 @@ object CheckoutCommit {
 
   /** `root` is the checkout the index was built from (the source root). */
   def forUpload(options: UploadOptions, root: Path): IO[String] =
+    of(options.commitSource, root)
+
+  def of(options: CommitSource, root: Path): IO[String] =
     WorkspaceRepo.headAt(root.toNioPath).flatMap { checkedOut =>
       if options.pullRequest then ofPullRequest(options, root, checkedOut)
       else
@@ -207,7 +210,7 @@ object CheckoutCommit {
     }
 
   private def ofPullRequest(
-      options: UploadOptions,
+      options: CommitSource,
       root: Path,
       checkedOut: Option[String]
   ): IO[String] = {

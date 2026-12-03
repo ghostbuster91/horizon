@@ -18,6 +18,7 @@ import horizon.db.Sessions
   *   - `horizon api` — starts the GraphQL/OAuth HTTP server role
   *   - `horizon worker` — starts the background ingest worker, reaper, and GC role
   *   - `horizon upload` — streams a SCIP index from CI directly to S3 via GraphQL handshake
+  *   - `horizon indexed` — whether that upload's snapshot is already there (ADR 0030)
   *   - `horizon repo register` — registers a repository row in Postgres
   *   - `horizon token issue|list|revoke` — manages fallback scoped CI upload tokens
   *   - `horizon session-key rotate|list|retire` — the session cipher's data keys (ADR 0024)
@@ -45,6 +46,7 @@ object Main
     case CliCommand.Api                           => horizon.api.Main.serve(runtime)
     case CliCommand.Worker                        => horizon.ingest.Main.run(Nil)
     case CliCommand.Upload(options)               => runUpload(options)
+    case CliCommand.Indexed(options)              => runIndexed(options)
     case CliCommand.RegisterRepo(opts)            => runRegisterRepo(opts)
     case CliCommand.IssueToken(options)           => runIssueToken(options)
     case CliCommand.ListTokens                    => runListTokens
@@ -69,8 +71,13 @@ object Main
       for {
         root      <- options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure)
         commitSha <- CheckoutCommit.forUpload(options, root)
-        token     <- resolveUploadToken(options, ActionsOidcClient.instance(httpClient))
-        job       <- uploadable(options, root).use { indexPath =>
+        token     <- resolveUploadToken(
+                   options.token,
+                   options.url,
+                   options.oidcAudience,
+                   ActionsOidcClient.instance(httpClient)
+                 )
+        job <- uploadable(options, root).use { indexPath =>
                  uploader.upload(
                    UploadRequest(
                      endpoint = endpoint,
@@ -118,6 +125,43 @@ object Main
       } yield exit
     }
 
+  /** ADR 0030: whether the upload these options describe would find its snapshot already
+    * there. Exit 0 if so, 1 if not; an error also exits 1, through `dispatch`, so a workflow
+    * that builds unless this exits 0 builds when in doubt.
+    */
+  private def runIndexed(options: IndexedOptions): IO[ExitCode] =
+    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
+      for {
+        root      <- options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure)
+        commitSha <- CheckoutCommit.of(options.commitSource, root)
+        token     <- resolveUploadToken(
+                   options.token,
+                   options.url,
+                   options.oidcAudience,
+                   ActionsOidcClient.instance(httpClient)
+                 )
+        indexed <- UploadClient
+                     .instance(httpClient)
+                     .isIndexed(
+                       IndexedRequest(
+                         endpoint = UploadClient.graphqlEndpoint(options.url),
+                         bearerToken = token,
+                         org = options.repo.org,
+                         name = options.repo.name,
+                         commitSha = commitSha,
+                         ref = options.ref,
+                         kind = options.kind,
+                         toolName = options.toolName,
+                         gheToken = options.gheToken
+                       )
+                     )
+        what  = s"${options.repo.render}@$commitSha (${options.ref}, ${options.kind.wireName})"
+        exit <-
+          if indexed then Console[IO].errorln(s"indexed: $what").as(ExitCode.Success)
+          else Console[IO].errorln(s"not indexed: $what").as(ExitCode.Error)
+      } yield exit
+    }
+
   /** The index to send: filled in from the checkout (ADR 0014) unless `--no-fill-text`.
     * The report goes to stderr, where CI logs keep it next to the upload's own output.
     */
@@ -132,10 +176,12 @@ object Main
       } yield path
 
   private def resolveUploadToken(
-      options: UploadOptions,
+      explicit: Option[String],
+      url: Uri,
+      oidcAudience: String,
       oidcClient: ActionsOidcClient[IO]
   ): IO[String] =
-    options.token match {
+    explicit match {
       case Some(explicit) => IO.pure(explicit)
       case None           =>
         for {
@@ -150,10 +196,8 @@ object Main
                            .map(err =>
                              CliException(s"Invalid ACTIONS_ID_TOKEN_REQUEST_URL: ${err.details}")
                            )
-                       ).flatMap(uri =>
-                         oidcClient.fetchToken(uri, requestToken, options.oidcAudience)
-                       )
-                     case _ => loginSession(options.url)
+                       ).flatMap(uri => oidcClient.fetchToken(uri, requestToken, oidcAudience))
+                     case _ => loginSession(url)
                    }
         } yield token
     }

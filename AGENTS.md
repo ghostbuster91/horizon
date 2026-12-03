@@ -290,7 +290,9 @@ check `/readyz` against a real `cli/run api` when touching startup.
   no pending-login state is stored. Ad-hoc queries are allowed
   only for authenticated humans (rate-limited by `AdHocRateLimiter`); everything else
   must be a persisted query, and CI may only call the ingest root fields. A bearer gets a
-  job's progress and never `IngestJob.snapshot`, which leads to file contents (ADR 0020).
+  job's progress and never `IngestJob.snapshot`, which leads to file contents (ADR 0020),
+  and `isIndexed`'s yes or no about an upload it may make, authorized exactly as that
+  upload (ADR 0030).
 - **An Actions token covers one upload** (ADR 0025): the commit and ref its job ran for
   (`sha`, `ref`). A pull request's job (`event_name`) is held to its ref,
   `refs/pull/N/merge`, and to `branch_head`, with its commit taken on its word, since the

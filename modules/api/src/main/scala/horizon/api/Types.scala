@@ -188,6 +188,23 @@ final case class CreateIndexUploadInput(
 )
 
 final case class CreateIndexUploadArgs(input: CreateIndexUploadInput)
+
+/** `isIndexed`: an upload's own description, less its size (ADR 0030). Asked by whoever
+  * could upload it, it says whether that upload would find its snapshot already there.
+  */
+final case class IsIndexedInput(
+    repo: RepositoryRefInput,
+    commitSha: String,
+    ref: String,
+    kind: GqlSnapshotKind,
+    toolName: String,
+    /** As for `createIndexUpload`: an upload token's way for GHE to say which repository
+      * this is.
+      */
+    gheToken: Option[String] = None
+)
+
+final case class IsIndexedArgs(input: IsIndexedInput)
 final case class FinalizeIndexUploadArgs(uploadId: String)
 
 final case class IndexUpload(uploadId: String, presignedPutUrl: String, expiresAt: Instant)

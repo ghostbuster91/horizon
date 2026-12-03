@@ -24,7 +24,8 @@ final case class Query(
       Throwable,
       UnprovidedPackageConnection
     ],
-    ingestJob: IngestJobArgs => ZQuery[ViewerContext, Throwable, Option[IngestJob]]
+    ingestJob: IngestJobArgs => ZQuery[ViewerContext, Throwable, Option[IngestJob]],
+    isIndexed: IsIndexedArgs => ZQuery[ViewerContext, Throwable, Boolean]
 )
 
 /** Spec §6's ingest control plane mutations — the only two fields in this schema that
@@ -46,7 +47,8 @@ object Roots {
       symbol = args => symbolQuery(args, env),
       searchSymbols = args => SymbolSearch.search(args, env),
       unprovidedPackages = args => PackageResolver.unprovidedPackages(args, env),
-      ingestJob = args => IngestResolver.ingestJob(args, env)
+      ingestJob = args => IngestResolver.ingestJob(args, env),
+      isIndexed = args => IngestResolver.isIndexed(args, env)
     )
 
   def mutation(env: Env): Mutation =

@@ -598,9 +598,15 @@ mutation finalizeIndexUpload(uploadId: ID!): IngestJob!
 
 query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + progress
                                       # `snapshot` is null for a CI bearer (ADR 0020)
+
+query isIndexed(                      # would this upload find its snapshot there? (ADR 0030)
+  input: { repo: { owner, name }, commitSha, ref, kind, toolName, gheToken }
+): Boolean!                           # authorized as createIndexUpload; ready snapshot of
+                                      # that repo, commit and tool, with that ref and kind
 ```
 
-CLI: `horizon upload --index index.scip --commit $SHA`. The hundreds-of-megabyte index
+CLI: `horizon upload --index index.scip --commit $SHA`, and `horizon indexed` with the same
+options, less the index, to skip the build when the commit is already indexed. The hundreds-of-megabyte index
 goes straight to object storage over the presigned URL; GraphQL only performs the
 handshake. Job status is polled, not subscribed.
 

@@ -110,6 +110,8 @@ object CliEndToEndSuite extends SimpleIOSuite {
                              .through(Files[IO].writeAll(indexFile))
                              .compile
                              .drain
+                      // ADR 0030: nothing there yet, so the job would build and upload.
+                      before   <- uploader.isIndexed(indexed(endpoint, bearerToken, commitSha))
                       rejected <- uploader
                                     .upload(
                                       UploadRequest(
@@ -166,11 +168,31 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         .query(text)
                                     )
                                   )
-                    } yield (rejected, enqueued, claimed, polled, docCount, recorded)
+                      after  <- uploader.isIndexed(indexed(endpoint, bearerToken, commitSha))
+                      tagged <- uploader.isIndexed(
+                                  indexed(endpoint, bearerToken, commitSha)
+                                    .copy(ref = "refs/tags/v1.0.0", kind = SnapshotKind.Release)
+                                )
+                      notAToken <- uploader
+                                     .isIndexed(indexed(endpoint, "invalid-token", commitSha))
+                                     .attempt
+                    } yield (
+                      (rejected, enqueued, claimed, polled, docCount, recorded),
+                      (before, after, tagged, notAToken)
+                    )
                   }
       } yield {
-        val (rejected, enqueued, claimed, polled, docCount, recorded) = result
+        val (
+          (rejected, enqueued, claimed, polled, docCount, recorded),
+          (before, after, tagged, notAToken)
+        ) =
+          result
         expect.all(
+          !before,
+          after,
+          // The same commit, tagged: its release is still to be uploaded.
+          !tagged,
+          notAToken.isLeft,
           rejected.isLeft,
           enqueued.status == "QUEUED",
           claimed,
@@ -250,6 +272,20 @@ object CliEndToEndSuite extends SimpleIOSuite {
       } yield expect.all(polled.isReady, recorded == "public")
     }
   }
+
+  /** `isIndexed` for `acme/common` at `commitSha` on `main`, as an upload token asks it. */
+  private def indexed(endpoint: Uri, bearerToken: String, commitSha: String): IndexedRequest =
+    IndexedRequest(
+      endpoint = endpoint,
+      bearerToken = bearerToken,
+      org = "acme",
+      name = "common",
+      commitSha = commitSha,
+      ref = "refs/heads/main",
+      kind = SnapshotKind.BranchHead,
+      toolName = "scip-java",
+      gheToken = Some("ghp_ci")
+    )
 
   private def visibilityOf(session: skunk.Session[IO], repoId: horizon.scip.RepoId): IO[String] =
     session.unique(
