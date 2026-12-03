@@ -80,7 +80,7 @@ object DeviceLoginRoutes {
 
       case req @ POST -> Root / "auth" / "device" / "poll" =>
         val client = clientKey(req)
-        Bridge.task(rateLimiters.pollPerClient.allow(client))(using resources.ioRuntime).flatMap {
+        Bridge.task(rateLimiters.pollPerClient.allow(client))(using resources.dispatcher).flatMap {
           case false => throttled
           case true  =>
             req.attemptAs[PollRequest].value.flatMap {
@@ -105,7 +105,7 @@ object DeviceLoginRoutes {
         case false => IO.pure(false)
         case true  => rateLimiters.startGlobal.allow(())
       }
-    )(using resources.ioRuntime)
+    )(using resources.dispatcher)
 
   private def throttled: Task[Response[Task]] =
     TooManyRequests(Json.obj("error" -> "rate limit exceeded; try again shortly".asJson))
@@ -122,7 +122,7 @@ object DeviceLoginRoutes {
           resources.sessionCipher
         )
       )
-    )(using resources.ioRuntime)
+    )(using resources.dispatcher)
 
   private def status(name: String, fields: (String, Json)*): Json =
     Json.obj(("status" -> name.asJson) +: fields*)

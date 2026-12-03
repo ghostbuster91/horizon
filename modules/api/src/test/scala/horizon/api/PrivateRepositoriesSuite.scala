@@ -4,7 +4,6 @@ import java.time.Instant
 
 import scala.concurrent.duration.*
 
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Ref}
 import io.circe.Json
 import org.http4s.headers.Authorization
@@ -25,15 +24,13 @@ import horizon.scip.RepoId
   */
 object PrivateRepositoriesSuite extends SimpleIOSuite {
 
-  private given IORuntime = IORuntime.global
-
   private val libApi = "scip-java maven maven/com.acme/lib 1.0.0 com/acme/Api#"
   private val hidden = "scip-java maven maven/com.acme/secret 1.0.0 com/acme/Hidden#"
   private val tool   = "scip-java maven maven/com.acme/tools 1.0.0 com/acme/Tool#"
 
   private val harness = new ApiHarness(
     TestPostgres.migrated("api_private_repos"),
-    horizon.objects.InMemoryObjectStore.create.unsafeRunSync()
+    horizon.objects.InMemoryObjectStore.unsafeCreate
   )
 
   /** A public library referenced once from itself, three times from `Acme/Secret` and
@@ -191,8 +188,8 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     for {
       calls  <- Ref.of[IO, Int](0)
       grants  = Grants(named("acme/secret", "acme/not-indexed"), calls)
-      viewer <- harness.resources.map(_.copy(repoGrants = grants)(using IORuntime.global)).use {
-                  resources => signIn(resources, 4242L).flatMap(viewerFor(resources, _))
+      viewer <- harness.resources.map(_.copy(repoGrants = grants)).use { resources =>
+                  signIn(resources, 4242L).flatMap(viewerFor(resources, _))
                 }
       count <- calls.get
     } yield expect.all(
@@ -211,7 +208,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
     def accessWith(grants: GheGrants, gheUser: Long): IO[RepoAccess] =
       Ref.of[IO, Int](0).flatMap { calls =>
         harness.resources
-          .map(_.copy(repoGrants = Grants(grants, calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(grants, calls)))
           .use(resources => signIn(resources, gheUser).flatMap(viewerFor(resources, _)))
           .map(_.access)
       }
@@ -232,7 +229,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         harness.resources
-          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls)))
           .use(viewerFor(_, "an-upload-token"))
       count <- calls.get
     } yield expect.all(viewer.access == RepoAccess.publicOnly, count == 0)
@@ -241,13 +238,13 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
   test("with no private repository indexed, GHE is not asked") {
     val empty = new ApiHarness(
       TestPostgres.migrated("api_private_repos_none"),
-      horizon.objects.InMemoryObjectStore.create.unsafeRunSync()
+      horizon.objects.InMemoryObjectStore.unsafeCreate
     )
     for {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         empty.resources
-          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls)))
           .use(resources => signIn(resources, 4343L).flatMap(viewerFor(resources, _)))
       count <- calls.get
     } yield expect.all(
@@ -262,7 +259,7 @@ object PrivateRepositoriesSuite extends SimpleIOSuite {
       calls  <- Ref.of[IO, Int](0)
       viewer <-
         harness.resources
-          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls))(using IORuntime.global))
+          .map(_.copy(repoGrants = Grants(named("acme/secret"), calls)))
           .use(resources =>
             runZio(
               zio.ZIO.scoped(

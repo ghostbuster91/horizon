@@ -3,7 +3,6 @@ package horizon.api
 import java.time.Instant
 
 import caliban.GraphQLRequest
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import io.circe.{Decoder, Json}
@@ -34,8 +33,6 @@ import CrossRepoIngest.{Ingested, JobSnapshot, graphql, runZio}
   * `symbol_key` and the read side's agree, which neither half's own tests can show.
   */
 object CrossRepoEndToEndSuite extends weaver.IOSuite {
-
-  private given IORuntime = IORuntime.global
 
   override type Res = Ingested
 

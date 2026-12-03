@@ -103,7 +103,7 @@ object GheWebhookRoutes {
           case Right(None)       => NoContent()
           case Right(Some(gone)) =>
             Bridge
-              .task(retire(resources, gone))(using resources.ioRuntime)
+              .task(retire(resources, gone))(using resources.dispatcher)
               .flatMap(retired => Ok(Json.obj("retired" -> retired.size.asJson)))
         }
     }
@@ -143,7 +143,7 @@ object GheWebhookRoutes {
           case Left(reason) => BadRequest(reason)
           case Right(event) =>
             Bridge
-              .task(record(resources, event))(using resources.ioRuntime)
+              .task(record(resources, event))(using resources.dispatcher)
               .flatMap(changes =>
                 Ok(
                   Json.obj(

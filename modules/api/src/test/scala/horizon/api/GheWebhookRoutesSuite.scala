@@ -5,7 +5,6 @@ import java.time.Instant
 import scala.concurrent.duration.*
 
 import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
@@ -36,8 +35,6 @@ import horizon.scip.RepoId
   * id follows its repository's name without that changing who may read it.
   */
 object GheWebhookRoutesSuite extends SimpleIOSuite {
-
-  private given IORuntime = IORuntime.global
 
   private val harness = ApiHarness.create("api_ghe_webhook")
   private val secret  = GheWebhook.secret("webhook-secret")
@@ -306,7 +303,7 @@ object GheWebhookRoutesSuite extends SimpleIOSuite {
         .map(
           _.copy(repoGrants = new RepoGrants[IO] {
             def readablePrivate(user: UserId, accessToken: String): IO[GheGrants] = IO.pure(grants)
-          })(using IORuntime.global)
+          })
         )
         .use { resources =>
           for {

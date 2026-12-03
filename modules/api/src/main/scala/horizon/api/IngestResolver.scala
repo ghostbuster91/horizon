@@ -71,7 +71,7 @@ object IngestResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, IndexUpload] =
     ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
-      ZQuery.fromZIO(Bridge.task(create(viewer, args, env))(using env.resources.ioRuntime))
+      ZQuery.fromZIO(Bridge.task(create(viewer, args, env))(using env.resources.dispatcher))
     }
 
   def finalizeIndexUpload(
@@ -79,7 +79,7 @@ object IngestResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, IngestJob] =
     ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
-      ZQuery.fromZIO(Bridge.task(finalize(viewer, args, env))(using env.resources.ioRuntime))
+      ZQuery.fromZIO(Bridge.task(finalize(viewer, args, env))(using env.resources.dispatcher))
     }
 
   /** Whether the upload `args` describes would find its snapshot already there (ADR 0030),
@@ -91,7 +91,7 @@ object IngestResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Boolean] =
     ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
-      ZQuery.fromZIO(Bridge.task(indexed(viewer, args.input, env))(using env.resources.ioRuntime))
+      ZQuery.fromZIO(Bridge.task(indexed(viewer, args.input, env))(using env.resources.dispatcher))
     }
 
   def ingestJob(
@@ -99,7 +99,7 @@ object IngestResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[IngestJob]] =
     ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
-      ZQuery.fromZIO(Bridge.task(loadJob(viewer, env, args.id))(using env.resources.ioRuntime))
+      ZQuery.fromZIO(Bridge.task(loadJob(viewer, env, args.id))(using env.resources.dispatcher))
     }
 
   private def create(
@@ -706,7 +706,7 @@ object IngestResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
     ZQuery.fromZIO(
-      Bridge.task(fetchSnapshotById(env, id, repoId))(using env.resources.ioRuntime)
+      Bridge.task(fetchSnapshotById(env, id, repoId))(using env.resources.dispatcher)
     )
 
   private final case class FullSnapshotRow(

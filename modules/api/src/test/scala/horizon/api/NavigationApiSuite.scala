@@ -5,8 +5,9 @@ import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
 
 import caliban.{CalibanError, GraphQLRequest}
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{IO, Ref, Resource}
+import cats.syntax.all.*
 import fs2.Stream
 import scodec.bits.ByteVector
 import weaver.SimpleIOSuite
@@ -44,8 +45,6 @@ import Jdbc.*
   * recursive-CTE `Symbol.implementations`.
   */
 object NavigationApiSuite extends SimpleIOSuite {
-
-  private given IORuntime = IORuntime.global
 
   private val database = TestPostgres.migrated("api_navigation")
 
@@ -89,7 +88,7 @@ object NavigationApiSuite extends SimpleIOSuite {
   )
 
   private def withEnv[A](objects: ObjectStore[IO])(use: Env => IO[A]): IO[A] =
-    Sessions.pooled(database.config).use { pool =>
+    (Sessions.pooled(database.config), Dispatcher.parallel[IO]).tupled.use { (pool, dispatcher) =>
       val resources = AppResources(
         pool = pool,
         objects = objects,
@@ -112,7 +111,8 @@ object NavigationApiSuite extends SimpleIOSuite {
           TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = ApiHarness.NoGrants,
         gheRepositories = ApiHarness.NoGheRepositories,
-        syncRepositories = horizon.auth.SyncRepositories.disabled
+        syncRepositories = horizon.auth.SyncRepositories.disabled,
+        dispatcher = dispatcher
       )
       use(Env.live(resources))
     }

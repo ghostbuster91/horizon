@@ -4,7 +4,6 @@ import java.time.Instant
 
 import scala.concurrent.duration.*
 
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import fs2.Chunk
 import fs2.io.file.Files
@@ -30,8 +29,6 @@ import horizon.scip.index.Fixtures
   * → `finalizeIndexUpload` → `IngestWorker.runOnce` → `UploadClient.pollUntilDone`).
   */
 object CliEndToEndSuite extends SimpleIOSuite {
-
-  private given IORuntime = IORuntime.global
 
   private val rawIndex: ByteVector = ByteVector.view(Fixtures.bytes("java-common.index.scip"))
 

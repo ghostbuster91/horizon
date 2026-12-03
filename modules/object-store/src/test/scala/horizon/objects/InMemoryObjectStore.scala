@@ -74,4 +74,13 @@ object InMemoryObjectStore {
 
   def create(bucket: String): IO[InMemoryObjectStore] =
     Ref.of[IO, Map[String, (ByteVector, Instant)]](Map.empty).map(InMemoryObjectStore(bucket, _))
+
+  /** [[create]] for a suite's field, built where no `IO` runs yet: allocating a `Ref` needs
+    * no runtime, so a suite need not supply one just to run [[create]].
+    */
+  def unsafeCreate: InMemoryObjectStore =
+    InMemoryObjectStore(
+      "horizon-test",
+      Ref.unsafe[IO, Map[String, (ByteVector, Instant)]](Map.empty)
+    )
 }

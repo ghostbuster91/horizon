@@ -1,6 +1,6 @@
 package horizon.api.datasources
 
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import skunk.Session
@@ -30,7 +30,7 @@ object SymbolRelationshipsDataSource {
 
   def live(
       pool: Resource[IO, Session[IO]]
-  )(using IORuntime): DataSource[Any, SymbolRelationshipsRequest] =
+  )(using Dispatcher[IO]): DataSource[Any, SymbolRelationshipsRequest] =
     DataSource.fromFunctionBatchedZIO("SymbolRelationships") {
       (requests: Chunk[SymbolRelationshipsRequest]) =>
         Bridge.task(fetchAll(pool, requests.toList)).map { byRequest =>

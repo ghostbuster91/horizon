@@ -1,8 +1,8 @@
 package horizon.api.datasources
 
 import cats.effect.IO
+import cats.effect.std.Dispatcher
 import cats.effect.syntax.all.*
-import cats.effect.unsafe.IORuntime
 import org.slf4j.LoggerFactory
 import zio.Chunk
 import zio.query.{DataSource, Request}
@@ -27,7 +27,7 @@ object DocumentBlobDataSource {
   private val MaxConcurrency: Int = 8
   private val logger              = LoggerFactory.getLogger(getClass)
 
-  def live(objects: ObjectStore[IO])(using IORuntime): DataSource[Any, DocumentBlobRequest] =
+  def live(objects: ObjectStore[IO])(using Dispatcher[IO]): DataSource[Any, DocumentBlobRequest] =
     DataSource.fromFunctionBatchedZIO("DocumentBlob") { (requests: Chunk[DocumentBlobRequest]) =>
       Bridge.task(loadAll(objects, requests.toList)).map { byUri =>
         requests.map(request => byUri.getOrElse(request.blobUri, None))

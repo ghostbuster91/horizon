@@ -35,7 +35,7 @@ final case class Env(
 
 object Env {
   def live(resources: AppResources): Env = {
-    given cats.effect.unsafe.IORuntime = resources.ioRuntime
+    given cats.effect.std.Dispatcher[cats.effect.IO] = resources.dispatcher
     Env(
       resources,
       horizon.api.datasources.SymbolMetaDataSource.live(resources.pool),

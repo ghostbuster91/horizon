@@ -1,7 +1,8 @@
 package horizon.api
 
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import org.http4s.Request
 import org.http4s.client.Client
 import scodec.bits.ByteVector
@@ -49,14 +50,14 @@ final class ApiHarness(
     * method rather than a field: a pool is a `Resource`, not a value to hand out and have
     * re-acquired on every borrow.
     */
-  def withResources[A](use: AppResources => IO[A])(using IORuntime): IO[A] =
+  def withResources[A](use: AppResources => IO[A]): IO[A] =
     resources.use(use)
 
   /** [[withResources]] as a `Resource`, for a test that holds them open across a server's
     * lifetime rather than one callback.
     */
-  def resources(using IORuntime): Resource[IO, AppResources] =
-    Sessions.pooled(database.config).map { pool =>
+  def resources: Resource[IO, AppResources] =
+    (Sessions.pooled(database.config), Dispatcher.parallel[IO]).tupled.map { (pool, dispatcher) =>
       AppResources(
         pool = pool,
         objects = objects,
@@ -67,11 +68,12 @@ final class ApiHarness(
           TokenCipher.instance(CipherKeys.fixed(ByteVector.fill(DataKey.Bytes.toLong)(7))),
         repoGrants = grants,
         gheRepositories = gheRepositories,
-        syncRepositories = syncRepositories
+        syncRepositories = syncRepositories,
+        dispatcher = dispatcher
       )
     }
 
-  def withEnv[A](use: Env => IO[A])(using IORuntime): IO[A] =
+  def withEnv[A](use: Env => IO[A]): IO[A] =
     withResources(resources => use(Env.live(resources)))
 
   def repo(org: String, name: String, visibility: String = "internal"): RepoId =
@@ -86,7 +88,7 @@ object ApiHarness {
   ): ApiHarness =
     new ApiHarness(
       TestPostgres.migrated(name),
-      InMemoryObjectStore.create.unsafeRunSync()(using IORuntime.global),
+      InMemoryObjectStore.unsafeCreate,
       gheRepositories = gheRepositories
     )
 

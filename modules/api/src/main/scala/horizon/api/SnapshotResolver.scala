@@ -84,7 +84,7 @@ object SnapshotResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Document]] =
     ZQuery
-      .fromZIO(Bridge.task(fetchDocument(env, row.id, args.path))(using env.resources.ioRuntime))
+      .fromZIO(Bridge.task(fetchDocument(env, row.id, args.path))(using env.resources.dispatcher))
       .map(_.map(document => DocumentResolver.build(documentHandle(row, document), env)))
 
   /** A one-level directory listing under `path` (spec §6: a plain list, not a connection —
@@ -96,7 +96,7 @@ object SnapshotResolver {
       args: TreeArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[TreeEntry]] =
-    ZQuery.fromZIO(Bridge.task(fetchTree(env, row.id, args.path))(using env.resources.ioRuntime))
+    ZQuery.fromZIO(Bridge.task(fetchTree(env, row.id, args.path))(using env.resources.dispatcher))
 
   private def fetchTree(
       env: Env,
@@ -129,7 +129,7 @@ object SnapshotResolver {
               (row.id, escapeLike(query), Pagination.pageSize(args.first))
             )
           )
-        )(using env.resources.ioRuntime)
+        )(using env.resources.dispatcher)
       )
   }
 
@@ -160,7 +160,7 @@ object SnapshotResolver {
   ): ZQuery[ViewerContext, Throwable, List[Package]] =
     ZQuery.fromZIO(
       Bridge.task(env.resources.pool.use(session => session.execute(statement)(snapshot)))(using
-        env.resources.ioRuntime
+        env.resources.dispatcher
       )
     )
 
@@ -171,7 +171,7 @@ object SnapshotResolver {
     ZQuery.fromZIO(
       Bridge.task(
         env.resources.pool.use(session => session.execute(Statements.warnings)(snapshot))
-      )(using env.resources.ioRuntime)
+      )(using env.resources.dispatcher)
     )
 
   private final case class DocumentRow(

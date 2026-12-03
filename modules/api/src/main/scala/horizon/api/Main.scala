@@ -2,7 +2,7 @@ package horizon.api
 
 import scala.concurrent.duration.*
 
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.semigroupk.*
 import com.comcast.ip4s.*
@@ -63,17 +63,16 @@ object Main extends IOApp {
   private val logger = LoggerFactory.getLogger("horizon.api.Main")
 
   override def run(args: List[String]): IO[ExitCode] =
-    serve(runtime)
+    serve
 
   /** The role itself, for callers that are not this `IOApp` — the unified CLI's `horizon
-    * api`. `runtime` must be the runtime actually running the caller: an `IOApp`'s own
-    * `runtime` is only initialised by its `main`, so the CLI calling `Main.run` would hand
-    * every `Bridge` crossing a null runtime.
+    * api`. It needs nothing from the `IOApp` it runs in: the `Dispatcher` every `Bridge`
+    * crossing runs through is acquired inside this `IO`, on whatever runtime runs it.
     */
-  def serve(runtime: IORuntime): IO[ExitCode] =
-    ApiConfig.fromEnv.load[IO].flatMap(startServer(_)(using runtime))
+  val serve: IO[ExitCode] =
+    ApiConfig.fromEnv.load[IO].flatMap(startServer)
 
-  private def startServer(config: ApiConfig)(using IORuntime): IO[ExitCode] =
+  private def startServer(config: ApiConfig): IO[ExitCode] =
     for {
       migrated <- Migrations.run(config.db)
       _        <-
@@ -100,7 +99,7 @@ object Main extends IOApp {
                    adHocRateLimiter = limiter,
                    bearerRateLimiter = bearerLimiter
                  )
-                 .flatMap(mounted => serve(config, appResources, mounted, deviceLimiter))
+                 .flatMap(mounted => serveHttp(config, appResources, mounted, deviceLimiter))
              IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
                IO(
                  logger.info(
@@ -128,7 +127,7 @@ object Main extends IOApp {
     */
   val PersistedQueries: Map[String, String] = LspQueries.byHash ++ McpQueries.byHash
 
-  private def serve(
+  private def serveHttp(
       config: ApiConfig,
       appResources: AppResources,
       mounted: GraphQLRoutes.Mounted,
@@ -170,7 +169,7 @@ object Main extends IOApp {
 
   private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], Client[IO])
 
-  private def resources(config: ApiConfig)(using runtime: IORuntime): Resource[IO, AppResources] =
+  private def resources(config: ApiConfig): Resource[IO, AppResources] =
     for {
       (pool, objects, client) <- bundled(config)
       jwks                    <- Resource.eval(
@@ -210,6 +209,9 @@ object Main extends IOApp {
                           )
                       )
                     )
+      // Acquired last so it is released first: whatever a resolver still has in flight is
+      // cancelled while the session pool it leases from is still open.
+      dispatcher <- Dispatcher.parallel[IO]
     } yield AppResources(
       pool,
       objects,
@@ -219,8 +221,9 @@ object Main extends IOApp {
       TokenCipher.instance(cipherKeys),
       grants,
       GheRepositoryLookup.instance(client, config.gheOAuth.apiBase),
-      syncRepositories
-    )(using runtime)
+      syncRepositories,
+      dispatcher
+    )
 
   private def bundled(config: ApiConfig): Resource[IO, Resources] =
     for {

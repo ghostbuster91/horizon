@@ -7,7 +7,6 @@ import scala.concurrent.duration.*
 
 import caliban.{CalibanError, GraphQLRequest, InputValue, Value}
 import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import org.http4s.{Method, Request, Status, Uri}
 import weaver.SimpleIOSuite
 import zio.interop.catz.*
@@ -27,10 +26,8 @@ import Jdbc.*
   */
 object GraphQLApiSuite extends SimpleIOSuite {
 
-  private given IORuntime = IORuntime.global
-
   private val database        = TestPostgres.migrated("api_graphql")
-  private val inMemoryObjects = horizon.objects.InMemoryObjectStore.create.unsafeRunSync()
+  private val inMemoryObjects = horizon.objects.InMemoryObjectStore.unsafeCreate
   private val harness         = new ApiHarness(database, inMemoryObjects)
 
   private val human = ViewerContext(

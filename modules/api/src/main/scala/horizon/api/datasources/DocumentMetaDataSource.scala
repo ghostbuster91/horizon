@@ -1,6 +1,6 @@
 package horizon.api.datasources
 
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
 import skunk.Session
 import skunk.codec.all.*
@@ -32,7 +32,9 @@ final case class DocumentMetaRequest(documentId: DocumentId)
 
 object DocumentMetaDataSource {
 
-  def live(pool: Resource[IO, Session[IO]])(using IORuntime): DataSource[Any, DocumentMetaRequest] =
+  def live(
+      pool: Resource[IO, Session[IO]]
+  )(using Dispatcher[IO]): DataSource[Any, DocumentMetaRequest] =
     DataSource.fromFunctionBatchedZIO("DocumentMeta") { (requests: Chunk[DocumentMetaRequest]) =>
       val ids = requests.map(_.documentId).toList.distinct
       Bridge

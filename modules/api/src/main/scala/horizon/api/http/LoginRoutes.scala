@@ -30,7 +30,7 @@ object LoginRoutes {
     HttpRoutes.of[Task] {
       case GET -> Root / "login" =>
         Bridge
-          .task(loginFlow(resources).start)(using resources.ioRuntime)
+          .task(loginFlow(resources).start)(using resources.dispatcher)
           .flatMap { uri =>
             val stateCookie = uri.params.get("state").map { state =>
               ResponseCookie(
@@ -55,7 +55,7 @@ object LoginRoutes {
         if !matches then Forbidden("OAuth state mismatch").map(clearStateCookie(_, secureCookies))
         else
           Bridge
-            .task(loginFlow(resources).complete(state, code))(using resources.ioRuntime)
+            .task(loginFlow(resources).complete(state, code))(using resources.dispatcher)
             .flatMap {
               case Left(error)    => Forbidden(describe(error)).map(clearStateCookie(_, secureCookies))
               case Right(session) =>
@@ -97,7 +97,7 @@ object LoginRoutes {
                 resources.pool.use(session =>
                   UserSessions.sql(session, resources.sessionCipher).revoke(value)
                 )
-              )(using resources.ioRuntime)
+              )(using resources.dispatcher)
           }
         revoke *> NoContent().map(clearSessionCookie(_, secureCookies))
     }

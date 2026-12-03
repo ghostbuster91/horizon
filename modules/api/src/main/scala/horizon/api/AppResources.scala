@@ -1,6 +1,6 @@
 package horizon.api
 
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
 import skunk.Session
 
@@ -26,6 +26,7 @@ import horizon.objects.ObjectStore
   * `gheRepositories` asks GHE, with an uploader's own token, how visible a repository is
   * and whether they may push to it (ADR 0018). `syncRepositories` asks GHE, as Horizon's
   * App, which repositories may upload for the rest of their organization (ADR 0029).
+  * `dispatcher` is how a resolver's `IO` runs under Caliban's ZIO ([[Bridge.task]]).
   *
   * Built once at startup and closed over by the root resolvers; the only thing that varies
   * per request is [[ViewerContext]], which is why that and not this is the schema's `R`.
@@ -39,5 +40,6 @@ final case class AppResources(
     sessionCipher: TokenCipher,
     repoGrants: RepoGrants[IO],
     gheRepositories: GheRepositoryLookup[IO],
-    syncRepositories: SyncRepositories[IO]
-)(using val ioRuntime: IORuntime)
+    syncRepositories: SyncRepositories[IO],
+    dispatcher: Dispatcher[IO]
+)

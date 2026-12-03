@@ -23,7 +23,7 @@ object SymbolSearch {
       env: Env
   ): ZQuery[ViewerContext, Throwable, SymbolConnection] =
     ViewerContext.access.flatMap { access =>
-      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.ioRuntime)).map {
+      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.dispatcher)).map {
         rows =>
           SymbolConnection(
             rows

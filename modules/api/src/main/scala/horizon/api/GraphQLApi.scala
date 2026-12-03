@@ -123,7 +123,7 @@ object GraphQLApi {
               viewer.identity match {
                 case RequestIdentity.Human(session) =>
                   Bridge
-                    .task(rateLimiter.allow(session.userId))(using env.resources.ioRuntime)
+                    .task(rateLimiter.allow(session.userId))(using env.resources.dispatcher)
                     .catchAll(_ => ZIO.succeed(true))
                     .flatMap {
                       case true  => f(request)
@@ -145,7 +145,7 @@ object GraphQLApi {
                     MessageDigest.getInstance("SHA-256").digest(token.getBytes(UTF_8))
                   )
                   Bridge
-                    .task(bearerRateLimiter.allow(key))(using env.resources.ioRuntime)
+                    .task(bearerRateLimiter.allow(key))(using env.resources.dispatcher)
                     .catchAll(_ => ZIO.succeed(true))
                     .flatMap {
                       case true  => f(request)

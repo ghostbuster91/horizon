@@ -3,7 +3,6 @@ package horizon.api
 import java.time.Instant
 
 import caliban.{GraphQLRequest, InputValue, Value}
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import org.http4s.dsl.Http4sDsl
 import org.http4s.{Header, HttpRoutes, Method, Request, Status, Uri}
@@ -19,8 +18,6 @@ import horizon.auth.{AuthenticatedSession, UserId}
   * GraphQL rate limiting, CORS policy, and configurable cookie security.
   */
 object OperationalRoutesSuite extends SimpleIOSuite {
-
-  private given IORuntime = IORuntime.global
 
   private val harness = ApiHarness.create("api_operational")
 

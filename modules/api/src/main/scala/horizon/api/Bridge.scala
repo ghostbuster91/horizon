@@ -4,7 +4,7 @@ import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success}
 
 import cats.effect.IO
-import cats.effect.unsafe.IORuntime
+import cats.effect.std.Dispatcher
 import zio.{Runtime, Task, Unsafe, ZIO}
 
 /** The seam between this module's cats-effect `IO` (Skunk, JGit, the object store, the
@@ -19,9 +19,15 @@ import zio.{Runtime, Task, Unsafe, ZIO}
   * [[toIO]] is the one crossing the other way: `Main` running the whole server.
   */
 object Bridge {
-  def task[A](io: IO[A])(using runtime: IORuntime): Task[A] =
+
+  /** Runs `io` through `dispatcher`, which [[AppResources]] acquires inside the running
+    * `IO` — so it is always the runtime of the process actually running, never a
+    * runtime handed in from outside it — and which cancels whatever is still in flight
+    * when it is released, before the session pool goes.
+    */
+  def task[A](io: IO[A])(using dispatcher: Dispatcher[IO]): Task[A] =
     ZIO.asyncInterrupt { callback =>
-      val (future, cancel) = io.unsafeToFutureCancelable()
+      val (future, cancel) = dispatcher.unsafeToFutureCancelable(io)
       future.onComplete {
         case Success(value) => callback(ZIO.succeed(value))
         case Failure(error) => callback(ZIO.fail(error))

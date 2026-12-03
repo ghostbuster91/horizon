@@ -2,30 +2,35 @@ package horizon.api
 
 import scala.concurrent.duration.*
 
-import cats.effect.unsafe.IORuntime
-import cats.effect.{Deferred, IO}
-import weaver.SimpleIOSuite
+import cats.effect.std.Dispatcher
+import cats.effect.{Deferred, IO, Resource}
+import weaver.IOSuite
 import zio.ZIO
 
-object BridgeSuite extends SimpleIOSuite {
+object BridgeSuite extends IOSuite {
 
-  private given IORuntime = IORuntime.global
+  override type Res = Dispatcher[IO]
+
+  override def sharedResource: Resource[IO, Dispatcher[IO]] = Dispatcher.parallel[IO]
 
   test("cancelling the IO interrupts the ZIO task it runs, so SIGTERM can stop the server") {
-    for {
-      started     <- Deferred[IO, Unit]
-      interrupted <- Deferred[IO, Unit]
-      task         = (Bridge.task(started.complete(()).void) *> ZIO.never)
-               .onInterrupt(Bridge.task(interrupted.complete(()).void).orDie)
-      fiber   <- Bridge.toIO(task).start
-      _       <- started.get.timeout(5.seconds)
-      _       <- fiber.cancel.timeout(5.seconds)
-      _       <- interrupted.get.timeout(5.seconds)
-      outcome <- fiber.join
-    } yield expect(outcome.isCanceled)
+    dispatcher =>
+      given Dispatcher[IO] = dispatcher
+      for {
+        started     <- Deferred[IO, Unit]
+        interrupted <- Deferred[IO, Unit]
+        task         = (Bridge.task(started.complete(()).void) *> ZIO.never)
+                 .onInterrupt(Bridge.task(interrupted.complete(()).void).orDie)
+        fiber   <- Bridge.toIO(task).start
+        _       <- started.get.timeout(5.seconds)
+        _       <- fiber.cancel.timeout(5.seconds)
+        _       <- interrupted.get.timeout(5.seconds)
+        outcome <- fiber.join
+      } yield expect(outcome.isCanceled)
   }
 
-  test("interrupting a ZIO fiber cancels the bridged IO and awaits its finalizer") {
+  test("interrupting a ZIO fiber cancels the bridged IO and awaits its finalizer") { dispatcher =>
+    given Dispatcher[IO] = dispatcher
     for {
       started   <- Deferred[IO, Unit]
       finalized <- Deferred[IO, Unit]

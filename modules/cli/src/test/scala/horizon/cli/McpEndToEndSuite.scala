@@ -2,7 +2,6 @@ package horizon.cli
 
 import scala.concurrent.duration.*
 
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import com.comcast.ip4s.*
 import fs2.io.net.Network
@@ -34,8 +33,6 @@ import horizon.mcp.{AgentTools, Checkout, McpServer, ServerInfo}
   * the ACL, and the tools read the real answers correctly.
   */
 object McpEndToEndSuite extends IOSuite {
-
-  private given IORuntime = IORuntime.global
 
   /** The tools as a human sees them, and as an anonymous caller does. */
   final case class Agents(

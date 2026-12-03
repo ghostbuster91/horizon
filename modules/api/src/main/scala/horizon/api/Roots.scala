@@ -91,7 +91,9 @@ object Roots {
         // snapshots the viewer cannot read, or that are not ready.
         ViewerContext.access.flatMap { access =>
           ZQuery
-            .fromZIO(Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.ioRuntime))
+            .fromZIO(
+              Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.dispatcher)
+            )
             .map {
               case true =>
                 Some(SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env))

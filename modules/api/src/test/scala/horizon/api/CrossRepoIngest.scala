@@ -4,7 +4,6 @@ import java.net.URI
 import java.time.Instant
 
 import caliban.GraphQLRequest
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import io.circe.{ACursor, Decoder}
@@ -22,8 +21,6 @@ import CrossRepoFixture.*
   * MCP server's, in `cli`) can serve.
   */
 object CrossRepoIngest {
-
-  private given IORuntime = IORuntime.global
 
   /** What the shared ingest left behind: how many jobs the worker claimed, and what
     * `ingestJob` reported for each upload afterwards, to a human who may read the

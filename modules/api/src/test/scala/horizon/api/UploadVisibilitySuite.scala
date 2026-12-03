@@ -4,7 +4,6 @@ import java.time.Instant
 import java.util.Date
 
 import caliban.{CalibanError, GraphQLRequest, GraphQLResponse}
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import com.nimbusds.jose.crypto.RSASSASigner
@@ -41,10 +40,8 @@ import Jdbc.*
   */
 object UploadVisibilitySuite extends SimpleIOSuite {
 
-  private given IORuntime = IORuntime.global
-
   private val database = TestPostgres.migrated("api_upload_visibility")
-  private val objects  = InMemoryObjectStore.create.unsafeRunSync()
+  private val objects  = InMemoryObjectStore.unsafeCreate
 
   /** What GHE answers, by `(token, owner/name)`; every question asked is recorded. */
   private final class Ghe(
@@ -149,7 +146,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
            |  }) { uploadId }
            |}""".stripMargin
       harness.resources
-        .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+        .map(_.copy(gheActionsOidc = oidc))
         .use { resources =>
           runZio(
             GraphQLApi.build(Env.live(resources)).flatMap { api =>
@@ -531,7 +528,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
     )
     val query = s"""mutation { finalizeIndexUpload(uploadId: "$uploadId") { id } }"""
     harness.resources
-      .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+      .map(_.copy(gheActionsOidc = oidc))
       .use { resources =>
         runZio(
           GraphQLApi.build(Env.live(resources)).flatMap { api =>
@@ -1057,7 +1054,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
          |  })
          |}""".stripMargin
     harness.resources
-      .map(_.copy(gheActionsOidc = oidc)(using IORuntime.global))
+      .map(_.copy(gheActionsOidc = oidc))
       .use { resources =>
         runZio(
           GraphQLApi.build(Env.live(resources)).flatMap { api =>

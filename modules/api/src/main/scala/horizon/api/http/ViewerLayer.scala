@@ -69,7 +69,7 @@ object ViewerLayer {
             accessOf(resources, session).map(ViewerContext(RequestIdentity.Human(session), _))
           case None => IO.pure(ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly))
         }
-    )(using resources.ioRuntime)
+    )(using resources.dispatcher)
 
   private def accessOf(resources: AppResources, session: AuthenticatedSession): IO[RepoAccess] =
     resources.pool.use(_.execute(Statements.privateRepos)).flatMap { repos =>

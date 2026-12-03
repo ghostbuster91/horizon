@@ -272,13 +272,16 @@ index is read via `toInputStream`, which wraps a failing upload stream in an
 Caliban is ZIO; everything else in the codebase is cats-effect `IO`. Rather than ZIO-ify
 the pool/object store, the whole server runs as one `zio.Task`
 (`zio-interop-cats` supplies `Async[Task]` for ember), and every resolver lifts its `IO`
-call through `Bridge.task`, which needs an `IORuntime` (`AppResources.ioRuntime`).
-**That runtime must come from the process actually running** — `horizon.api.Main.serve(runtime)`
-takes it explicitly because the CLI calling an `IOApp`'s `run` directly leaves that
-`IOApp`'s own `runtime` null. The reverse crossing — `Main` running the server `Task` —
+call through `Bridge.task`, which runs it on a `Dispatcher[IO]` (`AppResources.dispatcher`).
+**Never an `IORuntime` handed in from outside**: the dispatcher is acquired inside the
+running `IO` (`Dispatcher.parallel`, last in `Main.resources`, so it is released — cancelling
+whatever is still in flight — before the session pool). An `IOApp`'s own `runtime` is set only
+by its `main`, so the CLI calling into `horizon.api.Main` would have read a null one. The
+reverse crossing — `Main` running the server `Task` —
 goes through `Bridge.toIO`, which must stay cancellable: SIGTERM is the IOApp cancelling
-its main fiber, and an `IO.blocking` around `unsafe.run` made the process unkillable. Tests pass `IORuntime.global`, so they cannot catch this;
-check `/readyz` against a real `cli/run api` when touching startup.
+its main fiber, and an `IO.blocking` around `unsafe.run` made the process unkillable. Tests
+cannot catch that one; check `/readyz` and SIGTERM against a real `cli/run api` when
+touching startup.
 
 - **Batching is mandatory**: a file view fans out `[Occurrence] → Symbol → definition`, so
   every per-symbol field resolves through a `DataSource` in `api/datasources` (one SQL

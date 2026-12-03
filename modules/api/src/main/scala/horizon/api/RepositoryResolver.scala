@@ -45,7 +45,7 @@ object RepositoryResolver {
   ): ZQuery[ViewerContext, Throwable, Option[Repository]] =
     ViewerContext.access.flatMap { access =>
       ZQuery
-        .fromZIO(Bridge.task(fetchOne(env, args.owner, args.name))(using env.resources.ioRuntime))
+        .fromZIO(Bridge.task(fetchOne(env, args.owner, args.name))(using env.resources.dispatcher))
         .map(_.filter(row => access.allows(row.id, row.visibility)).map(build(_, env)))
     }
 
@@ -58,7 +58,7 @@ object RepositoryResolver {
   ): ZQuery[ViewerContext, Throwable, RepositoryConnection] =
     ViewerContext.access.flatMap { access =>
       ZQuery
-        .fromZIO(Bridge.task(fetchPage(env, access, args))(using env.resources.ioRuntime))
+        .fromZIO(Bridge.task(fetchPage(env, access, args))(using env.resources.dispatcher))
         .map { case (page, hasMore) =>
           RepositoryConnection(
             page.map(build(_, env)),
@@ -96,7 +96,7 @@ object RepositoryResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
     ZQuery
-      .fromZIO(Bridge.task(fetchSnapshot(env, repo, args.revision))(using env.resources.ioRuntime))
+      .fromZIO(Bridge.task(fetchSnapshot(env, repo, args.revision))(using env.resources.dispatcher))
       .map(_.map(SnapshotResolver.build(_, env)))
 
   private def fetchSnapshot(
@@ -130,7 +130,7 @@ object RepositoryResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Snapshot]] =
     ZQuery
-      .fromZIO(Bridge.task(fetchNearest(env, repo, args.commits))(using env.resources.ioRuntime))
+      .fromZIO(Bridge.task(fetchNearest(env, repo, args.commits))(using env.resources.dispatcher))
       .map(_.map(SnapshotResolver.build(_, env)))
 
   private def fetchNearest(
@@ -162,7 +162,7 @@ object RepositoryResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, SnapshotConnection] =
     ZQuery
-      .fromZIO(Bridge.task(fetchSnapshots(env, repo, args))(using env.resources.ioRuntime))
+      .fromZIO(Bridge.task(fetchSnapshots(env, repo, args))(using env.resources.dispatcher))
       .map { case (page, hasMore) =>
         SnapshotConnection(
           page.map(row => SnapshotResolver.build(toSnapshotRow(repo, row), env)),
