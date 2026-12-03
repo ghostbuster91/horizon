@@ -257,7 +257,10 @@ kinds of snapshot with very different cost and lifetime.
 occurrence blobs. This is what people browse. Keep the latest `ready` snapshot per
 branch plus the last K (default 3) on the default branch, and drop the rest.
 Unbounded commit history is what makes this dataset explode, and nobody browses a
-six-month-old commit.
+six-month-old commit. A branch's or pull request's latest snapshot does not stay for
+good either: it is retired when GHE's webhook says the pull request closed or the branch
+was deleted, or when nothing newer has arrived for 30 days. The default branch, a
+release, and a ref GHE protects are exempt from that limit (ADR 0028).
 
 **`release` — definition-only, effectively immortal.** A release snapshot exists purely
 to answer "where is this defined", so it needs `symbol` + `definition` +

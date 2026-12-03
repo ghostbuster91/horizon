@@ -130,4 +130,43 @@ object GheWebhookSuite extends SimpleIOSuite {
       GheWebhook.repositoryEvent(Json.obj("action" -> "deleted".asJson)).isLeft
     )
   }
+
+  private val widgets = GheRepositoryName("acme", "widgets")
+
+  private def pullRequest(action: String, number: Option[Int] = Some(42)): Json =
+    Json.obj(
+      (List("action" -> action.asJson, "repository" -> repository()) ++
+        number.map("number" -> _.asJson))*
+    )
+
+  pureTest("a closed pull request finishes its own ref; every other action finishes none") {
+    expect.all(
+      GheWebhook.pullRequestEvent(pullRequest("closed")) ==
+        Right(Some(GheRefGone(Some(GheRepoId(1296269L)), widgets, "refs/pull/42/merge"))),
+      GheWebhook.pullRequestEvent(pullRequest("opened")) == Right(None),
+      GheWebhook.pullRequestEvent(pullRequest("synchronize")) == Right(None),
+      GheWebhook.pullRequestEvent(pullRequest("reopened")) == Right(None),
+      // Not read past its action, so a delivery of no interest is never a 400.
+      GheWebhook.pullRequestEvent(Json.obj("action" -> "labeled".asJson)) == Right(None),
+      GheWebhook.pullRequestEvent(pullRequest("closed", number = None)).isLeft,
+      GheWebhook.pullRequestEvent(Json.obj("zen" -> "Keep it logically awesome.".asJson)).isLeft
+    )
+  }
+
+  private def deleted(ref: String, refType: String): Json =
+    Json.obj("ref" -> ref.asJson, "ref_type" -> refType.asJson, "repository" -> repository())
+
+  pureTest("a deleted branch finishes its ref, bare or in full; a deleted tag finishes none") {
+    def gone(ref: String) = Right(Some(GheRefGone(Some(GheRepoId(1296269L)), widgets, ref)))
+    expect.all(
+      GheWebhook.deleteEvent(deleted("feature/x", "branch")) == gone("refs/heads/feature/x"),
+      GheWebhook.deleteEvent(deleted("refs/heads/feature/x", "branch")) ==
+        gone("refs/heads/feature/x"),
+      GheWebhook.deleteEvent(deleted("v1.0.0", "tag")) == Right(None),
+      // A branch delivery naming something that is not a branch finishes nothing.
+      GheWebhook.deleteEvent(deleted("refs/tags/v1.0.0", "branch")) == Right(None),
+      GheWebhook.deleteEvent(deleted("", "branch")) == Right(None),
+      GheWebhook.deleteEvent(Json.obj("ref" -> "main".asJson)).isLeft
+    )
+  }
 }

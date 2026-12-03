@@ -6,6 +6,7 @@ import scala.concurrent.duration.*
 
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
+import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.headers.Authorization
@@ -26,8 +27,8 @@ import horizon.auth.{
   UserId,
   UserSessions
 }
-import horizon.db.GheRepoId
 import horizon.db.Jdbc.*
+import horizon.db.{GheRepoId, Rows}
 import horizon.scip.RepoId
 
 /** `POST /webhooks/ghe` (ADR 0021, 0023), against a real database: only GHE's deliveries are
@@ -345,6 +346,121 @@ object GheWebhookRoutesSuite extends SimpleIOSuite {
       // It did not move who is granted it: GHE's id for the repository decides that.
       !forAttacker.privateRepos.contains(secret),
       forOwner.privateRepos.contains(secret)
+    )
+  }
+
+  private def snapshot(
+      repo: RepoId,
+      commit: Int,
+      ref: String,
+      kind: String = "branch_head"
+  ): Long =
+    harness.database.withConnection(
+      Rows(_).snapshot(repo.value, commitSha = Rows.sha(commit), kind = kind, ref = ref)
+    )
+
+  private def statusOf(snapshot: Long): IO[String] =
+    IO(
+      harness.database.withConnection(
+        _.queryOne("SELECT status FROM snapshot WHERE id = ?", snapshot)(_.getString(1))
+      )
+    )
+
+  private def pullRequest(action: String, number: Int, repo: Json): ByteVector =
+    bytes(
+      Json
+        .obj("action" -> action.asJson, "number" -> number.asJson, "repository" -> repo)
+        .noSpaces
+    )
+
+  private def deleted(ref: String, refType: String, repo: Json): ByteVector =
+    bytes(
+      Json.obj("ref" -> ref.asJson, "ref_type" -> refType.asJson, "repository" -> repo).noSpaces
+    )
+
+  test("a closed pull request's snapshot is retired, and no other ref's (ADR 0028)") {
+    val repo   = identified("acme", "pulls", "internal", 7801L)
+    val main   = snapshot(repo, 2001, "refs/heads/main")
+    val seven  = snapshot(repo, 2002, "refs/pull/7/merge")
+    val eight  = snapshot(repo, 2003, "refs/pull/8/merge")
+    val named  = repository("acme", "pulls", "internal", id = 7801L)
+    val closed = pullRequest("closed", 7, named)
+    for {
+      opened     <- deliver(pullRequest("opened", 7, named), event = GheWebhook.PullRequestEvent)
+      stillThere <- statusOf(seven)
+      first      <- deliver(closed, event = GheWebhook.PullRequestEvent)
+      replayed   <- deliver(closed, event = GheWebhook.PullRequestEvent)
+      afterSeven <- statusOf(seven)
+      afterEight <- statusOf(eight)
+      afterMain  <- statusOf(main)
+      unreadable <- deliver(
+                      bytes("""{"action":"closed"}"""),
+                      event = GheWebhook.PullRequestEvent
+                    )
+    } yield expect.all(
+      opened._1.status == Status.NoContent,
+      stillThere == "ready",
+      first._1.status == Status.Ok,
+      first._2.contains(""""retired":1"""),
+      replayed._2.contains(""""retired":0"""),
+      afterSeven == "superseded",
+      afterEight == "ready",
+      afterMain == "ready",
+      unreadable._1.status == Status.BadRequest
+    )
+  }
+
+  test("a deleted branch's snapshot is retired; the default branch's and a deleted tag's are not") {
+    val repo                                            = identified("acme", "branches", "internal", 7802L)
+    val main                                            = snapshot(repo, 2011, "refs/heads/main")
+    val feature                                         = snapshot(repo, 2012, "refs/heads/feature/x")
+    val other                                           = snapshot(repo, 2013, "refs/heads/other")
+    val release                                         = snapshot(repo, 2014, "refs/tags/v1", kind = "release")
+    val named                                           = repository("acme", "branches", "internal", id = 7802L)
+    def delete(ref: String, refType: String = "branch") =
+      deliver(deleted(ref, refType, named), event = GheWebhook.DeleteEvent)
+    for {
+      bare          <- delete("feature/x")
+      full          <- delete("refs/heads/other")
+      defaultBranch <- delete("main")
+      tag           <- delete("v1", refType = "tag")
+      statuses      <- List(feature, other, main, release).traverse(statusOf)
+    } yield expect.all(
+      bare._2.contains(""""retired":1"""),
+      full._2.contains(""""retired":1"""),
+      // Whatever a delivery says, the default branch's head is not its to take.
+      defaultBranch._2.contains(""""retired":0"""),
+      tag._1.status == Status.NoContent,
+      statuses == List("superseded", "superseded", "ready", "ready")
+    )
+  }
+
+  test("a finished ref reaches a row by name only while the row has no GHE id") {
+    val legacy     = harness.repo("acme", "legacy", "internal")
+    val legacyPull = snapshot(legacy, 2021, "refs/pull/3/merge")
+    val known      = identified("acme", "known", "internal", 7803L)
+    val knownPull  = snapshot(known, 2022, "refs/pull/3/merge")
+    for {
+      // No row has either id: each delivery can only be about a row known by name alone.
+      byName <- deliver(
+                  pullRequest("closed", 3, repository("acme", "legacy", "internal", id = 999101L)),
+                  event = GheWebhook.PullRequestEvent
+                )
+      otherRepository <- deliver(
+                           pullRequest(
+                             "closed",
+                             3,
+                             repository("acme", "known", "internal", id = 999102L)
+                           ),
+                           event = GheWebhook.PullRequestEvent
+                         )
+      legacyStatus <- statusOf(legacyPull)
+      knownStatus  <- statusOf(knownPull)
+    } yield expect.all(
+      byName._2.contains(""""retired":1"""),
+      otherRepository._2.contains(""""retired":0"""),
+      legacyStatus == "superseded",
+      knownStatus == "ready"
     )
   }
 

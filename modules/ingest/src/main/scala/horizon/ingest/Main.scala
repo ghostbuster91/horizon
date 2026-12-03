@@ -62,7 +62,8 @@ object Main extends IOApp {
                    ) {
                      IO(
                        logger.info(
-                         s"GC sweep complete: branchHeads=${report.branchHeadDropped} " +
+                         s"GC sweep complete: idleRetired=${report.idleRetired} " +
+                           s"branchHeads=${report.branchHeadDropped} " +
                            s"releases=${report.releaseDropped} failed=${report.failedDropped} " +
                            s"blobs=${report.blobsDeleted} uploadsAbandoned=${report.uploadsAbandoned} " +
                            s"oauthDeleted=${report.oauthAttemptsDeleted} sessionsDeleted=${report.sessionsDeleted}"

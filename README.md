@@ -368,6 +368,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_WORKER_MAX_ATTEMPTS`, `HORIZON_WORKER_MIN_POLL_INTERVAL`, `HORIZON_WORKER_MAX_POLL_INTERVAL` | `worker` | `5`, `2s`, `30s` |
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
+| `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
 | `HORIZON_URL` | `upload`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 
@@ -443,7 +444,8 @@ Horizon until its next upload, which for one that has stopped building is never.
    - Payload URL: `https://<horizon>/webhooks/ghe`
    - Content type: `application/json`
    - Secret: the same secret
-   - Events: *Repositories* (the `repository` event) is all Horizon reads
+   - Events: *Repositories*, *Pull requests* and *Branch or tag deletion* (the
+     `repository`, `pull_request` and `delete` events). Horizon ignores the rest
 3. GHE sends a `ping`; the delivery should show a `200`.
 
 A delivery does three things to the repository it names, found by GHE's id for it: one
@@ -455,6 +457,12 @@ next upload. Deliveries without a valid `X-Hub-Signature-256` get a `403`.
 
 A repository that has not uploaded since Horizon began recording ids is known by name
 only: for it, a rename or transfer hides the old name, as there is nothing to follow it by.
+
+The webhook also tells Horizon when a ref is finished: a pull request closed, merged or
+not, or a branch deleted. That ref's snapshot is then dropped instead of being kept as the
+last one its ref ever uploaded (ADR 0028). The default branch's snapshot and releases are
+never dropped this way. Without these events, such a snapshot goes after
+`HORIZON_GC_BRANCH_IDLE_RETENTION` with nothing newer.
 
 GHE does not retry a failed delivery by itself. One lost while Horizon was down leaves
 that repository as it was until its next upload; redeliver it from the webhook's *Recent

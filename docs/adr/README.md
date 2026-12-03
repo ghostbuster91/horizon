@@ -10,7 +10,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0002](0002-streaming-ingest-and-atomic-snapshot-flip.md) | Streaming SCIP ingest with per-document commits and atomic visibility flip | Accepted |
 | [0003](0003-bare-git-mirrors-via-jgit.md) | Bare local git mirrors read via JGit | Superseded by 0014 |
 | [0004](0004-postgres-job-queue-and-worker-lifecycle.md) | Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping | Accepted |
-| [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted |
+| [0005](0005-consumption-driven-retention-and-gc.md) | Retention policy and consumption-driven release GC (`SnapshotGc`) | Accepted (a `ready` snapshot of a finished ref is retired by 0028) |
 | [0006](0006-text-check-enums-and-flyway-migrations.md) | `text` + `CHECK` enumerations and startup Flyway migrations | Accepted |
 | [0007](0007-auth-and-acl-model.md) | GHE OAuth sessions, Actions OIDC + scoped upload tokens, and ACL short-circuits | Accepted (item 3 superseded by 0013 and 0015, upload visibility by 0018, session lifetime by 0022, the session cipher's key by 0024, an Actions token's reach narrowed by 0025) |
 | [0008](0008-unified-cli-and-ci-upload-flow.md) | Unified CLI binary, CI uploader, and non-Actions token bootstrap | Accepted (`repo register` visibility superseded by 0018) |
@@ -26,13 +26,14 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted (extended between uploads by 0021; a renamed repository's row by 0023; an Actions upload's commit and ref by 0025) |
 | [0019](0019-postgres-connections-fail-on-silence-not-idleness.md) | Postgres connections fail on an unanswered request, never on idleness | Accepted |
 | [0020](0020-upload-credentials-read-job-progress-only.md) | An upload credential reads its job's progress, never the snapshot | Accepted |
-| [0021](0021-visibility-between-uploads.md) | Between uploads, a repository's visibility can only tighten | Accepted (a renamed or transferred repository's row superseded by 0023) |
+| [0021](0021-visibility-between-uploads.md) | Between uploads, a repository's visibility can only tighten | Accepted (a renamed or transferred repository's row superseded by 0023; pull-request and branch-deletion events added by 0028) |
 | [0022](0022-sessions-last-24-hours.md) | A session lasts 24 hours | Accepted |
 | [0023](0023-a-repository-is-ghes-id-not-its-name.md) | A repository is GHE's id for it, not its name | Accepted |
 | [0024](0024-session-cipher-keys-in-kms.md) | Session cipher keys wrapped by KMS, versioned, and bound to their row | Accepted |
 | [0025](0025-actions-uploads-bound-to-commit-and-ref.md) | An Actions upload is for the commit and ref its job ran for | Accepted |
 | [0026](0026-what-may-replace-a-commits-snapshot.md) | What a protected ref uploaded, a branch or a pull request does not replace | Accepted |
 | [0027](0027-references-from-default-branch-heads.md) | Across repositories, a repository's references are its default branch's | Accepted |
+| [0028](0028-retiring-the-snapshot-of-a-finished-ref.md) | The last snapshot of a ref that stops uploading is retired | Accepted |
 
 ## Conventions
 

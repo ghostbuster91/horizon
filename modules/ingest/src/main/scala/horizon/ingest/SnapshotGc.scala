@@ -24,16 +24,25 @@ import horizon.objects.{ObjectKeys, ObjectStore}
   *     partial rows and any occurrence blobs written before the failure.
   *   - `sessionExpiredRetention`: how long to keep expired rows in `session` before
   *     purging them, preserving a short diagnostic window.
+  *   - `branchIdleRetention`: how long the `ready` snapshot of a ref off the default
+  *     branch is kept after it was indexed, when nothing newer arrives for that ref (ADR
+  *     0028). A branch or pull request still being worked on uploads again well within
+  *     it; one that was merged, closed or abandoned does not.
   */
 final case class GcPolicy(
     defaultBranchRetainCount: Int = 3,
     releaseGracePeriod: FiniteDuration = 1.hour,
     failedRetention: FiniteDuration = 24.hours,
-    sessionExpiredRetention: FiniteDuration = 7.days
+    sessionExpiredRetention: FiniteDuration = 7.days,
+    branchIdleRetention: FiniteDuration = 30.days
 )
 
 /** Counters returned by one pass of [[SnapshotGc.runOnce]]. */
 final case class GcReport(
+    /** `ready` snapshots of idle refs retired this pass. They are then dropped, and so are
+      * counted in [[branchHeadDropped]] as well.
+      */
+    idleRetired: Int,
     branchHeadDropped: Int,
     releaseDropped: Int,
     failedDropped: Int,
@@ -51,6 +60,8 @@ final case class GcReport(
 /** Retention and housekeeping sweeps (spec §3, §4, §5).
   *
   * Runs periodically from the worker role:
+  *   0. Retires the `ready` snapshot of a ref off the default branch that has been idle
+  *      for `branchIdleRetention` (ADR 0028), so that step 1 drops it.
   *   1. Drops superseded `branch_head` snapshots beyond the retention window, deleting
   *      their `snapshots/<id>/` occurrence-blob prefix from object storage first.
   *   2. Drops old `failed` snapshots and any partial blobs they wrote.
@@ -80,6 +91,7 @@ object SnapshotGc {
 
     override def runOnce: IO[GcReport] =
       for {
+        idleRetired      <- retireIdleBranchHeads
         branchHeadResult <- sweepBranchHeads
         failedResult     <- sweepFailedSnapshots
         releaseResult    <- sweepDroppableReleases
@@ -87,6 +99,7 @@ object SnapshotGc {
         oauthDeleted     <- pruneExpiredOAuthAttempts
         sessionsDeleted  <- pruneExpiredSessions
       } yield GcReport(
+        idleRetired = idleRetired,
         branchHeadDropped = branchHeadResult._1,
         releaseDropped = releaseResult._1,
         failedDropped = failedResult._1,
@@ -95,6 +108,19 @@ object SnapshotGc {
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
       )
+
+    /** Before [[sweepBranchHeads]], which is what then deletes them and their objects. */
+    private def retireIdleBranchHeads: IO[Int] =
+      sessions.use { session =>
+        session
+          .execute(SnapshotGcStatements.retireIdleBranchHeads)(
+            secondsOf(policy.branchIdleRetention)
+          )
+          .map {
+            case Completion.Update(count) => count
+            case _                        => 0
+          }
+      }
 
     private def sweepBranchHeads: IO[(Int, Int)] =
       sessions
@@ -186,6 +212,30 @@ object SnapshotGc {
 }
 
 private object SnapshotGcStatements {
+
+  /** The last snapshot of a ref that stopped uploading (ADR 0028): nothing supersedes it,
+    * since only a newer snapshot on the same ref does. Three kinds of snapshot are never
+    * idle, however old:
+    *
+    *   - the default branch's head, which is what the repository is to every other one
+    *     (ADR 0027), and of a quiet library is rightly months old;
+    *   - a `release`, which goes when nothing depends on it any more (ADR 0005);
+    *   - one uploaded from a ref GHE protects (ADR 0026): a maintenance branch such as
+    *     `release/1.x` is quiet for long stretches and still somebody's checkout.
+    *
+    * The default branch is matched in both spellings, as [[droppableBranchHeads]] does.
+    */
+  val retireIdleBranchHeads: Command[Double] =
+    sql"""UPDATE snapshot s
+             SET status = 'superseded'
+            FROM repo r
+           WHERE r.id = s.repo_id
+             AND s.kind = 'branch_head'
+             AND s.status = 'ready'
+             AND NOT s.from_protected_ref
+             AND s.ref <> 'refs/heads/' || r.default_branch
+             AND s.ref <> r.default_branch
+             AND COALESCE(s.indexed_at, s.created_at) < now() - make_interval(secs => $float8)""".command
 
   /** Keeps every `ready` branch-head snapshot and the newest `K` snapshots (by
     * `indexed_at DESC NULLS LAST, id DESC`) per `(repo_id, ref, tool_name)` on each

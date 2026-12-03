@@ -317,6 +317,13 @@ check `/readyz` against a real `cli/run api` when touching startup.
   human (`GheRepository.defaultBranch`); an Actions token has no claim for it, so an
   Actions upload's declared `defaultBranch` is recorded as it is. `repo register` sets it
   for a new row only.
+- **A ref that stops uploading does not keep its last snapshot** (ADR 0028). Only a newer
+  snapshot on the same ref supersedes one, so a `ready` `branch_head` is also retired
+  (marked `superseded`, which `SnapshotGc` then drops) by GHE's webhook saying the pull
+  request closed or the branch was deleted (`GheRefGone`, `ingest.RefRetirement`), and by
+  `SnapshotGc` once it is `branchIdleRetention` old. Never the default branch's head or a
+  `release`; never for idleness a `from_protected_ref` one. Anything new that keeps a
+  snapshot `ready` without an upload on its ref has to say when it ends.
 - **`repo.visibility` has two kinds of writer** (ADR 0018, 0021): an upload's handshake
   (`SnapshotWriter.upsertRepo`), which records GHE's answer either way, and GHE's webhook
   (`ingest.RepoVisibility`), which can only hide. Ingest must not write it

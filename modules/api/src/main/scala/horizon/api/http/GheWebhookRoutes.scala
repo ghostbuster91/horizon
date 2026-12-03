@@ -15,9 +15,16 @@ import zio.Task
 import zio.interop.catz.*
 
 import horizon.api.{AppResources, Bridge}
-import horizon.auth.{GheRepositoryEvent, GheWebhook}
-import horizon.db.GheRepoId
-import horizon.ingest.{Followed, KnownRepo, RepoIdentity, RepoVisibility, VisibilityChange}
+import horizon.auth.{GheRefGone, GheRepositoryEvent, GheWebhook}
+import horizon.db.{GheRepoId, SnapshotId}
+import horizon.ingest.{
+  Followed,
+  KnownRepo,
+  RefRetirement,
+  RepoIdentity,
+  RepoVisibility,
+  VisibilityChange
+}
 
 /** GHE's `repository` webhook (ADR 0021, 0023): what keeps a `repo` row in step with its
   * repository between uploads. `POST /webhooks/ghe`, mounted only when
@@ -35,6 +42,9 @@ import horizon.ingest.{Followed, KnownRepo, RepoIdentity, RepoVisibility, Visibi
   *     most that does is hide a repository or put an old name back until its next upload.
   *   - A row no upload has given a GHE id yet is reached by name, and can only be hidden:
   *     it cannot follow a repository it is not known to be.
+  *   - A `pull_request` event that closes a pull request, and a `delete` event for a
+  *     branch, retire that ref's snapshot (ADR 0028): nothing more will be uploaded for it.
+  *     Replayed, that costs a reopened pull request its snapshot until its next upload.
   *   - Every other event is acknowledged and ignored.
   */
 object GheWebhookRoutes {
@@ -59,9 +69,12 @@ object GheWebhookRoutes {
         then Forbidden("missing or invalid signature")
         else
           header(request, GheWebhook.EventHeader) match {
-            case Some(GheWebhook.RepositoryEvent) => repository(resources, body)
-            case Some(GheWebhook.PingEvent)       => Ok(Json.obj("status" -> "pong".asJson))
-            case _                                => NoContent()
+            case Some(GheWebhook.RepositoryEvent)  => repository(resources, body)
+            case Some(GheWebhook.PullRequestEvent) =>
+              refGone(resources, body, GheWebhook.pullRequestEvent)
+            case Some(GheWebhook.DeleteEvent) => refGone(resources, body, GheWebhook.deleteEvent)
+            case Some(GheWebhook.PingEvent)   => Ok(Json.obj("status" -> "pong".asJson))
+            case _                            => NoContent()
           }
       }
     }
@@ -69,10 +82,61 @@ object GheWebhookRoutes {
   private def header(request: Request[Task], name: String): Option[String] =
     request.headers.get(CIString(name)).map(_.head.value)
 
-  private def repository(resources: AppResources, body: ByteVector): Task[Response[Task]] =
+  private def parsed(body: ByteVector): Either[String, Json] =
     body.decodeUtf8
       .leftMap(_.getMessage)
-      .flatMap(io.circe.parser.parse(_).leftMap(_.message)) match {
+      .flatMap(io.circe.parser.parse(_).leftMap(_.message))
+
+  /** A delivery that may finish a ref: `read` says which, or `None` for the many
+    * deliveries of these events that finish nothing (a pull request opened, a tag deleted).
+    */
+  private def refGone(
+      resources: AppResources,
+      body: ByteVector,
+      read: Json => Either[String, Option[GheRefGone]]
+  ): Task[Response[Task]] =
+    parsed(body) match {
+      case Left(reason) => BadRequest(s"not JSON: $reason")
+      case Right(json)  =>
+        read(json) match {
+          case Left(reason)      => BadRequest(reason)
+          case Right(None)       => NoContent()
+          case Right(Some(gone)) =>
+            Bridge
+              .task(retire(resources, gone))(using resources.ioRuntime)
+              .flatMap(retired => Ok(Json.obj("retired" -> retired.size.asJson)))
+        }
+    }
+
+  /** The row is found as a `repository` delivery's is: by GHE's id, and by name only when
+    * no row has that id, which then reaches only a row with no id of its own (ADR 0023).
+    */
+  private def retire(resources: AppResources, gone: GheRefGone): IO[List[SnapshotId]] =
+    resources.pool
+      .use { session =>
+        val retirement = RefRetirement.sql(session)
+        val byName     =
+          retirement.retireNamed(gone.repository.owner, gone.repository.name, gone.ref)
+        gone.id match {
+          case None        => byName
+          case Some(gheId) =>
+            RepoIdentity.sql(session).find(gheId).flatMap {
+              case Some(row) => retirement.retireRow(row.id, gone.ref)
+              case None      => byName
+            }
+        }
+      }
+      .flatTap(retired =>
+        IO(
+          logger.info(
+            s"GHE webhook: ${gone.repository.render} ${gone.ref} is finished, " +
+              s"retired ${retired.size} snapshot(s)"
+          )
+        ).whenA(retired.nonEmpty)
+      )
+
+  private def repository(resources: AppResources, body: ByteVector): Task[Response[Task]] =
+    parsed(body) match {
       case Left(reason) => BadRequest(s"not JSON: $reason")
       case Right(json)  =>
         GheWebhook.repositoryEvent(json) match {

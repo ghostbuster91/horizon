@@ -71,6 +71,70 @@ object SnapshotGcSuite extends SimpleIOSuite {
   }
 
   test(
+    "an idle branch's or pull request's last snapshot is retired and dropped; the default branch, a protected ref, a release and a fresh branch are not"
+  ) {
+    def ingested(harness: IngestHarness, sha: String, ref: String): cats.effect.IO[SnapshotId] =
+      harness
+        .ingest(IngestHarness.request(commitSha = sha, ref = ref), sampleDocs)
+        .map(_.snapshotId)
+
+    for {
+      harness      <- IngestHarness.create("gc_idle_refs")
+      main         <- ingested(harness, "1" * 40, "refs/heads/main")
+      idle         <- ingested(harness, "2" * 40, "refs/heads/idle")
+      pull         <- ingested(harness, "3" * 40, "refs/pull/7/merge")
+      fresh        <- ingested(harness, "4" * 40, "refs/heads/fresh")
+      protectedRef <- harness
+                        .ingest(
+                          IngestHarness
+                            .request(commitSha = "5" * 40, ref = "refs/heads/release-1.x")
+                            .copy(fromProtectedRef = true),
+                          sampleDocs
+                        )
+                        .map(_.snapshotId)
+      release <- harness
+                   .ingest(
+                     IngestHarness.request(
+                       kind = SnapshotKind.Release,
+                       commitSha = "6" * 40,
+                       ref = "refs/tags/v1"
+                     ),
+                     sampleDocs
+                   )
+                   .map(_.snapshotId)
+      // Everything but `fresh` was last indexed long ago.
+      _ <- Sessions.single(harness.database.config).use { session =>
+             List(main, idle, pull, protectedRef, release).traverse_ { id =>
+               session.execute(
+                 sql"""UPDATE snapshot SET indexed_at = now() - interval '90 days'
+                        WHERE id = ${Codecs.snapshotId}""".command
+               )(id)
+             }
+           }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(
+                      sessions,
+                      harness.objects,
+                      // The grace period keeps release GC, which is not under test, out of it.
+                      GcPolicy(branchIdleRetention = 30.days, releaseGracePeriod = 365.days)
+                    )
+                    .runOnce
+                }
+      surviving <- harness.query(sql"SELECT id FROM snapshot ORDER BY id".query(Codecs.snapshotId))
+      keys      <- harness.objects.keys
+    } yield expect.all(
+      report.idleRetired == 2,
+      report.branchHeadDropped == 2,
+      surviving == List(main, fresh, protectedRef, release).sortBy(_.value),
+      List(idle, pull).forall(id =>
+        !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value)))
+      ),
+      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(fresh.value)))
+    )
+  }
+
+  test(
     "failed snapshot GC drops old failed snapshots and their partial blobs, sparing recent ones"
   ) {
     for {

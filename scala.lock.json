@@ -66092,6 +66092,7 @@
     "modules/ingest/src/main/scala/horizon/ingest/IngestWorker.scala",
     "modules/ingest/src/main/scala/horizon/ingest/IngestWorkerLoop.scala",
     "modules/ingest/src/main/scala/horizon/ingest/Main.scala",
+    "modules/ingest/src/main/scala/horizon/ingest/RefRetirement.scala",
     "modules/ingest/src/main/scala/horizon/ingest/RepoIdentity.scala",
     "modules/ingest/src/main/scala/horizon/ingest/RepoVisibility.scala",
     "modules/ingest/src/main/scala/horizon/ingest/SnapshotGc.scala",

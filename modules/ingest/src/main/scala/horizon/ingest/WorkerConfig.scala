@@ -70,7 +70,9 @@ object WorkerConfig {
       positiveInt("HORIZON_GC_DEFAULT_BRANCH_RETAIN", 3),
       nonNegativeDuration("HORIZON_GC_RELEASE_GRACE_PERIOD", 1.hour),
       nonNegativeDuration("HORIZON_GC_FAILED_RETENTION", 24.hours),
-      nonNegativeDuration("HORIZON_GC_SESSION_EXPIRED_RETENTION", 7.days)
+      nonNegativeDuration("HORIZON_GC_SESSION_EXPIRED_RETENTION", 7.days),
+      // Never zero: that would retire every branch and pull-request snapshot on each pass.
+      positiveDuration("HORIZON_GC_BRANCH_IDLE_RETENTION", 30.days)
     ).parMapN(GcPolicy.apply)
 
   def fromEnv: ConfigValue[Effect, WorkerConfig] =

@@ -80,7 +80,6 @@ References were the one aggregation across repositories with no such rule.
 - **Retention is untouched.** The last snapshot of a ref that stops uploading stays
   `ready` indefinitely. It no longer distorts references, but it keeps its storage, and as
   a `ready` consumer it keeps the releases it depends on out of release GC (ADR 0005).
-  Retiring it (on GHE's word that the pull request closed or the branch was deleted, with
-  an idle limit behind that) is a separate decision.
+  Retiring it is [ADR 0028](0028-retiring-the-snapshot-of-a-finished-ref.md).
 - Anything new that adds up postings across repositories should take the same one snapshot
   per repository.
