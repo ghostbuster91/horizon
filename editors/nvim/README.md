@@ -43,8 +43,10 @@ Log in once with `horizon login --url https://horizon.example.com`.
 - The server starts for any buffer of `filetypes` inside a git checkout whose `origin`
   names a repository Horizon knows.
 - `nvim horizon://owner/name@sha/path` works from any directory, without a checkout: when
-  no server is running, opening a `horizon://` buffer starts one with no workspace and
-  waits for it.
+  no server is running, opening a `horizon://` buffer starts one with no workspace. Neovim
+  does not wait for it: the buffer opens empty and fills in once the server is up, a
+  couple of seconds later. A line given with it (`nvim +42 horizon://...`) is lost, since
+  the buffer has no lines yet. With a server running, the file is there at once.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.
