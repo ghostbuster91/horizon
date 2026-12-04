@@ -11,6 +11,7 @@ Requires Neovim 0.10 or later.
     require("horizon").setup({
       cmd = { "horizon", "lsp" },  -- add "--url", "https://..." if logged in to several
       filetypes = { "scala", "java" },
+      on_attach = function(client, bufnr) end,  -- optional, see below
     })
   end }
 ```
@@ -32,6 +33,10 @@ Without home-manager, `nix build github:ghostbuster91/horizon#nvim-plugin` and p
 
 Log in once with `horizon login --url https://horizon.example.com`.
 
+- `on_attach(client, bufnr)` runs for every buffer Horizon attaches to, `horizon://`
+  buffers included. Give it the function your other servers get (nvim-metals'
+  `on_attach`, say) and the buffer-local mappings you set there also work in a
+  `horizon://` buffer, where no other server attaches to set them.
 - The usual LSP mappings (`gd`, `gr`, `gi`, `K`, workspace symbols) work. In your own
   files, Horizon adds only answers that lie in other repositories. Inside a `horizon://`
   buffer, Horizon answers everything.

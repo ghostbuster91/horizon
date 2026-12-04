@@ -5,6 +5,7 @@
 --   require("horizon").setup({
 --     cmd = { "horizon", "lsp" },          -- add "--url", "https://..." if logged in to several
 --     filetypes = { "scala", "java" },
+--     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
 --   })
 --
 -- Log in once first: `horizon login --url https://horizon.example.com`.
@@ -83,6 +84,7 @@ local function start(bufnr)
   return launch({
     name = "horizon",
     cmd = config.cmd,
+    on_attach = config.on_attach,
     root_dir = root,
     workspace_folders = { { uri = vim.uri_from_fname(root), name = vim.fs.basename(root) } },
   }, { bufnr = bufnr })
@@ -93,12 +95,16 @@ end
 -- `read_remote` attaches it once the buffer has its text. Neovim 0.10 has no `attach` and
 -- attaches now, which only opens the document on the server before its text is there.
 local function start_detached(bufnr)
-  local id = launch({ name = "horizon", cmd = config.cmd }, { bufnr = bufnr, attach = false })
+  local id = launch(
+    { name = "horizon", cmd = config.cmd, on_attach = config.on_attach },
+    { bufnr = bufnr, attach = false }
+  )
   return id and vim.lsp.get_client_by_id(id) or nil
 end
 
 -- Fills a `horizon://` buffer from `horizon/readFile`, read-only, and keeps the Horizon
--- client attached so navigation continues from inside it.
+-- client attached so navigation continues from inside it. Attaching is also what runs
+-- `on_attach` for the buffer, which has its text and filetype by then.
 local function read_remote(bufnr, uri)
   local client = horizon_client() or start_detached(bufnr)
   if not client or not initialized(client) then
