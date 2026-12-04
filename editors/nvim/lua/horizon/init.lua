@@ -24,6 +24,23 @@ local defaults = {
 
 local config = vim.deepcopy(defaults)
 
+-- How long a server may take to answer `initialize` before a read gives up on it. It is a
+-- JVM starting: several seconds on a busy machine. Ctrl-C ends the wait sooner.
+local START_TIMEOUT_MS = 30000
+
+-- Ids of the clients started here. `get_clients` lists a client only once it has
+-- initialized, so one that is still starting is found through these.
+local started = {}
+
+local function launch(lsp_config, opts)
+  local id = vim.lsp.start(lsp_config, opts)
+  if id then
+    started[id] = true
+  end
+  return id
+end
+
+-- A Horizon client: one that has initialized if there is one, else one still starting.
 local function horizon_client()
   local clients = (vim.lsp.get_clients or vim.lsp.get_active_clients)({ name = "horizon" })
   for _, client in ipairs(clients) do
@@ -31,7 +48,22 @@ local function horizon_client()
       return client
     end
   end
+  for id in pairs(started) do
+    local client = vim.lsp.get_client_by_id(id)
+    if client and not client:is_stopped() then
+      return client
+    end
+    started[id] = nil
+  end
   return nil
+end
+
+-- Waits out a client's `initialize`, before which the server refuses `horizon/readFile`.
+local function initialized(client)
+  vim.wait(START_TIMEOUT_MS, function()
+    return client.initialized or client:is_stopped()
+  end, 20)
+  return client.initialized and not client:is_stopped()
 end
 
 local function git_root(bufnr)
@@ -48,7 +80,7 @@ local function start(bufnr)
   if not root then
     return nil
   end
-  return vim.lsp.start({
+  return launch({
     name = "horizon",
     cmd = config.cmd,
     root_dir = root,
@@ -56,12 +88,24 @@ local function start(bufnr)
   }, { bufnr = bufnr })
 end
 
+-- A client with no workspace, for reading a `horizon://` document when no client runs:
+-- that takes no checkout, as in `nvim horizon://owner/name@sha/path` from any directory.
+-- `read_remote` attaches it once the buffer has its text. Neovim 0.10 has no `attach` and
+-- attaches now, which only opens the document on the server before its text is there.
+local function start_detached(bufnr)
+  local id = launch({ name = "horizon", cmd = config.cmd }, { bufnr = bufnr, attach = false })
+  return id and vim.lsp.get_client_by_id(id) or nil
+end
+
 -- Fills a `horizon://` buffer from `horizon/readFile`, read-only, and keeps the Horizon
 -- client attached so navigation continues from inside it.
 local function read_remote(bufnr, uri)
-  local client = horizon_client()
-  if not client then
-    vim.notify("horizon: no running Horizon language server to read " .. uri, vim.log.levels.ERROR)
+  local client = horizon_client() or start_detached(bufnr)
+  if not client or not initialized(client) then
+    vim.notify(
+      "horizon: cannot open " .. uri .. ": the Horizon language server did not start (its output is in Neovim's LSP log)",
+      vim.log.levels.ERROR
+    )
     return
   end
   -- Method-call syntax from Neovim 0.11 on; the field-call form is gone in later versions.

@@ -37,6 +37,9 @@ Log in once with `horizon login --url https://horizon.example.com`.
   buffer, Horizon answers everything.
 - The server starts for any buffer of `filetypes` inside a git checkout whose `origin`
   names a repository Horizon knows.
+- `nvim horizon://owner/name@sha/path` works from any directory, without a checkout: when
+  no server is running, opening a `horizon://` buffer starts one with no workspace and
+  waits for it.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.
