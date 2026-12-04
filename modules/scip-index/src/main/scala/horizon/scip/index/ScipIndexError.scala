@@ -63,6 +63,10 @@ enum ScipIndexError {
     * never seen, or corruption. Dropping the occurrence would silently cost navigation at
     * that position, which is indistinguishable to a user from Horizon being wrong — fail
     * the snapshot and let the error name the position.
+    *
+    * A range that decodes but describes no text (negative, or ending before it starts) is
+    * not this case: it is read as scalac's right-associative select span where it is one,
+    * and is otherwise a [[RejectedRange]], recorded rather than fatal (ADR 0031).
     */
   case UnreadableRange(path: String, occurrenceIndex: Int, symbol: String, detail: String)
 

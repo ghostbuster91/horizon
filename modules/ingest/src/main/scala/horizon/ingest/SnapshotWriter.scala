@@ -10,6 +10,7 @@ import skunk.implicits.*
 import horizon.db.*
 import horizon.objects.{ObjectKeys, ObjectStore}
 import horizon.occurrence.SourceFacts
+import horizon.scip.index.RejectedRange
 import horizon.scip.{Digest128, RepoId}
 
 /** Every statement ingest writes, and nothing else.
@@ -226,6 +227,18 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
 
   def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
     run(SnapshotWriterStatements.insertWarning, (snapshot, kind, detail)).void
+
+  /** Every range the reader dropped from one document, kept as it was on the wire
+    * (ADR 0031). Its `malformed_range` warning is the summary; these are the data.
+    */
+  def insertRejectedRanges(
+      snapshot: SnapshotId,
+      document: DocumentId,
+      rejected: Vector[RejectedRange]
+  ): IO[Int] =
+    batched(rejected.map((snapshot, document, _))) { chunk =>
+      run(SnapshotWriterStatements.insertRejectedRanges(chunk.size), chunk)
+    }.as(rejected.size)
 
   /** The visibility flip of spec §4 item 3, plus the supersede of item 4.
     *
@@ -541,6 +554,33 @@ private object SnapshotWriterStatements {
   val insertWarning: Command[(SnapshotId, String, String)] =
     sql"""INSERT INTO snapshot_warning (snapshot_id, kind, detail)
           VALUES (${Codecs.snapshotId}, $text, $text)""".command
+
+  private val rejectedRangeEncoder: Encoder[(SnapshotId, DocumentId, RejectedRange)] =
+    (Codecs.snapshotId *: Codecs.documentId *: int4 *: text *: bool *: int4 *: int4 *: int4 *:
+      int4).contramap { case (snapshot, document, rejected) =>
+      val r = rejected.range
+      (
+        snapshot,
+        document,
+        rejected.occurrenceIndex,
+        rejected.symbol,
+        rejected.enclosing,
+        r.startLine,
+        r.startCharacter,
+        r.endLine,
+        r.endCharacter
+      )
+    }
+
+  /** `DO NOTHING` for the same reason as [[insertDefinitions]]: a re-run of the same
+    * document is a retry.
+    */
+  def insertRejectedRanges(size: Int): Command[List[(SnapshotId, DocumentId, RejectedRange)]] =
+    sql"""INSERT INTO rejected_range
+            (snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
+             start_line, start_character, end_line, end_character)
+          VALUES ${rejectedRangeEncoder.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
 
   /** Scoped to `tool_name` as well as `ref`: two tools indexing the same branch each keep
     * their own `ready` head, so a second tool's snapshot must not supersede the first's.

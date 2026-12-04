@@ -74,6 +74,86 @@ object WireFormsSuite extends SimpleIOSuite {
     }
   }
 
+  pureTest("scalac's backwards range for a right-associative call is read as the operator") {
+    // The columns Scala 3.9.0 writes (SemanticDB, copied unchanged into SCIP) for scodec's
+    // `::` (notes §6). The two on line 66 are a real `Key.scala`'s, for
+    //   `  val codec: Codec[Key] = (utf8_32 :: int32 :: vectorOfN(int32, partCodec)).as[Key]`
+    // where the `::`s are at 35-37 and 44-46. The third is a probe's, for
+    //   `  val longLeft = (variableSizeBytes(int32, utf8)   ::   int32)`
+    // where it is at 51-53, moved to line 67. Each range ends where its operator ends and
+    // starts where the receiver starts, however much whitespace lies between.
+    val cons     = "scip-java maven maven/org.scodec/scodec-core_3 2.3.3 scodec/Codec.`::`()."
+    val consOne  = "scip-java maven maven/org.scodec/scodec-core_3 2.3.3 scodec/Codec.`::`(+1)."
+    val document = read(
+      metadata,
+      documentOf(
+        "Key.scala",
+        singleLine(cons, 66, 38, 37),
+        singleLine(consOne, 66, 47, 46),
+        singleLine(consOne, 67, 56, 53)
+      )
+    )
+    expect.same(
+      Vector(ScipRange(66, 35, 66, 37), ScipRange(66, 44, 66, 46), ScipRange(67, 51, 67, 53)),
+      document.occurrences.map(_.range)
+    ) and expect(document.rejected.isEmpty)
+  }
+
+  pureTest("a backwards range that is not a right-associative call is dropped, and on record") {
+    // Each is backwards in a way scalac's select span does not explain: a name that is not
+    // right-associative, a local (which names nothing), a range over two lines, and an
+    // operator that would start before the line does.
+    val bar   = "scip-java maven . . Foo#bar()."
+    val cons  = "scip-java maven . . scodec/Codec.`::`()."
+    val cases = Vector(
+      singleLine(bar, 3, 9, 4),
+      singleLine("local 3", 3, 9, 4),
+      wire.Occurrence.newBuilder
+        .setSymbol(cons)
+        .setMultiLineRange(
+          wire.MultiLineRange.newBuilder
+            .setStartLine(5)
+            .setStartCharacter(2)
+            .setEndLine(4)
+            .setEndCharacter(7)
+        )
+        .build,
+      singleLine(cons, 0, 4, 1)
+    )
+    val document = read(metadata, documentOf("Foo.scala", cases*))
+    expect(document.occurrences.isEmpty) and expect.same(
+      Vector(
+        RejectedRange(0, bar, ScipRange(3, 9, 3, 4), enclosing = false),
+        RejectedRange(1, "local 3", ScipRange(3, 9, 3, 4), enclosing = false),
+        RejectedRange(2, cons, ScipRange(5, 2, 4, 7), enclosing = false),
+        RejectedRange(3, cons, ScipRange(0, 4, 0, 1), enclosing = false)
+      ),
+      document.rejected
+    )
+  }
+
+  pureTest("a negative position drops its occurrence too") {
+    val document = read(metadata, documentOf("Foo.java", packedRange(Seq(-1, 0, 3))))
+    expect(document.occurrences.isEmpty) and
+      expect.same(Vector(ScipRange(-1, 0, -1, 3)), document.rejected.map(_.range))
+  }
+
+  pureTest("an impossible enclosing range is dropped, and its occurrence kept") {
+    val occurrence = withPackedEnclosingRange(packedRange(Seq(4, 2, 9)), Seq(12, 0, 4, 1))
+    val document   = read(metadata, documentOf("Foo.java", occurrence))
+    expect.same(
+      Vector(ScipOccurrence(ScipRange(4, 2, 4, 9), "upstream/Foo#", 0, None)),
+      document.occurrences
+    ) and expect.same(
+      Vector(RejectedRange(0, "upstream/Foo#", ScipRange(12, 0, 4, 1), enclosing = true)),
+      document.rejected
+    )
+  }
+
+  pureTest("a well-formed document rejects nothing") {
+    expect(read(metadata, documentOf("Foo.java", packedRange(Seq(4, 2, 9)))).rejected.isEmpty)
+  }
+
   pureTest("a document with no relative_path is refused") {
     expect.same(
       ScipIndexError.DocumentWithoutPath,
@@ -238,6 +318,14 @@ object WireFormsSuite extends SimpleIOSuite {
   @nowarn("msg=deprecated")
   private def withPackedEnclosingRange(o: wire.Occurrence, values: Seq[Int]): wire.Occurrence =
     o.toBuilder.addAllEnclosingRange(values.map(Integer.valueOf).asJava).build
+
+  private def singleLine(symbol: String, line: Int, start: Int, end: Int): wire.Occurrence =
+    wire.Occurrence.newBuilder
+      .setSymbol(symbol)
+      .setSingleLineRange(
+        wire.SingleLineRange.newBuilder.setLine(line).setStartCharacter(start).setEndCharacter(end)
+      )
+      .build
 
   private def documentOf(path: String, occurrences: wire.Occurrence*): wire.Index =
     wire.Index.newBuilder

@@ -10,6 +10,8 @@ import com.google.protobuf.{CodedInputStream, InvalidProtocolBufferException, Wi
 import fs2.Stream
 import org.scip_code.scip as wire
 
+import horizon.scip.ScipSymbol
+
 /** Reads an aggregated `index.scip` as a stream of documents.
   *
   * `index.scip` is **not one protobuf message**. The aggregator writes a metadata-only
@@ -227,22 +229,23 @@ private object ScipWire {
   def document(document: wire.Document): Either[ScipIndexError, ScipDocument] = {
     val path = document.getRelativePath
     for {
-      _           <- Either.cond(path.nonEmpty, (), ScipIndexError.DocumentWithoutPath)
-      occurrences <- traverse(document.getOccurrencesList.asScala.toVector.zipWithIndex) {
-                       (wireOccurrence, at) => occurrence(path, at, wireOccurrence)
-                     }
+      _    <- Either.cond(path.nonEmpty, (), ScipIndexError.DocumentWithoutPath)
+      read <- traverse(document.getOccurrencesList.asScala.toVector.zipWithIndex) {
+                (wireOccurrence, at) => occurrence(path, at, wireOccurrence)
+              }
     } yield ScipDocument(
       relativePath = path,
       language = optional(document.getLanguage),
-      occurrences = occurrences,
+      occurrences = read.flatMap(_.occurrence),
       symbols = document.getSymbolsList.asScala.toVector.map(symbolInformation),
-      text = optional(document.getText)
+      text = optional(document.getText),
+      rejected = read.flatMap(_.rejected)
     )
   }
 
-  /** Stops at the first occurrence that will not decode, because a document missing one
-    * position is a document whose navigation is wrong rather than incomplete — see
-    * [[ScipIndexError.UnreadableRange]].
+  /** Stops at the first occurrence that will not decode, because that is an encoding this
+    * reader has never seen, or corruption — see [[ScipIndexError.UnreadableRange]]. A
+    * range that decodes but is impossible is not that: see [[usable]].
     */
   private def traverse[A, B](
       values: Vector[A]
@@ -254,41 +257,96 @@ private object ScipWire {
       } yield done :+ mapped
     }
 
+  /** One wire occurrence: kept, kept without its enclosing range, or dropped — and in the
+    * last two cases, the [[RejectedRange]] that says so.
+    */
+  private final case class ReadOccurrence(
+      occurrence: Option[ScipOccurrence],
+      rejected: Option[RejectedRange]
+  )
+
   private def occurrence(
       path: String,
       at: Int,
       o: wire.Occurrence
-  ): Either[ScipIndexError, ScipOccurrence] = {
+  ): Either[ScipIndexError, ReadOccurrence] = {
+    val symbol               = o.getSymbol
     def fail(detail: String) =
-      Left(ScipIndexError.UnreadableRange(path, at, o.getSymbol, detail))
+      Left(ScipIndexError.UnreadableRange(path, at, symbol, detail))
+    def reject(r: ScipRange, enclosing: Boolean) =
+      Some(RejectedRange(at, symbol, r, enclosing))
+    def keep(r: ScipRange, enclosing: Option[ScipRange]) =
+      Some(ScipOccurrence(r, symbol, o.getSymbolRoles, enclosing))
 
-    range(o).flatMap(validated) match {
-      case Left(detail)   => fail(detail)
-      case Right(None)    => fail("no typed range and no packed range")
-      case Right(Some(r)) =>
-        enclosingRange(o).flatMap(validated) match {
-          case Left(detail)    => fail(s"enclosing range: $detail")
-          case Right(nullable) =>
-            Right(ScipOccurrence(r, o.getSymbol, o.getSymbolRoles, nullable))
-        }
+    (range(o), enclosingRange(o)) match {
+      case (Left(detail), _)                       => fail(detail)
+      case (Right(None), _)                        => fail("no typed range and no packed range")
+      case (_, Left(detail))                       => fail(s"enclosing range: $detail")
+      case (Right(Some(raw)), Right(rawEnclosing)) =>
+        Right(usable(symbol, raw) match {
+          case None    => ReadOccurrence(None, reject(raw, enclosing = false))
+          case Some(r) =>
+            rawEnclosing match {
+              case Some(e) if !possible(e) =>
+                ReadOccurrence(keep(r, None), reject(e, enclosing = true))
+              case _ => ReadOccurrence(keep(r, rawEnclosing), None)
+            }
+        })
     }
   }
 
-  /** A range the wire let through but that cannot describe any real span of text — a
-    * negative position, or an end strictly before its own start — is exactly as unusable
-    * for navigation as one this reader could not decode at all, so it is rejected the same
-    * way rather than handed downstream to misrender a viewport or crash a line-slicer that
-    * assumes `startLine <= endLine`.
+  /** The range to keep for an occurrence of `symbol`, or [[None]] when it describes no
+    * text and cannot be read as anything that does.
+    *
+    * A range that cannot describe any real span of text would misrender a viewport or
+    * crash a line-slicer that assumes `startLine <= endLine`, so it never reaches a
+    * [[ScipDocument]]. One kind of it is legitimate and is decoded: see
+    * [[rightAssociativeSelect]]. Any other is dropped and named in
+    * [[ScipDocument.rejected]], which ingest records, rather than failing the document: an
+    * indexer quirk in one position should cost that position, not the snapshot, and
+    * recording it keeps the cost visible rather than silent.
+    *
+    * Enclosing ranges are only ever kept as they are or dropped: they are a definition's
+    * extent, never a selection, so scalac's backwards select span cannot be one.
     */
-  private def validated(range: Option[ScipRange]): Either[String, Option[ScipRange]] =
-    range.fold[Either[String, Option[ScipRange]]](Right(None)) { r =>
-      if (r.startLine < 0 || r.startCharacter < 0 || r.endLine < 0 || r.endCharacter < 0)
-        Left(s"negative position in $r")
-      else if (
-        r.endLine < r.startLine || (r.endLine == r.startLine && r.endCharacter < r.startCharacter)
-      )
-        Left(s"end precedes start in $r")
-      else Right(Some(r))
+  private def usable(symbol: String, r: ScipRange): Option[ScipRange] =
+    if (possible(r)) Some(r) else rightAssociativeSelect(symbol, r)
+
+  /** No negative position, and an end no earlier than its own start. */
+  private def possible(r: ScipRange): Boolean =
+    r.startLine >= 0 && r.startCharacter >= 0 && r.endLine >= 0 && r.endCharacter >= 0 &&
+      (r.endLine > r.startLine || (r.endLine == r.startLine && r.endCharacter >= r.startCharacter))
+
+  /** The operator's own span, for the backwards range scalac writes when a right-associative
+    * method is called infix (notes §6).
+    *
+    * Scala 3's `ExtractSemanticDB.selectSpan` takes the end of the `Select` — the end of the
+    * operator — and, when the receiver's span ends at or after it, which only a
+    * right-associative call's receiver does, starts the range at the receiver's end. For
+    * `a :: b` the result ends where `::` ends and starts after it: `(66, 38, 66, 37)` for a
+    * `::` written at 35–37. scip-java's SemanticDB converter copies it as it is.
+    *
+    * So the end is right and the name is known: the operator is the `name.length`
+    * characters before the end. Decoded only when the range is on one line, its symbol is a
+    * global whose last descriptor names a right-associative operator (a name ending in
+    * `:`), and that name fits before the end; anything else backwards is not this.
+    */
+  private def rightAssociativeSelect(symbol: String, r: ScipRange): Option[ScipRange] =
+    for {
+      name <- selectedName(symbol)
+      start = r.endCharacter - name.length
+      if r.isSingleLine && r.startLine >= 0 && r.endCharacter < r.startCharacter
+      if name.endsWith(":") && start >= 0
+    } yield ScipRange(r.startLine, start, r.endLine, r.endCharacter)
+
+  /** The name a global symbol's last descriptor selects, without backticks: `::` for
+    * ``scodec/Codec.`::`(+1).``. [[None]] for a local, which names nothing.
+    */
+  private def selectedName(symbol: String): Option[String] =
+    ScipSymbol.parse(symbol).toOption.flatMap {
+      case global: ScipSymbol.Global =>
+        global.descriptorList.toOption.flatMap(_.lastOption).map(_.name)
+      case _: ScipSymbol.Local => None
     }
 
   /** Our fork writes one of the two typed `oneof`s and never the packed field; its own

@@ -221,6 +221,11 @@ symbol_relationship(snapshot_id, from_symbol_id, to_symbol_id, flags)  -- 4 bool
 package(id, name, version, UNIQUE(name, version))  -- manager is always 'maven'
 package_provided_by(package_id, snapshot_id)
 package_consumed_by(package_id, snapshot_id)
+
+snapshot_warning(id, snapshot_id, kind, detail)
+rejected_range(id, snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
+               start_line, start_character, end_line, end_character)
+    -- ranges the reader dropped as describing no text, as the wire had them (ADR 0031)
 ```
 
 Notes on the sketch:
@@ -358,6 +363,13 @@ computed from it. A document that arrives without text — the CLI could not fin
 file in the checkout, or the upload bypassed the CLI — is a `missing_source_text`
 snapshot warning, not a failure: the navigation data is still good, only the file's
 text is missing.
+
+An occurrence range that describes no text — a negative position, or an end before its
+start — does not fail the job either (ADR 0031). The backwards span scalac writes for some
+right-associative calls is read as the operator it selects *(notes §6)*. Any other is
+dropped, with its occurrence or, for an enclosing range, alone: its document gets one
+`malformed_range` warning, and every dropped range a `rejected_range` row. A range the
+reader cannot decode at all still fails the job.
 
 Document order in the stream is nondeterministic under parallel aggregation
 *(notes §1)*, so ingest must not depend on it.

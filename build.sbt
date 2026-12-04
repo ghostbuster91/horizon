@@ -104,7 +104,12 @@ lazy val scip = (project in file("modules/scip"))
 // directly, not only through generated code. The version must not be *lowered* below the
 // one the bindings were generated against — protobuf 4 gencode checks the runtime version
 // at class load and fails hard.
+//
+// `scip` for one thing: reading the name a symbol selects, which is how the reader turns
+// scalac's backwards range for a right-associative call back into the operator's span
+// (notes §6).
 lazy val scipIndex = (project in file("modules/scip-index"))
+  .dependsOn(scip)
   .settings(
     name := "horizon-scip-index",
     javacOptions ++= Seq("--release", "21"),

@@ -222,6 +222,14 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
           "INSERT INTO snapshot_warning (snapshot_id, kind, detail) VALUES (?, 'blob_sha_mismatch', 'dirty tree')",
           snapshot
         )
+        val _ = connection.exec(
+          """INSERT INTO rejected_range
+               (snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
+                start_line, start_character, end_line, end_character)
+             VALUES (?, ?, 0, 'local 0', false, 3, 9, 3, 4)""",
+          snapshot,
+          document
+        )
         val _ = connection.exec("DELETE FROM snapshot WHERE id = ?", snapshot)
 
         def remaining(table: String, column: String = "snapshot_id"): Long =
@@ -234,6 +242,7 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
           expect.same(0L, remaining("package_provided_by")) and
           expect.same(0L, remaining("package_consumed_by")) and
           expect.same(0L, remaining("snapshot_warning")) and
+          expect.same(0L, remaining("rejected_range")) and
           // The shared vocabulary survives: another repo's reference to Integer# still
           // resolves, and `package` itself is not snapshot-owned.
           expect.same(

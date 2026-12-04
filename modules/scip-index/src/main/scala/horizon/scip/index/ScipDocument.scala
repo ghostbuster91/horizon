@@ -37,8 +37,40 @@ final case class ScipDocument(
       * An empty string is indistinguishable from an absent one in proto3, so an empty
       * source file reads as [[None]], the same as a file whose text is missing.
       */
-    text: Option[String]
+    text: Option[String],
+    /** Ranges the reader decoded but that describe no text, and could not read as
+      * anything that does (notes §6). Each one cost this document an occurrence, or an
+      * occurrence its enclosing range; ingest records them as one `malformed_range`
+      * snapshot warning and a `rejected_range` row apiece (ADR 0031).
+      */
+    rejected: Vector[RejectedRange] = Vector.empty
 )
+
+/** A range left out of a [[ScipDocument]] because it describes no text: a negative
+  * position, or an end before its own start.
+  *
+  * Not every such range ends up here. scalac's backwards span for a right-associative call
+  * is read as the operator it selects (notes §6), so what is left is what Horizon has no
+  * explanation for — which is why it is kept, in `rejected_range`, rather than only
+  * counted, and why it is a warning rather than [[ScipIndexError.UnreadableRange]].
+  */
+final case class RejectedRange(
+    /** The occurrence's position in the wire document's occurrence list. */
+    occurrenceIndex: Int,
+    symbol: String,
+    range: ScipRange,
+    /** `true` when it was the occurrence's enclosing range: the occurrence itself was
+      * kept, without one. `false` when the occurrence was dropped.
+      */
+    enclosing: Boolean
+) {
+  def describe: String = {
+    val r    = range
+    val span = s"${r.startLine}:${r.startCharacter}-${r.endLine}:${r.endCharacter}"
+    if enclosing then s"enclosing range $span of `$symbol` (occurrence kept without it)"
+    else s"`$symbol` at $span (occurrence dropped)"
+  }
+}
 
 /** One symbol reference at one position.
   *

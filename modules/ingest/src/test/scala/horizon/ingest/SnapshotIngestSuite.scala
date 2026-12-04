@@ -7,7 +7,7 @@ import weaver.IOSuite
 
 import horizon.db.*
 import horizon.occurrence.SourceText
-import horizon.scip.index.{ScipDocument, ScipOccurrence}
+import horizon.scip.index.{RejectedRange, ScipDocument, ScipOccurrence, ScipRange}
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** Ingests the real aggregated index into a real database and checks what landed.
@@ -383,6 +383,48 @@ object SnapshotIngestSuite extends IOSuite {
         !sentinel
       )
     }
+  }
+
+  test("ranges the reader dropped are a warning and rows, not a failure") {
+    // ADR 0031: the reader dropped what it could not read as text (notes §6). Ingest must
+    // still take the document, sum the loss up in one warning, and keep every range as
+    // the wire had it.
+    val target  = index.documents.head.relativePath
+    val dropped =
+      (0 until 6).toVector.map { i =>
+        RejectedRange(i, s"local $i", ScipRange(3, 9 + i, 3, 4), enclosing = false)
+      } :+ RejectedRange(9, "scip-java maven . . Foo#", ScipRange(12, 0, 4, 1), enclosing = true)
+    val documents =
+      index.documents.map(d => if d.relativePath == target then d.copy(rejected = dropped) else d)
+    val rows = sql"""SELECT r.occurrence_index, r.symbol_text, r.enclosing,
+                            r.start_line, r.start_character, r.end_line, r.end_character
+                       FROM rejected_range r
+                       JOIN document d ON d.id = r.document_id AND d.snapshot_id = r.snapshot_id
+                      WHERE d.relative_path = $text
+                      ORDER BY r.occurrence_index"""
+      .query(int4 *: text *: bool *: int4 *: int4 *: int4 *: int4)
+      .map { case (at, symbol, enclosing, sl, sc, el, ec) =>
+        RejectedRange(at, symbol, ScipRange(sl, sc, el, ec), enclosing)
+      }
+    for {
+      harness  <- IngestHarness.create("ingest_rejected_range")
+      summary  <- harness.ingest(IngestHarness.request(name = "rejected"), documents)
+      status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
+      docs     <- harness.count("document")
+      warnings <- harness.query(sql"SELECT kind, detail FROM snapshot_warning".query(text *: text))
+      stored   <- Sessions.single(harness.database.config).use(_.execute(rows)(target))
+      total    <- harness.count("rejected_range")
+    } yield expect.all(
+      summary.warnings == 1,
+      status == SnapshotStatus.Ready,
+      docs == index.documents.size.toLong,
+      warnings.map(_._1) == List("malformed_range"),
+      warnings.head._2.startsWith(s"$target: 7 range(s) describe no text"),
+      warnings.head._2.contains("`local 0` at 3:9-3:4 (occurrence dropped)"),
+      warnings.head._2.endsWith("; and 2 more"),
+      stored == dropped.toList,
+      total == 7L
+    )
   }
 
   test("a document with no text anywhere is a warning, not a failure") {

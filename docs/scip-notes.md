@@ -175,6 +175,65 @@ known hazard.
 handle the packed form, which costs almost nothing and makes upstream indexers
 (scip-go, scip-typescript, rust-analyzer) ingestible later for free.
 
+### Scala 3 writes backwards ranges for some right-associative calls
+
+A range is not guaranteed to end after it starts. When a right-associative operator is
+called infix, Scala 3's SemanticDB can give the operator's occurrence a single-line range
+whose **end is the operator's own end and whose start is where the receiver (the right
+operand) starts**, so the start comes after the end. scip-java's SemanticDB converter
+copies ranges into SCIP unchanged (`SemanticdbToScip.scipRange`).
+
+The cause is `ExtractSemanticDB.selectSpan` (scala3-compiler 3.9.0):
+
+```scala
+val end = tree.span.end                // the end of the Select: where the operator ends
+val limit = tree.qualifier.span.end
+if limit < end then tree.nameSpan
+else Span(limit, end)                  // a right-associative receiver ends after `end`
+```
+
+First seen on scodec's `::` in a real repository's `Key.scala`, line 67 (0-based 66):
+`(66, 38, 66, 37)` and `(66, 47, 66, 46)`, the same under Scala 3.9.0 and 3.10.0. Then
+reproduced on a probe compiled with Scala 3.9.0 and scodec-core 2.3.3, positions checked
+against the source text (0-based lines of the probe):
+
+```
+  val codec: Codec[Key] = (utf8_32 :: int32 :: vectorOfN(int32, partCodec)).as[Key]
+(12, 38, 12, 37) scodec/Codec.`::`().      `::` written at 35-37
+(12, 47, 12, 46) scodec/Codec.`::`(+1).    `::` written at 44-46
+
+     val fiveSpaces: Codec[Key] = (utf8_32 :: int32 :: vectorOfN(int32, partCodec)).as[Key]
+(13, 46, 13, 45) scodec/Codec.`::`().      `::` written at 43-45
+(13, 55, 13, 54) scodec/Codec.`::`(+1).    `::` written at 52-54
+
+  val longLeft = (variableSizeBytes(int32, utf8)   ::   int32)
+(14, 56, 14, 53) scodec/Codec.`::`(+1).    `::` written at 51-53
+```
+
+In every case the end is exactly the operator's end, at any indentation and with any
+whitespace around the operator; the start is the receiver's, not `end + 1`. Every other
+occurrence on these lines is well-formed.
+
+Not every right-associative call does it. In the same probe `List`'s `1 :: 2 :: Nil`
+and `Vector`'s `0 +: v` produce **no occurrence at all** for the operator, and a
+right-associative extension defined in the file being compiled (`1 ~: 2`) gets a normal
+forward range. scodec's `::`, an extension in `Codec`'s companion found through the
+receiver's type, is the backwards case.
+
+Our fork's TASTy path (Scala 3, §4) cannot produce such a range: `TastyDocumentIndexer`
+claims `[point, point + name.length)` only where the name is written. So these arrive
+through the SemanticDB path, which fills in what TASTy did not cover.
+
+Swapping the ends would give the whitespace between operator and receiver, not the
+operator.
+
+**Design consequence.** The reader decodes the range as the `name.length` characters
+before its end, where `name` is the symbol's last descriptor, when the range is on one
+line and the name is a right-associative operator (ends in `:`) that fits before the end.
+Any other range that describes no text drops its occurrence (or the occurrence's enclosing
+range), and is kept as a `malformed_range` snapshot warning and a `rejected_range` row. It
+must not fail the document (ADR 0031).
+
 ## 7. `local N` is document-scoped
 
 `ScipSymbols.local(int)` produces `"local " + n` (the space is load-bearing — it

@@ -262,7 +262,11 @@ never go through it.
 
 A document that arrives without text (the CLI could not find the file, or refused one
 resolving outside the repository; the upload bypassed the CLI) is a `missing_source_text`
-`snapshot_warning`, not a failure. `IngestWorker.isPermanentFailure` decides which errors
+`snapshot_warning`, not a failure. Nor is an occurrence range that describes no text
+(ADR 0031): `ScipIndexReader` reads scalac's backwards span for a right-associative call
+as the operator (scip-notes §6), and drops any other, which ingest records as a
+`malformed_range` warning plus a `rejected_range` row per range. A range that does not
+decode at all is still fatal. `IngestWorker.isPermanentFailure` decides which errors
 skip retries — add deterministic failures there; it looks through causes, because the
 index is read via `toInputStream`, which wraps a failing upload stream in an
 `IOException("UpStream failed")`.

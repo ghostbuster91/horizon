@@ -36,6 +36,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0028](0028-retiring-the-snapshot-of-a-finished-ref.md) | The last snapshot of a ref that stops uploading is retired | Accepted |
 | [0029](0029-sync-repository-uploads-for-its-organization.md) | A sync repository uploads for the rest of its organization | Accepted |
 | [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
+| [0031](0031-ranges-that-describe-no-text.md) | scalac's backwards ranges are decoded; any other range that describes no text is dropped and recorded | Accepted |
 
 ## Conventions
 

@@ -137,7 +137,21 @@ final class SnapshotIngest private (
         Some(("source_text_too_large", s"${document.relativePath}: ${tooLarge.message}"))
       case Some(Right(_)) => None
     }
-    val facts = sourceToStore.map(_._2)
+    // Ranges the reader left out because they describe no text and are not scalac's
+    // right-associative select (notes §6, ADR 0031): one warning per document, so a file
+    // full of them is one line rather than hundreds; `rejected_range` keeps every one.
+    val rangeWarning = Option.when(document.rejected.nonEmpty) {
+      val shown = document.rejected.take(SnapshotIngest.RejectedRangesShown).map(_.describe)
+      val more  = document.rejected.size - shown.size
+      (
+        "malformed_range",
+        s"${document.relativePath}: ${document.rejected.size} range(s) describe no text " +
+          s"(negative, or ending before they start): ${shown.mkString("; ")}" +
+          (if more > 0 then s"; and $more more" else "")
+      )
+    }
+    val warnings = sourceWarning.toList ++ rangeWarning.toList
+    val facts    = sourceToStore.map(_._2)
 
     for {
       (blobUri, sourceUri) <- (
@@ -165,9 +179,11 @@ final class SnapshotIngest private (
                    _            <- writer.insertDefinitions(definitions)
                    _            <- writer.insertPostings(postings)
                    _            <- writer.insertRelationships(relationships)
+                   _            <- writer.insertRejectedRanges(snapshot, documentId, document.rejected)
                    // A file with no (or oversized) contents is a warning, not a failure
-                   // (ADR 0014): everything except the file's text still works.
-                   _ <- sourceWarning.traverse_ { case (kind, detail) =>
+                   // (ADR 0014): everything except the file's text still works. So is an
+                   // impossible range (ADR 0031): everything except that position works.
+                   _ <- warnings.traverse_ { case (kind, detail) =>
                           writer.warn(snapshot, kind, detail)
                         }
                  } yield Tally(
@@ -178,7 +194,7 @@ final class SnapshotIngest private (
                    relationships = relationships.size,
                    blobs = if blobUri.isDefined then 1 else 0,
                    sources = if sourceUri.isDefined then 1 else 0,
-                   warnings = if sourceWarning.isDefined then 1 else 0,
+                   warnings = warnings.size,
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
                    provided = parsed.provided,
@@ -261,6 +277,11 @@ object SnapshotIngest {
     */
   def instance(sessions: Resource[IO, Session[IO]], objects: ObjectStore[IO]): SnapshotIngest =
     new SnapshotIngest(sessions, objects)
+
+  /** How many of a document's rejected ranges its `malformed_range` warning spells out;
+    * the rest are counted. Enough to find the construct, short enough to read.
+    */
+  val RejectedRangesShown: Int = 5
 }
 
 /** Running totals, combined with [[cats.Monoid]] as documents stream past.

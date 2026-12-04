@@ -55488,6 +55488,7 @@
     },
     "scipIndex": {
       "internalDependencies": [
+        "scip"
       ],
       "libraryDependencies": [
         {
