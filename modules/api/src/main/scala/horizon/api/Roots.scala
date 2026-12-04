@@ -92,7 +92,7 @@ object Roots {
         ViewerContext.access.flatMap { access =>
           ZQuery
             .fromZIO(
-              Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.dispatcher)
+              Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.runner)
             )
             .map {
               case true =>

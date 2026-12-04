@@ -71,7 +71,7 @@ lockfile lists only `.scala` sources, and Smithy4s codegen reads those directori
 codegen input directory has to be added there.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`objectStore`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
+`objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -106,6 +106,13 @@ scip  →  scipIndex  →  occurrenceBlob
   coordinates, the two hash keys (`symbol_hash`, `symbol_key`). Dependency-free on
   purpose: ingest, the API, and future tooling all share it without dragging in a
   database or protobuf runtime.
+- **`telemetry`** — what both server roles log and trace with (ADR 0032). `LogContext` is
+  a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
+  into SLF4J's MDC for the one call that writes a line: never set the MDC any other way,
+  since a fiber changes threads. `Telemetry` is otel4s's `Tracer` and `Meter`, no-op unless
+  `HORIZON_OTEL_ENABLED=true`, and also handed to Skunk (`Sessions.pooled`), so statements
+  are child spans. Log from `IO` through a `Log` on the role's `LogContext`, not a raw
+  SLF4J logger, or the line carries no request or job.
 - **`scip-index`** — streams an aggregated `index.scip` one `Document` at a time. Not one
   protobuf message: the aggregator concatenates a metadata-only `Index` with one `Index`
   per document (scip-notes §1), so a naive `Index.parseFrom(wholeFile)` would materialize
@@ -286,6 +293,13 @@ goes through `Bridge.toIO`, which must stay cancellable: SIGTERM is the IOApp ca
 its main fiber, and an `IO.blocking` around `unsafe.run` made the process unkillable. Tests
 cannot catch that one; check `/readyz` and SIGTERM against a real `cli/run api` when
 touching startup.
+
+`Bridge.task` takes a `Bridge.Runner` (`AppResources.runner`), not a bare dispatcher. It
+also carries the request across: `RequestTelemetry`, outermost in `Main.serveHttp`, names
+each request (`X-Request-Id`), opens its server span and keeps both as ZIO log annotations,
+and `Bridge.task` restores them, as log fields and as the otel4s parent span, in the `IO` it
+runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
+`ZIO.logAnnotations`.
 
 - **Batching is mandatory**: a file view fans out `[Occurrence] → Symbol → definition`, so
   every per-symbol field resolves through a `DataSource` in `api/datasources` (one SQL

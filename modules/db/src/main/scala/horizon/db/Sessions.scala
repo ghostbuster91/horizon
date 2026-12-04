@@ -36,34 +36,42 @@ import skunk.{RedactionStrategy, Session, TypingStrategy}
   * Skunk's own `readTimeout` is not used: its reader reads every connection continuously, so
   * it fails a session that has merely been idle that long.
   *
-  * Telemetry is wired to otel4s's no-ops. Skunk wants a `Tracer` and a `Meter`; supplying
-  * real ones is a deployment concern that belongs where the binary starts up, not buried
-  * in a pool constructor — and a no-op here is honest about nothing exporting spans yet.
+  * Skunk reports each statement as a span of `tracer` and its duration to `meter` (ADR
+  * 0032). Both are otel4s's no-ops unless the role passes its own, which the server roles
+  * do: a statement's span is then a child of the request's or job's that ran it.
   */
 object Sessions {
-
-  private given Tracer[IO] = Tracer.noop
-  private given Meter[IO]  = Meter.noop
 
   /** The pool itself is a `Resource`, and so is each session taken from it: the outer one
     * owns the connections, the inner one is a lease. Ingest takes one lease per job.
     */
-  def pooled(config: DbConfig): Resource[IO, Resource[IO, Session[IO]]] =
-    DbPasswords.instance(config).flatMap(pooled(config, _))
+  def pooled(
+      config: DbConfig,
+      tracer: Tracer[IO] = Tracer.noop[IO],
+      meter: Meter[IO] = Meter.noop[IO]
+  ): Resource[IO, Resource[IO, Session[IO]]] =
+    DbPasswords.instance(config).flatMap(withPasswords(config, _, tracer, meter))
 
   /** A single session, for one-shot work such as a test or a CLI command: a pool of one,
     * as Skunk's own `single` is.
     */
   def single(config: DbConfig): Resource[IO, Session[IO]] =
-    DbPasswords.instance(config).flatMap(pooled(config.copy(maxSessions = 1), _)).flatten
+    DbPasswords
+      .instance(config)
+      .flatMap(withPasswords(config.copy(maxSessions = 1), _))
+      .flatten
 
   /** With the passwords given, rather than the ones [[DbConfig.auth]] names: for a test that
     * needs to see when a connection asks.
     */
-  private[db] def pooled(
+  private[db] def withPasswords(
       config: DbConfig,
-      passwords: DbPasswords[IO]
-  ): Resource[IO, Resource[IO, Session[IO]]] =
+      passwords: DbPasswords[IO],
+      tracer: Tracer[IO] = Tracer.noop[IO],
+      meter: Meter[IO] = Meter.noop[IO]
+  ): Resource[IO, Resource[IO, Session[IO]]] = {
+    given Tracer[IO] = tracer
+    given Meter[IO]  = meter
     for {
       address    <- Resource.eval(addressOf(config))
       ssl        <- Resource.eval(DbTlsContext.ssl(config))
@@ -73,6 +81,7 @@ object Sessions {
       connections = connection(config, address, passwords, tls, describe, opDuration)
       pool       <- Pool.of(connections, config.maxSessions)(recycler)
     } yield lease(pool, attempts = config.maxSessions + 1)
+  }
 
   /** Skunk's defaults: statements checked against the schema, cached per pool (`describe`)
     * and parsed statements, cached per connection (`parse`).
@@ -88,7 +97,7 @@ object Sessions {
       tls: Option[SSLNegotiation.Options[IO]],
       describe: Describe.Cache[IO],
       opDuration: Histogram[IO, Double]
-  ): Resource[IO, Connection] =
+  )(using Tracer[IO]): Resource[IO, Connection] =
     for {
       socket <- connect(address, config.readTimeout)
                   .evalTap(Keepalive.tune)

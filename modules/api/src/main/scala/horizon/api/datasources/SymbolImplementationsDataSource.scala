@@ -1,6 +1,5 @@
 package horizon.api.datasources
 
-import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import skunk.Session
@@ -40,7 +39,7 @@ object SymbolImplementationsDataSource {
 
   def live(
       pool: Resource[IO, Session[IO]]
-  )(using Dispatcher[IO]): DataSource[Any, SymbolImplementationsRequest] =
+  )(using Bridge.Runner): DataSource[Any, SymbolImplementationsRequest] =
     DataSource.fromFunctionBatchedZIO("SymbolImplementations") {
       (requests: Chunk[SymbolImplementationsRequest]) =>
         Bridge.task(resolveAll(pool, requests.toList)).map { byRequest =>

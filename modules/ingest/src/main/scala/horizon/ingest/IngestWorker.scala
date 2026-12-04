@@ -2,13 +2,17 @@ package horizon.ingest
 
 import scala.concurrent.duration.*
 
-import cats.effect.{IO, Outcome, Poll, Resource}
+import cats.effect.{IO, Outcome, Poll, Ref, Resource}
 import fs2.io.toInputStreamResource
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.trace.{Span, StatusCode, Tracer}
 import skunk.*
 
 import horizon.db.IngestJobId
 import horizon.objects.{ObjectStore, ObjectStoreError, ObjectStoreException}
 import horizon.scip.index.{ScipIndexException, ScipIndexReader}
+import horizon.telemetry.Correlation.Fields
+import horizon.telemetry.{Log, LogContext}
 
 /** The worker half of spec §4 step 2: claim a job, turn its upload into a snapshot, and
   * report back. Everything the claim needs to *do* that — object storage and the
@@ -35,6 +39,11 @@ object IngestWorker {
     *
     * `maxAttempts` bounds [[IngestJobs.markFailed]]'s retry for transient errors; permanent
     * failures (malformed index, missing upload object) fail immediately.
+    *
+    * Each job runs under `context` with its own fields (`job_id`, `upload_id`, `attempt`,
+    * then `repo` and `commit` once its upload is read), so every line logged while it runs
+    * names it. It is one root span of `tracer`, parent of the statements Skunk runs for
+    * it, and when it lands one summary line is logged and `metrics` recorded (ADR 0032).
     */
   def instance(
       sessions: Resource[IO, Session[IO]],
@@ -42,9 +51,22 @@ object IngestWorker {
       workerId: String,
       maxAttempts: Int = 5,
       retryBaseDelay: FiniteDuration = DefaultRetryBaseDelay,
-      retryMaxDelay: FiniteDuration = DefaultRetryMaxDelay
+      retryMaxDelay: FiniteDuration = DefaultRetryMaxDelay,
+      context: LogContext = LogContext.detached,
+      tracer: Tracer[IO] = Tracer.noop[IO],
+      metrics: JobMetrics = JobMetrics.noop
   ): IngestWorker[IO] =
-    new Instance(sessions, objects, workerId, maxAttempts, retryBaseDelay, retryMaxDelay)
+    new Instance(
+      sessions,
+      objects,
+      workerId,
+      maxAttempts,
+      retryBaseDelay,
+      retryMaxDelay,
+      context,
+      tracer,
+      metrics
+    )
 
   /** Distinguishes permanent failures (no retry can fix bad bytes or a missing upload)
     * from transient ones (network/S3/Postgres blips that should retry with backoff).
@@ -92,45 +114,149 @@ object IngestWorker {
       workerId: String,
       maxAttempts: Int,
       retryBaseDelay: FiniteDuration,
-      retryMaxDelay: FiniteDuration
+      retryMaxDelay: FiniteDuration,
+      context: LogContext,
+      tracer: Tracer[IO],
+      metrics: JobMetrics
   ) extends IngestWorker[IO] {
 
     private val ingest = SnapshotIngest.instance(sessions, objects)
+
+    private val log: Log[IO] = Log.instance[IO]("horizon.ingest.IngestWorker", context.current)
 
     override def runOnce: IO[Boolean] =
       IO.uncancelable { poll =>
         poll(sessions.use(session => IngestJobs.sql(session).claim(workerId))).flatMap {
           case None          => IO.pure(false)
-          case Some(claimed) => process(claimed, poll).as(true)
+          case Some(claimed) =>
+            tracer
+              .rootSpan(
+                "ingest job",
+                Attribute("horizon.ingest.job_id", claimed.id: Long),
+                Attribute("horizon.ingest.upload_id", claimed.uploadId.toString),
+                Attribute("horizon.ingest.attempt", claimed.attempts.toLong)
+              )
+              .use(span => context.scoped(jobFields(claimed))(process(claimed, span, poll)))
+              .as(true)
         }
       }
 
+    private def jobFields(claimed: ClaimedJob): Map[String, String] =
+      Map(
+        Fields.JobId    -> claimed.id.toString,
+        Fields.UploadId -> claimed.uploadId.toString,
+        Fields.Attempt  -> claimed.attempts.toString,
+        Fields.Worker   -> workerId
+      )
+
+    private def uploadFields(upload: UploadRow): Map[String, String] =
+      Map(
+        Fields.Repo   -> repoName(upload),
+        Fields.Commit -> upload.commitSha
+      )
+
     /** Runs the job and always lands it in `ready`, `queued`, or `failed` — including on
       * fiber cancellation (e.g. graceful `SIGTERM`), which releases the job back to
-      * `queued` without burning an attempt.
+      * `queued` without burning an attempt — then reports how it landed.
       */
-    private def process(claimed: ClaimedJob, poll: Poll[IO]): IO[Unit] = {
-      val work =
-        for {
-          summary <- runJob(claimed)
-          _       <- complete(claimed, summary)
-        } yield ()
+    private def process(claimed: ClaimedJob, span: Span[IO], poll: Poll[IO]): IO[Unit] =
+      for {
+        started <- IO.monotonic
+        read    <- Ref[IO].of(Option.empty[UploadRow])
+        _       <- log.info(s"Claimed ingest job ${claimed.id} (attempt ${claimed.attempts})")
+        work     =
+          for {
+            upload <-
+              sessions.use(session => IndexUploads.sql(session, objects).load(claimed.uploadId))
+            _ <- read.set(Some(upload))
+            _ <- span.addAttributes(
+                   Attribute("horizon.repo", repoName(upload)),
+                   Attribute("vcs.ref.head.revision", upload.commitSha),
+                   Attribute("vcs.ref.head.name", upload.ref)
+                 )
+            summary <- context.scoped(uploadFields(upload))(ingestUpload(claimed, upload))
+            _       <- complete(claimed, summary)
+          } yield summary
+        _ <- poll(work)
+               .guaranteeCase(outcome =>
+                 landed(claimed, span, outcome)
+                   .flatMap(report(claimed, span, started, read, _))
+                   .handleErrorWith(log.error(s"Landing ingest job ${claimed.id} failed", _))
+               )
+               .handleError(_ => ())
+      } yield ()
 
-      poll(work)
-        .guaranteeCase {
-          case Outcome.Succeeded(_)                   => IO.unit
-          case Outcome.Errored(_: ClaimLostException) => IO.unit
-          case Outcome.Errored(err)                   => fail(claimed, err).handleError(_ => ())
-          case Outcome.Canceled()                     => release(claimed).handleError(_ => ())
-        }
-        .handleError(_ => ())
+    private def landed(
+        claimed: ClaimedJob,
+        span: Span[IO],
+        outcome: Outcome[IO, Throwable, IngestSummary]
+    ): IO[JobOutcome] =
+      outcome match {
+        case Outcome.Succeeded(summary)             => summary.map(JobOutcome.Ready(_))
+        case Outcome.Errored(_: ClaimLostException) => IO.pure(JobOutcome.ClaimLost)
+        case Outcome.Errored(err)                   =>
+          val permanent = isPermanentFailure(err)
+          span.recordException(err) *>
+            span.setStatus(StatusCode.Error, describe(err)) *>
+            fail(claimed, err, permanent).as(
+              JobOutcome.Failed(
+                describe(err),
+                permanent,
+                IngestJobs.requeues(claimed, maxAttempts, permanent)
+              )
+            )
+        case Outcome.Canceled() => release(claimed).as(JobOutcome.Released)
+      }
+
+    /** The job's one summary line, and its measurements. */
+    private def report(
+        claimed: ClaimedJob,
+        span: Span[IO],
+        started: FiniteDuration,
+        read: Ref[IO, Option[UploadRow]],
+        outcome: JobOutcome
+    ): IO[Unit] =
+      for {
+        upload <- read.get
+        took   <- IO.monotonic.map(_ - started)
+        _      <- span.addAttribute(Attribute("horizon.ingest.outcome", outcome.wireName))
+        _      <- context.scoped(upload.fold(Map.empty)(uploadFields))(
+               summarize(claimed, outcome, took)
+             )
+        _ <- metrics.record(outcome, took)
+      } yield ()
+
+    private def summarize(
+        claimed: ClaimedJob,
+        outcome: JobOutcome,
+        took: FiniteDuration
+    ): IO[Unit] = {
+      val subject = s"Ingest job ${claimed.id}"
+      val after   = s"after ${took.toMillis} ms"
+      outcome match {
+        case JobOutcome.Ready(s) if s.kept =>
+          log.info(s"$subject ready $after: snapshot ${s.snapshotId} kept, nothing ingested")
+        case JobOutcome.Ready(s) =>
+          log.info(
+            s"$subject ready $after: snapshot ${s.snapshotId}, documents=${s.documents} " +
+              s"symbols=${s.symbols} definitions=${s.definitions} postings=${s.postings} " +
+              s"relationships=${s.relationships} sources=${s.sources} warnings=${s.warnings}"
+          )
+        case JobOutcome.Failed(error, permanent, requeued) =>
+          val next =
+            if requeued then "requeued"
+            else if permanent then "failed permanently"
+            else "failed, attempts exhausted"
+          log.warn(s"$subject $next $after: $error")
+        case JobOutcome.Released  => log.info(s"$subject released back to the queue $after")
+        case JobOutcome.ClaimLost => log.warn(s"$subject claim lost to another worker $after")
+      }
     }
 
-    private def runJob(claimed: ClaimedJob): IO[IngestSummary] =
-      for {
-        upload  <- sessions.use(session => IndexUploads.sql(session, objects).load(claimed.uploadId))
-        summary <- ingestUpload(claimed, upload)
-      } yield summary
+    private def repoName(upload: UploadRow): String = s"${upload.repo.org}/${upload.repo.name}"
+
+    private def describe(error: Throwable): String =
+      Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.getClass.getName)
 
     /** Streaming straight out of object storage — never a `ByteVector` — is the whole
       * point of [[ScipIndexReader]]'s streaming walk (spec §4): peak memory must scale
@@ -182,9 +308,8 @@ object IngestWorker {
           )
       )
 
-    private def fail(claimed: ClaimedJob, error: Throwable): IO[Unit] = {
-      val permanent = isPermanentFailure(error)
-      val delay     = retryDelayFor(claimed.attempts, retryBaseDelay, retryMaxDelay)
+    private def fail(claimed: ClaimedJob, error: Throwable, permanent: Boolean): IO[Unit] = {
+      val delay = retryDelayFor(claimed.attempts, retryBaseDelay, retryMaxDelay)
       sessions.use(session =>
         IngestJobs.sql(session).markFailed(claimed, error, maxAttempts, delay, permanent)
       )

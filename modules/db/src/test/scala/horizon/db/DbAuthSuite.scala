@@ -69,7 +69,7 @@ object DbAuthSuite extends SimpleIOSuite {
       counting = new DbPasswords[IO] {
                    def next: IO[Option[String]] = asked.update(_ + 1).as(Some(TlsServer.Password))
                  }
-      counts <- Sessions.pooled(config, counting).use { pool =>
+      counts <- Sessions.withPasswords(config, counting).use { pool =>
                   for {
                     // One session held while a second is taken: two connections.
                     _        <- pool.use(_ => pool.use(_.unique(whoAmI)))

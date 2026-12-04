@@ -46,7 +46,7 @@ object HealthRoutes {
             .timeout(readinessTimeout)
             .attempt
 
-        Bridge.task(check)(using resources.dispatcher).flatMap {
+        Bridge.task(check)(using resources.runner).flatMap {
           case Right(_) =>
             Ok(Json.obj("status" -> "ready".asJson))
           case Left(error) =>

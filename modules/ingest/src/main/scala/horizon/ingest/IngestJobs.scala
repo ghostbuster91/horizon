@@ -71,7 +71,7 @@ final class IngestJobs private (session: Session[IO]) {
       retryDelay: FiniteDuration = Duration.Zero,
       permanent: Boolean = false
   ): IO[Unit] = {
-    val failPermanently = permanent || job.attempts >= maxAttempts
+    val failPermanently = !IngestJobs.requeues(job, maxAttempts, permanent)
     val status          = if failPermanently then JobStatus.Failed else JobStatus.Queued
     val delaySeconds    =
       if failPermanently then 0.0 else math.max(0.0, retryDelay.toMillis.toDouble / 1000.0)
@@ -114,6 +114,12 @@ final class IngestJobs private (session: Session[IO]) {
 
 object IngestJobs {
   def sql(session: Session[IO]): IngestJobs = new IngestJobs(session)
+
+  /** Whether [[IngestJobs.markFailed]] puts `job` back in the queue rather than failing it
+    * for good: the worker's summary of the job says which it was.
+    */
+  def requeues(job: ClaimedJob, maxAttempts: Int, permanent: Boolean): Boolean =
+    !permanent && job.attempts < maxAttempts
 }
 
 /** A job just claimed: its own id, the upload it is for, how many times (including this one)

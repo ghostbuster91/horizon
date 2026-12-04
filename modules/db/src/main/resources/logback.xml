@@ -1,18 +1,18 @@
 <configuration>
-  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
-    <target>System.err</target>
-    <encoder>
-      <pattern>%d{ISO8601} %-5level [%thread] %logger{36} - %msg%n</pattern>
-    </encoder>
-  </appender>
+  <!-- Lines go to stderr: stdout is the protocol for `horizon lsp` and `horizon mcp`.
+       HORIZON_LOG_FORMAT picks how they are written, `text` (logback-text.xml) by default
+       or `json` (logback-json.xml). An include rather than two appenders side by side: an
+       appender left unreferenced is a logback warning, which prints its whole status
+       report at every start.
+
+       Each line's MDC is its context (ADR 0032): `request_id`, `trace_id` and `span_id`
+       for a request, `job_id`, `upload_id`, `repo`, `commit` for an ingest job. -->
+  <include resource="logback-${HORIZON_LOG_FORMAT:-text}.xml"/>
 
   <logger name="horizon" level="${HORIZON_LOG_LEVEL:-INFO}"/>
   <logger name="org.flywaydb" level="WARN"/>
   <logger name="org.eclipse.jgit" level="WARN"/>
   <logger name="org.http4s" level="WARN"/>
   <logger name="software.amazon.awssdk" level="WARN"/>
-
-  <root level="WARN">
-    <appender-ref ref="STDERR"/>
-  </root>
+  <logger name="io.opentelemetry" level="WARN"/>
 </configuration>

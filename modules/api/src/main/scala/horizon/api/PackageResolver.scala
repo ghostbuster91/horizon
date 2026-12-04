@@ -20,7 +20,7 @@ object PackageResolver {
       env: Env
   ): ZQuery[ViewerContext, Throwable, UnprovidedPackageConnection] =
     ViewerContext.access.flatMap { access =>
-      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.dispatcher)).map {
+      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.runner)).map {
         case (page, hasMore) =>
           UnprovidedPackageConnection(
             page.map(row =>

@@ -1,0 +1,13 @@
+<included>
+  <!-- The MDC in braces after the logger name, and nothing when there is none. -->
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder>
+      <pattern>%d{ISO8601} %-5level [%thread] %logger{36}%replace( {%X}){' \{\}', ''} - %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <root level="WARN">
+    <appender-ref ref="STDERR"/>
+  </root>
+</included>

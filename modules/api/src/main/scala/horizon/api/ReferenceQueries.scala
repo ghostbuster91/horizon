@@ -80,7 +80,7 @@ object ReferencesResolver {
         result.page.map(row => FileReferenceGroup(row.org, row.name, row.path, row.refCount)),
       // Lazy ZQuery: querying `{ totalCount groups { ... } }` never touches object storage.
       nodes = ZQuery.fromZIO(
-        Bridge.task(decodeNodes(env, key, result.page))(using env.resources.dispatcher)
+        Bridge.task(decodeNodes(env, key, result.page))(using env.resources.runner)
       ),
       pageInfo = Pagination.pageInfo(result.page, result.hasMore, args.after)(_.documentId.value)
     )

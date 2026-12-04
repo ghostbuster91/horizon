@@ -1,6 +1,5 @@
 package horizon.api.datasources
 
-import cats.effect.std.Dispatcher
 import cats.effect.{IO, Resource}
 import skunk.Session
 import skunk.codec.all.*
@@ -37,7 +36,7 @@ object SymbolMetaDataSource {
 
   def live(
       pool: Resource[IO, Session[IO]]
-  )(using Dispatcher[IO]): DataSource[Any, SymbolMetaRequest] =
+  )(using Bridge.Runner): DataSource[Any, SymbolMetaRequest] =
     DataSource.fromFunctionBatchedZIO("SymbolMeta") { (requests: Chunk[SymbolMetaRequest]) =>
       val hashes = requests.map(_.hash).toList.distinct
       Bridge

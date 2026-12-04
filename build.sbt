@@ -66,6 +66,7 @@ lazy val root = (project in file("."))
     db,
     occurrenceBlob,
     objectStore,
+    telemetry,
     ingest,
     resolution,
     auth,
@@ -90,6 +91,32 @@ lazy val scip = (project in file("modules/scip"))
     name := "horizon-scip",
     javacOptions ++= Seq("--release", "21"),
     libraryDependencies ++= Seq(scodecBits, weaver)
+  )
+
+// What both server roles log with and trace through (ADR 0032): a fiber-scoped log
+// context copied into SLF4J's MDC at each call, request correlation ids, and otel4s's
+// `Tracer`/`Meter` — at the version Skunk 1.0 reports its statements through, so the two
+// share one context — backed by the OpenTelemetry Java SDK when enabled. slf4j-api alone:
+// the binding (logback) is the binary's choice, made in `db`.
+lazy val otel4sVersion        = "0.16.0"
+lazy val openTelemetryVersion = "1.61.0"
+
+lazy val telemetry = (project in file("modules/telemetry"))
+  .settings(
+    name := "horizon-telemetry",
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "cats-effect"     % catsEffectVersion,
+      "org.typelevel" %% "otel4s-oteljava" % otel4sVersion,
+      // OTLP export over the JDK's own HTTP client, not the default OkHttp sender, which
+      // would bring OkHttp, Okio and the Kotlin standard library along for one POST.
+      ("io.opentelemetry" % "opentelemetry-exporter-otlp" % openTelemetryVersion)
+        .excludeAll(ExclusionRule("io.opentelemetry", "opentelemetry-exporter-sender-okhttp")),
+      "io.opentelemetry" % "opentelemetry-exporter-sender-jdk" % openTelemetryVersion,
+      "org.slf4j"        % "slf4j-api"                         % "2.0.17",
+      scodecBits,
+      logback % Test,
+      weaver
+    )
   )
 
 // The streaming reader for aggregated `index.scip` files (notes §1, §6).
@@ -233,7 +260,8 @@ lazy val ingest = (project in file("modules/ingest"))
     scipIndex % "compile->compile;test->test",
     occurrenceBlob,
     objectStore % "compile->compile;test->test",
-    db          % "compile->compile;test->test"
+    db          % "compile->compile;test->test",
+    telemetry
   )
   .settings(
     name := "horizon-ingest",
@@ -366,7 +394,8 @@ lazy val api = (project in file("modules/api"))
     auth        % "compile->compile;test->test",
     objectStore % "compile->compile;test->test",
     occurrenceBlob,
-    ingest
+    ingest,
+    telemetry
   )
   .settings(
     name := "horizon-api",

@@ -13,7 +13,6 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Router
 import org.http4s.server.middleware.ErrorAction
-import org.slf4j.LoggerFactory
 import scodec.bits.ByteVector
 import skunk.Session
 import zio.interop.catz.*
@@ -26,7 +25,8 @@ import horizon.api.http.{
   GraphQLRoutes,
   HealthRoutes,
   HomeRoutes,
-  LoginRoutes
+  LoginRoutes,
+  RequestTelemetry
 }
 import horizon.auth.{
   CipherKeys,
@@ -44,6 +44,7 @@ import horizon.auth.{
 import horizon.db.{Migrations, Sessions}
 import horizon.objects.{ObjectStore, S3ObjectStore}
 import horizon.queries.{LspQueries, McpQueries}
+import horizon.telemetry.{Log, LogContext, Telemetry}
 
 /** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
   * other). Loads [[ApiConfig]] from the environment, builds the resources spec §6's
@@ -60,8 +61,6 @@ import horizon.queries.{LspQueries, McpQueries}
   */
 object Main extends IOApp {
 
-  private val logger = LoggerFactory.getLogger("horizon.api.Main")
-
   override def run(args: List[String]): IO[ExitCode] =
     serve
 
@@ -70,16 +69,29 @@ object Main extends IOApp {
     * crossing runs through is acquired inside this `IO`, on whatever runtime runs it.
     */
   val serve: IO[ExitCode] =
-    ApiConfig.fromEnv.load[IO].flatMap(startServer)
+    Telemetry.fromEnv("horizon-api").use(serveWith)
 
-  private def startServer(config: ApiConfig): IO[ExitCode] =
+  /** The role, tracing and measuring through `telemetry` (ADR 0032): [[serve]] builds it
+    * from the environment; a deployment's own entrypoint may hand in another.
+    */
+  def serveWith(telemetry: Telemetry): IO[ExitCode] =
+    for {
+      config  <- ApiConfig.fromEnv.load[IO]
+      context <- LogContext.instance(telemetry.tracer)
+      exit    <- startServer(config, telemetry, context)
+    } yield exit
+
+  private def startServer(
+      config: ApiConfig,
+      telemetry: Telemetry,
+      context: LogContext
+  ): IO[ExitCode] = {
+    val logger = Log.instance[IO]("horizon.api.Main", context.current)
     for {
       migrated <- Migrations.run(config.db)
       _        <-
-        IO(
-          logger.info(
-            s"Database migrations ready (applied=${migrated.applied}, version=${migrated.schemaVersion.getOrElse("none")})"
-          )
+        logger.info(
+          s"Database migrations ready (applied=${migrated.applied}, version=${migrated.schemaVersion.getOrElse("none")})"
         )
       limiter <- AdHocRateLimiter.instance(
                    config.adHocRateLimitPerMinute,
@@ -87,7 +99,8 @@ object Main extends IOApp {
                  )
       bearerLimiter <- RateLimiter.instance[ByteVector](permitsPerMinute = 120, burst = 30)
       deviceLimiter <- DeviceLoginRoutes.RateLimiters.default
-      _             <- resources(config).use { appResources =>
+      requests      <- RequestTelemetry.instance(telemetry.meter)
+      _             <- resources(config, telemetry, context, requests, logger).use { appResources =>
              val env                = Env.live(appResources)
              val server: Task[Unit] =
                GraphQLRoutes
@@ -100,27 +113,24 @@ object Main extends IOApp {
                    bearerRateLimiter = bearerLimiter
                  )
                  .flatMap(mounted => serveHttp(config, appResources, mounted, deviceLimiter))
-             IO(logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}")) *>
-               IO(
-                 logger.info(
-                   if config.gheWebhookSecret.isDefined then
-                     "GHE webhook enabled on POST /webhooks/ghe"
-                   else
-                     "GHE webhook disabled (HORIZON_GHE_WEBHOOK_SECRET is unset): a repository's visibility changes only when it uploads"
-                 )
+             logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}") *>
+               logger.info(
+                 if config.gheWebhookSecret.isDefined then
+                   "GHE webhook enabled on POST /webhooks/ghe"
+                 else
+                   "GHE webhook disabled (HORIZON_GHE_WEBHOOK_SECRET is unset): a repository's visibility changes only when it uploads"
                ) *>
-               IO(
-                 logger.info(
-                   config.syncApps.fold(
-                     "No GHE Apps (HORIZON_GHE_SYNC_APP_ID is unset): no repository uploads for another"
-                   )(apps =>
-                     s"Sync repositories enabled (sync App ${apps.sync.appId}, reader App ${apps.reader.appId})"
-                   )
+               logger.info(
+                 config.syncApps.fold(
+                   "No GHE Apps (HORIZON_GHE_SYNC_APP_ID is unset): no repository uploads for another"
+                 )(apps =>
+                   s"Sync repositories enabled (sync App ${apps.sync.appId}, reader App ${apps.reader.appId})"
                  )
                ) *>
                Bridge.toIO(server)
            }
     } yield ExitCode.Success
+  }
 
   /** Every query a shipped client sends by hash: the editor's (ADR 0010) and the agent's
     * (ADR 0011). End-to-end suites mount exactly this, so a query left out fails them.
@@ -150,12 +160,17 @@ object Main extends IOApp {
     )
     // Without this a route that fails surfaces only as a bare 500: ember's own error
     // handler logs nothing through our SLF4J config, so the failure would leave no trace.
+    val logger = Log.instance[Task]("horizon.api.Main", ZIO.logAnnotations)
     val logged = ErrorAction.log(
       routes.orNotFound,
-      messageFailureLogAction = (t, msg) => ZIO.succeed(logger.debug(msg, t)),
-      serviceErrorLogAction = (t, msg) => ZIO.succeed(logger.error(msg, t))
+      messageFailureLogAction = (t, msg) => logger.debug(s"$msg: $t"),
+      serviceErrorLogAction = (t, msg) => logger.error(msg, t)
     )
-    val httpApp = CorsPolicy.wrap(logged, config.corsAllowedOrigins)
+    // Outermost, so the request's line, span and id cover CORS and error handling too.
+    val httpApp =
+      appResources.requests.wrap(CorsPolicy.wrap(logged, config.corsAllowedOrigins))(using
+        appResources.runner
+      )
     EmberServerBuilder
       .default[Task]
       .withHost(host"0.0.0.0")
@@ -169,9 +184,15 @@ object Main extends IOApp {
 
   private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO], Client[IO])
 
-  private def resources(config: ApiConfig): Resource[IO, AppResources] =
+  private def resources(
+      config: ApiConfig,
+      telemetry: Telemetry,
+      context: LogContext,
+      requests: RequestTelemetry,
+      logger: Log[IO]
+  ): Resource[IO, AppResources] =
     for {
-      (pool, objects, client) <- bundled(config)
+      (pool, objects, client) <- bundled(config, telemetry)
       jwks                    <- Resource.eval(
                 JwksSource.instance(client, config.gheActionsOidc.jwksUri, 10.minutes)
               )
@@ -179,11 +200,9 @@ object Main extends IOApp {
                   RepoGrants.instance(
                     GheRepositories.instance(client, config.gheOAuth.apiBase),
                     (user, failure) =>
-                      IO(
-                        logger.warn(
-                          s"GHE repository grants for user ${user.value} failed; denying private repositories",
-                          failure
-                        )
+                      logger.warn(
+                        s"GHE repository grants for user ${user.value} failed; denying private repositories",
+                        failure
                       )
                   )
                 )
@@ -201,11 +220,9 @@ object Main extends IOApp {
                         pool,
                         wrapping,
                         failure =>
-                          IO(
-                            logger.warn(
-                              "Reloading the session cipher keys failed; keeping the keys in hand",
-                              failure
-                            )
+                          logger.warn(
+                            "Reloading the session cipher keys failed; keeping the keys in hand",
+                            failure
                           )
                       )
                     )
@@ -222,12 +239,13 @@ object Main extends IOApp {
       grants,
       GheRepositoryLookup.instance(client, config.gheOAuth.apiBase),
       syncRepositories,
-      dispatcher
+      Bridge.Runner(dispatcher, context, telemetry.tracer),
+      requests
     )
 
-  private def bundled(config: ApiConfig): Resource[IO, Resources] =
+  private def bundled(config: ApiConfig, telemetry: Telemetry): Resource[IO, Resources] =
     for {
-      pool    <- Sessions.pooled(config.db)
+      pool    <- Sessions.pooled(config.db, telemetry.tracer, telemetry.meter)
       objects <- S3ObjectStore.instance(config.s3)
       // github.com's OAuth token response carries more than Ember's default 4 KiB of
       // headers (CSP and friends); at the default, every login failed at the code exchange.

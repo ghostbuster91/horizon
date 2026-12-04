@@ -7,7 +7,6 @@ import io.circe.syntax.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.Http4sDsl
 import org.http4s.{HttpRoutes, Request, Response}
-import org.slf4j.LoggerFactory
 import org.typelevel.ci.CIString
 import scodec.bits.ByteVector
 import skunk.Session
@@ -54,7 +53,7 @@ object GheWebhookRoutes {
     */
   val MaxBodyBytes: Long = 1024L * 1024L
 
-  private val logger = LoggerFactory.getLogger("horizon.api.http.GheWebhookRoutes")
+  private val LoggerName: String = "horizon.api.http.GheWebhookRoutes"
 
   private val dsl = Http4sDsl[Task]
   import dsl.*
@@ -103,7 +102,7 @@ object GheWebhookRoutes {
           case Right(None)       => NoContent()
           case Right(Some(gone)) =>
             Bridge
-              .task(retire(resources, gone))(using resources.dispatcher)
+              .task(retire(resources, gone))(using resources.runner)
               .flatMap(retired => Ok(Json.obj("retired" -> retired.size.asJson)))
         }
     }
@@ -127,12 +126,13 @@ object GheWebhookRoutes {
         }
       }
       .flatTap(retired =>
-        IO(
-          logger.info(
+        resources.runner
+          .log(LoggerName)
+          .info(
             s"GHE webhook: ${gone.repository.render} ${gone.ref} is finished, " +
               s"retired ${retired.size} snapshot(s)"
           )
-        ).whenA(retired.nonEmpty)
+          .whenA(retired.nonEmpty)
       )
 
   private def repository(resources: AppResources, body: ByteVector): Task[Response[Task]] =
@@ -143,7 +143,7 @@ object GheWebhookRoutes {
           case Left(reason) => BadRequest(reason)
           case Right(event) =>
             Bridge
-              .task(record(resources, event))(using resources.dispatcher)
+              .task(record(resources, event))(using resources.runner)
               .flatMap(changes =>
                 Ok(
                   Json.obj(
@@ -174,7 +174,9 @@ object GheWebhookRoutes {
             }
         }
       }
-      .flatTap(_.traverse_(change => IO(logger.info(describe(event, change)))))
+      .flatTap(
+        _.traverse_(change => resources.runner.log(LoggerName).info(describe(event, change)))
+      )
 
   /** Horizon has the repository this delivery is about, by GHE's id (ADR 0023). */
   private def byId(

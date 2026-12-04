@@ -35,7 +35,7 @@ final case class Env(
 
 object Env {
   def live(resources: AppResources): Env = {
-    given cats.effect.std.Dispatcher[cats.effect.IO] = resources.dispatcher
+    given Bridge.Runner = resources.runner
     Env(
       resources,
       horizon.api.datasources.SymbolMetaDataSource.live(resources.pool),

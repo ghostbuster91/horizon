@@ -37,6 +37,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0029](0029-sync-repository-uploads-for-its-organization.md) | A sync repository uploads for the rest of its organization | Accepted |
 | [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
 | [0031](0031-ranges-that-describe-no-text.md) | scalac's backwards ranges are decoded; any other range that describes no text is dropped and recorded | Accepted |
+| [0032](0032-logging-context-and-telemetry.md) | Log lines carry their request's or job's context, and telemetry goes through otel4s | Accepted |
 
 ## Conventions
 

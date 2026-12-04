@@ -1,8 +1,14 @@
 package horizon.ingest
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
-import cats.effect.{Deferred, IO, Ref}
+import cats.effect.{Deferred, IO, Ref, Resource}
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.classic.{Logger, LoggerContext}
+import ch.qos.logback.core.read.ListAppender
+import org.slf4j.LoggerFactory
+import org.typelevel.otel4s.trace.Tracer
 import scodec.bits.ByteVector
 import skunk.codec.all.*
 import skunk.implicits.*
@@ -11,6 +17,7 @@ import weaver.SimpleIOSuite
 import horizon.db.*
 import horizon.objects.{ObjectKeys, ObjectStore, RawUploadRetention}
 import horizon.scip.index.Fixtures
+import horizon.telemetry.LogContext
 
 /** End to end: a worker claiming a real job, over a real database, with the real
   * aggregated index as the upload's bytes — the same fixture [[SnapshotIngestSuite]]
@@ -241,6 +248,88 @@ object IngestWorkerSuite extends SimpleIOSuite {
       row == ("running", Some("worker-2"), 2)
     )
   }
+
+  test("a job that lands is one summary line, naming the job, and one measurement") {
+    for {
+      harness           <- IngestHarness.create("worker_summary")
+      _                 <- enqueue(harness, commitSha)
+      (outcomes, lines) <- observed(harness, "worker-summary")
+    } yield {
+      val summary = lines.find(_.getFormattedMessage.startsWith("Ingest job"))
+      val fields  = summary.fold(Map.empty[String, String])(_.getMDCPropertyMap.asScala.toMap)
+      expect.all(
+        outcomes.collect { case JobOutcome.Ready(s) => s.documents } == List(26),
+        clue(summary.map(_.getFormattedMessage)).exists(_.contains("documents=26")),
+        fields.get("job_id").nonEmpty,
+        fields.get("upload_id").nonEmpty,
+        fields.get("repo").contains("acme/common"),
+        fields.get("commit").contains(commitSha),
+        fields.get("attempt").contains("1")
+      )
+    }
+  }
+
+  test("a job that fails for good says so in its summary and its measurement") {
+    for {
+      harness           <- IngestHarness.create("worker_summary_failed")
+      _                 <- enqueue(harness, "3" * 40, ByteVector.encodeAscii("not an index").toOption.get)
+      (outcomes, lines) <- observed(harness, "worker-summary-failed")
+    } yield {
+      val summary = lines.find(_.getFormattedMessage.startsWith("Ingest job"))
+      expect.all(
+        outcomes.collect { case JobOutcome.Failed(_, permanent, requeued) =>
+          (permanent, requeued)
+        } ==
+          List((true, false)),
+        clue(summary.map(_.getFormattedMessage)).exists(_.contains("failed permanently")),
+        summary.exists(_.getLevel == ch.qos.logback.classic.Level.WARN)
+      )
+    }
+  }
+
+  /** One `runOnce` by a worker named `workerId`, with what it measured and the lines it
+    * logged. Lines are told apart by worker, since this suite's tests run side by side.
+    */
+  private def observed(
+      harness: IngestHarness,
+      workerId: String
+  ): IO[(List[JobOutcome], List[ILoggingEvent])] =
+    for {
+      context  <- LogContext.instance(Tracer.noop[IO])
+      outcomes <- Ref[IO].of(List.empty[JobOutcome])
+      metrics   = new JobMetrics {
+                  override def record(outcome: JobOutcome, took: FiniteDuration): IO[Unit] =
+                    outcomes.update(_ :+ outcome)
+                }
+      lines <- captured("horizon.ingest.IngestWorker")(
+                 Sessions
+                   .pooled(harness.database.config)
+                   .use(sessions =>
+                     IngestWorker
+                       .instance(
+                         sessions,
+                         harness.objects,
+                         workerId,
+                         context = context,
+                         metrics = metrics
+                       )
+                       .runOnce
+                   )
+               )
+      landed <- outcomes.get
+    } yield (landed, lines.filter(_.getMDCPropertyMap.get("worker") == workerId))
+
+  private def captured(name: String)(io: IO[?]): IO[List[ILoggingEvent]] =
+    Resource
+      .make(IO {
+        val logger   = LoggerFactory.getLogger(name).asInstanceOf[Logger]
+        val appender = ListAppender[ILoggingEvent]()
+        appender.setContext(LoggerFactory.getILoggerFactory.asInstanceOf[LoggerContext])
+        appender.start()
+        logger.addAppender(appender)
+        (logger, appender)
+      }) { case (logger, appender) => IO(logger.detachAppender(appender)).void }
+      .use { case (_, appender) => io *> IO(appender.list.asScala.toList) }
 
   private def run(harness: IngestHarness, objects: Option[ObjectStore[IO]] = None): IO[Boolean] =
     Sessions

@@ -23,13 +23,12 @@ object SymbolSearch {
       env: Env
   ): ZQuery[ViewerContext, Throwable, SymbolConnection] =
     ViewerContext.access.flatMap { access =>
-      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.dispatcher)).map {
-        rows =>
-          SymbolConnection(
-            rows
-              .map(row => SymbolResolver.build(SymbolHandle.Global(row.hash, row.text, None), env)),
-            PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
-          )
+      ZQuery.fromZIO(Bridge.task(fetch(env, access, args))(using env.resources.runner)).map { rows =>
+        SymbolConnection(
+          rows
+            .map(row => SymbolResolver.build(SymbolHandle.Global(row.hash, row.text, None), env)),
+          PageInfo(hasNextPage = false, hasPreviousPage = false, None, None)
+        )
       }
     }
 

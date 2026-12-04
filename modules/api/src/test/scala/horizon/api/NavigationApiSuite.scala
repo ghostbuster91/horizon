@@ -112,7 +112,8 @@ object NavigationApiSuite extends SimpleIOSuite {
         repoGrants = ApiHarness.NoGrants,
         gheRepositories = ApiHarness.NoGheRepositories,
         syncRepositories = horizon.auth.SyncRepositories.disabled,
-        dispatcher = dispatcher
+        runner = ApiHarness.runner(dispatcher),
+        requests = horizon.api.http.RequestTelemetry.noop
       )
       use(Env.live(resources))
     }

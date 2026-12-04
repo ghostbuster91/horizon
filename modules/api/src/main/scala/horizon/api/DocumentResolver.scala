@@ -141,7 +141,7 @@ object DocumentResolver {
         ZQuery
           .fromZIO(
             Bridge.task(definitionsOn(handle, env, startLine, endLine))(using
-              env.resources.dispatcher
+              env.resources.runner
             )
           )
           .map(_.map { (text, range) =>
@@ -236,7 +236,7 @@ object DocumentResolver {
       case None =>
         ZQuery
           .fromZIO(
-            Bridge.task(definitionAt(handle, env, line, character))(using env.resources.dispatcher)
+            Bridge.task(definitionAt(handle, env, line, character))(using env.resources.runner)
           )
           .flatMap {
             case None       => ZQuery.succeed(None)

@@ -425,6 +425,8 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 - If your GHE uses a private CA, mount a truststore with its certificate into the
   container and add `-Djavax.net.ssl.trustStore=…` to `JDK_JAVA_OPTIONS`.
 - Probes: `GET /healthz` (liveness) and `GET /readyz` (Postgres reachable) on the api.
+  Every response carries an `X-Request-Id`, the caller's own when it sent a plain one,
+  which names the request in every line the api logs for it.
   The image has no `HEALTHCHECK`, so leave that to the orchestrator.
 - Both roles exit promptly on SIGTERM.
 - Outside a container, `sbt cli/stage` builds a launcher with the same classpath at
@@ -461,6 +463,8 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
 | `HORIZON_URL` | `upload`, `indexed`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
+| `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, and an ingest job's `job_id`, `upload_id`, `repo` and `commit` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
+| `HORIZON_OTEL_ENABLED` | `api`, `worker` | `false`. `true` sends traces and metrics through the OpenTelemetry SDK, configured by the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, ...). It exports OTLP over `http/protobuf`, the only protocol it ships a sender for. The service name is `horizon-api` or `horizon-worker` unless `OTEL_SERVICE_NAME` says otherwise |
 
 ### Actions OIDC
 
@@ -666,6 +670,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | Module | What it is |
 |---|---|
 | `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and `symbol_hash` / `symbol_key` ([spec §2](docs/spec.md#2-domain-model)) |
+| `modules/telemetry` | What both roles log and trace with: the per-request and per-job log context copied into the MDC, request ids, and otel4s backed by the OpenTelemetry SDK when enabled ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip`, one document at a time, never the whole file *(notes §1, §6)* |
 | `modules/db` | Flyway schema migrations, surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
 | `modules/occurrence-blob` | The stored format for a file's occurrences: per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |

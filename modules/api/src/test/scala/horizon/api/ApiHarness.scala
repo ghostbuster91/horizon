@@ -5,6 +5,7 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import org.http4s.Request
 import org.http4s.client.Client
+import org.typelevel.otel4s.trace.Tracer
 import scodec.bits.ByteVector
 
 import horizon.auth.{
@@ -28,6 +29,7 @@ import horizon.auth.{
 import horizon.db.{GheRepoId, Rows, Sessions, TestPostgres, Visibility}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.RepoId
+import horizon.telemetry.LogContext
 
 /** A migrated database and an in-memory object store, the same role `AuthHarness`/
   * `IngestHarness` play for their own modules — plus the smallest values that type-check
@@ -69,7 +71,8 @@ final class ApiHarness(
         repoGrants = grants,
         gheRepositories = gheRepositories,
         syncRepositories = syncRepositories,
-        dispatcher = dispatcher
+        runner = ApiHarness.runner(dispatcher),
+        requests = horizon.api.http.RequestTelemetry.noop
       )
     }
 
@@ -81,6 +84,10 @@ final class ApiHarness(
 }
 
 object ApiHarness {
+
+  /** Runs bridged `IO` with no log fields and no tracing: what a suite not about either uses. */
+  def runner(dispatcher: Dispatcher[IO]): Bridge.Runner =
+    Bridge.Runner(dispatcher, LogContext.detached, Tracer.noop[IO])
 
   def create(
       name: String,
