@@ -509,7 +509,8 @@ object AgentTools {
         at(data, "repository").liftTo[IO](unknownRepository(repository)) >>= { repo =>
           at(repo, "snapshot").liftTo[IO](
             ToolInputError(
-              revision.fold(s"$repository has no indexed snapshot of its default branch; name a revision — list_snapshots shows the indexed commits and their branches"
+              revision.fold(
+                s"$repository has no indexed snapshot of its default branch; name a revision — list_snapshots shows the indexed commits and their branches"
               )(rev =>
                 s"$repository has no indexed snapshot at $rev; list_snapshots shows the indexed commits"
               )
