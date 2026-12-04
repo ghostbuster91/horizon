@@ -53,10 +53,11 @@ sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/na
 
 To run the binary outside sbt, `sbt cli/stage` (sbt-native-packager) gives
 `target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon`. The `Dockerfile`
-(`podman build -t horizon .`) copies that stage's `lib/` onto distroless with a jlinked
-JVM and no shell: the launcher's classpath is lifted into a java `@argfile`, and the jlink
-module list is hand-maintained — a new dependency needing another JDK module (rerun
-`jdeps --print-module-deps` over `lib/*.jar`) fails only at runtime, in the image. `cli` excludes
+(`podman build -t horizon .`) copies that stage's `lib/` onto distroless's Java 21 image
+(Temurin's whole JRE, no shell): the launcher's classpath is lifted into a java `@argfile`. The JRE is
+not jlinked, because a module reached only by name (a TLS provider, `java.instrument`) is
+invisible to `jdeps` and failed only at runtime, in the image. The runtime image is
+distroless's `java21-debian12`, whose JRE may trail `JDK_IMAGE` by a patch release. `cli` excludes
 `munit_3`, which twiddles-core (via Skunk) leaks into the compile scope.
 
 `nix build .#cli` (or `nix build github:ghostbuster91/horizon#cli`) builds the same

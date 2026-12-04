@@ -11,9 +11,13 @@
 
 # Pinned by digest as well as tag: the tag is rebuilt in place upstream, the digest is not.
 ARG JDK_IMAGE=docker.io/library/eclipse-temurin:21.0.13_9-jdk-noble@sha256:bc12ebd88ffa6dda0092940e179365b05aef8d813b867f9df5a1f168c9a44feb
-# Runtime base: glibc, CA certificates, tzdata and the shared libraries a JVM links against,
-# and nothing else — no shell, no package manager. The JVM itself is jlinked below.
-ARG RUNTIME_IMAGE=gcr.io/distroless/java-base-debian12:nonroot@sha256:67e15cc1c11d598442145d9e32a127daa25358bb9f818d4df3c7dd1b67793c81
+# Runtime base: distroless's Java 21 image — Temurin's whole JRE (21.0.10 at this digest)
+# with glibc, CA certificates and tzdata, and nothing else: no shell, no package manager.
+# The whole JRE, not a jlinked one: a module the jars reach only by name (a TLS provider, a
+# charset, `java.instrument` for a `-javaagent`) is invisible to jdeps, and a jlinked
+# runtime missing one failed only at runtime, inside the image. Its JRE may trail the JDK
+# above by a patch release; both are Java 21, which is all the bytecode needs.
+ARG RUNTIME_IMAGE=gcr.io/distroless/java21-debian12:nonroot@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d
 
 FROM ${JDK_IMAGE} AS build
 
@@ -55,21 +59,8 @@ RUN --mount=type=cache,target=/root/.cache \
  && test -s /tmp/cp \
  && printf -- '-cp %s\nhorizon.cli.Main\n' "$(cat /tmp/cp)" > /opt/horizon/launch.args
 
-# A JVM cut down to the modules the staged jars actually need (`jdeps` computed at build
-# time so new dependencies never drift out of sync at runtime), plus `jdk.crypto.ec`
-# (a service provider for TLS that jdeps cannot see) and `jdk.management`/`jdk.unsupported`
-# (used reflectively by runtime libraries). About a third of the full JRE.
-RUN JDEPS_MODULES="$(jdeps --ignore-missing-deps --multi-release 21 --print-module-deps /opt/horizon/lib/*.jar)" \
- && MODULES="$(printf '%s,%s\n' "${JDEPS_MODULES}" "jdk.crypto.ec,jdk.management,jdk.unsupported" \
-      | tr ',' '\n' | sort -u | paste -sd, -)" \
- && jlink \
-      --add-modules "${MODULES}" \
-      --strip-debug --no-header-files --no-man-pages --compress=zip-6 \
-      --output /opt/jre
-
 FROM ${RUNTIME_IMAGE}
 
-COPY --from=build /opt/jre /opt/java
 COPY --from=build /opt/horizon /opt/horizon
 
 # Stateless: everything Horizon keeps lives in Postgres and S3, file contents included
@@ -84,4 +75,4 @@ EXPOSE 8080
 # Exec form, java directly: the JVM is PID 1 and receives SIGTERM itself — the api and
 # worker roles both shut down cleanly on it. Arguments after the image name follow the
 # main class, so `podman run ... horizon api` runs `horizon.cli.Main api`.
-ENTRYPOINT ["/opt/java/bin/java", "@/opt/horizon/launch.args"]
+ENTRYPOINT ["/usr/bin/java", "@/opt/horizon/launch.args"]

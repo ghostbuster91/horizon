@@ -417,7 +417,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 
 - Both roles are stateless: everything lives in Postgres and the bucket, so there is no
   volume to mount and either role can run as several replicas.
-- The base is distroless with a jlinked JVM (~200 MB, about half of it the app's jars).
+- The base is distroless's Java 21 image (`java21-debian12`), Temurin's whole JRE.
   There is no shell, so `podman exec … sh` won't work. JVM flags go in
   `JDK_JAVA_OPTIONS` (default `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`).
   The JVM echoes them as a `NOTE: Picked up …` line on startup.
