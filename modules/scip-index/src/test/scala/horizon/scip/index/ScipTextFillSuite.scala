@@ -6,6 +6,7 @@ import scala.jdk.CollectionConverters.*
 
 import cats.effect.{IO, Ref}
 import com.google.protobuf.{CodedInputStream, CodedOutputStream, UnknownFieldSet, WireFormat}
+import fs2.Stream
 import org.scip_code.scip as wire
 import weaver.SimpleIOSuite
 
@@ -30,7 +31,7 @@ object ScipTextFillSuite extends SimpleIOSuite {
   test("an index that already has every text comes out byte-identical") {
     fill(fixture, _ => SourceLookup.Missing).map { (out, summary) =>
       expect(out.sameElements(fixture)) and
-        expect.same(FillSummary(0, 26, Vector.empty, Vector.empty), summary)
+        expect.same(FillSummary(0, 26, Vector.empty, Vector.empty, 0, Vector.empty), summary)
     }
   }
 
@@ -40,7 +41,7 @@ object ScipTextFillSuite extends SimpleIOSuite {
       .map { (out, summary) =>
         expect(!stripped.sameElements(fixture)) and
           expect(out.sameElements(fixture)) and
-          expect.same(FillSummary(26, 0, Vector.empty, Vector.empty), summary)
+          expect.same(FillSummary(26, 0, Vector.empty, Vector.empty, 0, Vector.empty), summary)
       }
   }
 
@@ -88,7 +89,7 @@ object ScipTextFillSuite extends SimpleIOSuite {
       .build
     fill(index.toByteArray, path => SourceLookup.Found(s"// $path\n")).map { (out, summary) =>
       val parsed = wire.Index.parseFrom(out)
-      expect.same(FillSummary(1, 1, Vector.empty, Vector.empty), summary) and
+      expect.same(FillSummary(1, 1, Vector.empty, Vector.empty, 0, Vector.empty), summary) and
         expect.same(
           List("src/lib.rs" -> "// src/lib.rs\n", "src/main.rs" -> "fn main() {}\n"),
           parsed.getDocumentsList.asScala.toList.map(d => d.getRelativePath -> d.getText)
@@ -111,6 +112,42 @@ object ScipTextFillSuite extends SimpleIOSuite {
     val expected = withUnknown(documentOf("A.java", text = "class A {}\n"))
     fill(input, _ => SourceLookup.Found("class A {}\n")).map { (out, _) =>
       expect(out.sameElements(expected))
+    }
+  }
+
+  test("files the index does not name are appended as documents with text only") {
+    val indexed = fixtureTexts.keySet
+    Ref.of[IO, Option[Set[String]]](None).flatMap { seen =>
+      val sources = new SourceTexts[IO] {
+        override def read(relativePath: String): IO[SourceLookup] =
+          IO.pure(SourceLookup.Missing)
+        override def unindexed(named: Set[String]): Stream[IO, UnindexedFile] =
+          Stream.exec(seen.set(Some(named))) ++ Stream(
+            UnindexedFile.Text("README.md", "# readme\n"),
+            UnindexedFile.Skipped("logo.png", "binary"),
+            UnindexedFile.Text("build.sbt", "lazy val root = project\n")
+          )
+      }
+      val out = ByteArrayOutputStream()
+      for {
+        summary <- ScipTextFill.fill(ByteArrayInputStream(fixture), out)(_ => IO.pure(sources))
+        named   <- seen.get
+        read    <- ScipIndexReader.readAll(ByteArrayInputStream(out.toByteArray))
+      } yield {
+        val byPath = read.documents.map(d => d.relativePath -> d).toMap
+        // The indexer's bytes come first, untouched; the appended documents follow.
+        expect(out.toByteArray.take(fixture.length).sameElements(fixture)) and
+          expect.same(Some(indexed), named) and
+          expect.same(28, read.documents.size) and
+          expect.same(26, summary.documents) and
+          expect.same(2, summary.unindexed) and
+          expect.same(Vector("logo.png" -> "binary"), summary.skipped) and
+          expect.same(Some("# readme\n"), byPath("README.md").text) and
+          expect(byPath("README.md").occurrences.isEmpty) and
+          expect(byPath("README.md").symbols.isEmpty) and
+          expect.same(None, byPath("README.md").language) and
+          expect(!byPath.contains("logo.png"))
+      }
     }
   }
 
@@ -200,7 +237,8 @@ object ScipTextFillSuite extends SimpleIOSuite {
 
   private def lookup(find: String => SourceLookup): SourceTexts[IO] =
     new SourceTexts[IO] {
-      override def read(relativePath: String): IO[SourceLookup] = IO.pure(find(relativePath))
+      override def read(relativePath: String): IO[SourceLookup]             = IO.pure(find(relativePath))
+      override def unindexed(named: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
     }
 
   private def metadataOf(projectRoot: String): wire.Metadata =

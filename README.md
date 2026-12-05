@@ -187,8 +187,14 @@ repositories GHE lets you push to.
 Before uploading, the CLI fills in each indexed file's source text from the checkout it
 runs in, so run it after the indexer, in the same checkout. It reads only files under
 the git top level of the working directory (`--source-root` to override), and lists any
-it could not find. `--no-fill-text` uploads the index as the indexer wrote it, for an
-index that already embeds its sources.
+it could not find. Files the indexer generated during the build are included like any
+other indexed file. The CLI also adds every other file git tracks at the uploaded commit,
+such as the README, build files and configuration. It reads those from git, not from the
+disk, and they carry text only, with no navigation. Binary, empty and over-1 MiB files are
+skipped. `--no-fill-text` uploads the index as the indexer wrote it, for an index that
+already embeds its sources. Horizon stores each file's text once per repository and
+content, so later snapshots reuse a file that hasn't changed
+([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)).
 
 The CLI uploads the index directly to object storage through a presigned URL, so the
 bytes never go through the API. Uploading the same commit again replaces its snapshot
@@ -462,6 +468,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
 | `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
+| `HORIZON_GC_SOURCE_TEXT_GRACE_PERIOD` | `worker` | `24h`. How long a stored file text no snapshot uses any more is kept before it is deleted. Texts are stored once per repository and content ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)) |
 | `HORIZON_URL` | `upload`, `indexed`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 | `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, and an ingest job's `job_id`, `upload_id`, `repo` and `commit` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |

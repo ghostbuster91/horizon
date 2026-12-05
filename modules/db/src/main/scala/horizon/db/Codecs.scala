@@ -22,14 +22,15 @@ object Codecs {
   val digest128: Codec[Digest128] =
     bytea.eimap(Digest128.fromBytes)(_.toBytes)
 
-  val repoId: Codec[RepoId]           = int8.imap(RepoId(_))(_.value)
-  val snapshotId: Codec[SnapshotId]   = int8.imap(SnapshotId(_))(_.value)
-  val documentId: Codec[DocumentId]   = int8.imap(DocumentId(_))(_.value)
-  val symbolId: Codec[SymbolId]       = int8.imap(SymbolId(_))(_.value)
-  val packageId: Codec[PackageId]     = int8.imap(PackageId(_))(_.value)
-  val uploadId: Codec[UploadId]       = uuid.imap(UploadId(_))(_.value)
-  val ingestJobId: Codec[IngestJobId] = int8.imap(IngestJobId(_))(_.value)
-  val gheRepoId: Codec[GheRepoId]     = int8.imap(GheRepoId(_))(_.value)
+  val repoId: Codec[RepoId]             = int8.imap(RepoId(_))(_.value)
+  val snapshotId: Codec[SnapshotId]     = int8.imap(SnapshotId(_))(_.value)
+  val documentId: Codec[DocumentId]     = int8.imap(DocumentId(_))(_.value)
+  val sourceTextId: Codec[SourceTextId] = int8.imap(SourceTextId(_))(_.value)
+  val symbolId: Codec[SymbolId]         = int8.imap(SymbolId(_))(_.value)
+  val packageId: Codec[PackageId]       = int8.imap(PackageId(_))(_.value)
+  val uploadId: Codec[UploadId]         = uuid.imap(UploadId(_))(_.value)
+  val ingestJobId: Codec[IngestJobId]   = int8.imap(IngestJobId(_))(_.value)
+  val gheRepoId: Codec[GheRepoId]       = int8.imap(GheRepoId(_))(_.value)
 
   val snapshotKind: Codec[SnapshotKind]     = text.eimap(SnapshotKind.fromWireName)(_.wireName)
   val snapshotStatus: Codec[SnapshotStatus] = text.eimap(SnapshotStatus.fromWireName)(_.wireName)

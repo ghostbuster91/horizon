@@ -19,7 +19,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0011](0011-mcp-server.md) | An MCP server for coding agents (`horizon mcp`) | Accepted |
 | [0012](0012-lsp-on-lsp-smithy.md) | The LSP on lsp-smithy and jsonrpclib 0.2, not Langoustine | Accepted |
 | [0013](0013-private-repository-access.md) | Private repositories, from GHE grants resolved once per request | Accepted (a CI bearer's read of its snapshot superseded by 0020, grants by name by 0023) |
-| [0014](0014-source-text-from-upload.md) | Source text is supplied by `horizon upload`, not by a git mirror | Accepted |
+| [0014](0014-source-text-from-upload.md) | Source text is supplied by `horizon upload`, not by a git mirror | Accepted (only what the index names, and per-snapshot text storage, superseded by 0033) |
 | [0015](0015-internal-repositories-for-signed-in-users.md) | Internal repositories are visible to signed-in humans only | Accepted (a CI bearer's read of its snapshot superseded by 0020) |
 | [0016](0016-verified-postgres-tls-and-optional-bucket-provisioning.md) | Verified TLS to Postgres, and bucket provisioning that is optional and non-destructive | Accepted |
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
@@ -38,6 +38,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
 | [0031](0031-ranges-that-describe-no-text.md) | scalac's backwards ranges are decoded; any other range that describes no text is dropped and recorded | Accepted |
 | [0032](0032-logging-context-and-telemetry.md) | Log lines carry their request's or job's context, and telemetry goes through otel4s | Accepted |
+| [0033](0033-every-tracked-file-stored-once-per-content.md) | Every tracked file is uploaded, and a repository's texts are stored once per content | Accepted |
 
 ## Conventions
 

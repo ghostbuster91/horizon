@@ -1,6 +1,6 @@
 # 0014: Source text is supplied by `horizon upload`, not by a git mirror
 
-- **Status**: Accepted
+- **Status**: Accepted (items 2 and 4 amended by [0033](0033-every-tracked-file-stored-once-per-content.md): every tracked file is uploaded, and texts are stored once per repository and content)
 - **Supersedes**: [0003](0003-bare-git-mirrors-via-jgit.md)
 
 ## Context

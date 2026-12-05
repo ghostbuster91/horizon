@@ -25,6 +25,15 @@ object DocumentId {
   extension (id: DocumentId) def value: Long = id
 }
 
+/** A stored source text (ADR 0033): one per repository and content, shared by every
+  * document of that repository with that content.
+  */
+opaque type SourceTextId <: Long = Long
+object SourceTextId {
+  def apply(value: Long): SourceTextId         = value
+  extension (id: SourceTextId) def value: Long = id
+}
+
 opaque type SymbolId <: Long = Long
 object SymbolId {
   def apply(value: Long): SymbolId         = value

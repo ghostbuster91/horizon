@@ -314,7 +314,8 @@ object CliCommands {
         Opts
           .flag(
             "no-fill-text",
-            help = "Upload the index as the indexer wrote it, without filling in source text."
+            help =
+              "Upload the index as the indexer wrote it, without filling in source text or adding the commit's other tracked files."
           )
           .orFalse
 

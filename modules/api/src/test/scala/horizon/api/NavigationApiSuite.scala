@@ -72,6 +72,7 @@ object NavigationApiSuite extends SimpleIOSuite {
     override def presignPut(key: String, expiresIn: FiniteDuration): IO[PresignedUpload] =
       delegate.presignPut(key, expiresIn)
     override def deletePrefix(prefix: String): IO[Int] = delegate.deletePrefix(prefix)
+    override def delete(keys: List[String]): IO[Int]   = delegate.delete(keys)
   }
 
   private val noClient: org.http4s.client.Client[IO] =
@@ -228,10 +229,11 @@ object NavigationApiSuite extends SimpleIOSuite {
                OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
              )
       _       = setBlobUri(docId, uri.render)
-      source <- rawStore.put(
-                  ObjectKeys.sourceText(snapId, "src/LocalTest.java"),
-                  SourceText.encode("class LocalTest {}\n")
-                )
+      source <-
+        rawStore.put(
+          ObjectKeys.sourceText(snapId, SourceText.factsOf("class LocalTest {}\n").gitBlobSha),
+          SourceText.encode("class LocalTest {}\n")
+        )
       _    = setSourceUri(docId, source.render)
       res <- withEnv(rawStore) { env =>
                val query =
@@ -722,10 +724,11 @@ object NavigationApiSuite extends SimpleIOSuite {
                    ObjectKeys.occurrenceBlob(snapId, "Dedup.java"),
                    OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
                  )
-      sourceUri <- backing.put(
-                     ObjectKeys.sourceText(snapId, "Dedup.java"),
-                     SourceText.encode("class Dedup {}\n")
-                   )
+      sourceUri <-
+        backing.put(
+          ObjectKeys.sourceText(snapId, SourceText.factsOf("class Dedup {}\n").gitBlobSha),
+          SourceText.encode("class Dedup {}\n")
+        )
       _       = setBlobUri(docId, blobUri.render)
       _       = setSourceUri(docId, sourceUri.render)
       gets   <- Ref.of[IO, Map[String, Int]](Map.empty)
@@ -743,6 +746,7 @@ object NavigationApiSuite extends SimpleIOSuite {
                       expiresIn: FiniteDuration
                   ): IO[PresignedUpload]                             = backing.presignPut(key, expiresIn)
                   override def deletePrefix(prefix: String): IO[Int] = backing.deletePrefix(prefix)
+                  override def delete(keys: List[String]): IO[Int]   = backing.delete(keys)
                 }
       res <- withEnv(counted) { env =>
                val query =

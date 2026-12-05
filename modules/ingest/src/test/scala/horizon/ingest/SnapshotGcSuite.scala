@@ -10,6 +10,7 @@ import weaver.SimpleIOSuite
 
 import horizon.db.*
 import horizon.objects.{ObjectKeys, RawUploadRetention}
+import horizon.occurrence.SourceText
 import horizon.scip.index.{ScipDocument, ScipOccurrence, ScipRange}
 
 /** End-to-end tests for [[SnapshotGc]] against a real Postgres database and
@@ -61,8 +62,11 @@ object SnapshotGcSuite extends SimpleIOSuite {
       val droppedIds   = List(mainIds(0), mainIds(1), featIds(0))
       expect.all(
         report.branchHeadDropped == 3,
-        // Two objects per document: its occurrence blob and its source text (ADR 0014).
-        report.blobsDeleted == 3 * 2 * sampleDocs.size,
+        // One object per document under the snapshot's prefix, its occurrence blob. Its
+        // source text is the repository's (ADR 0033), and the kept snapshots still use it.
+        report.blobsDeleted == 3 * sampleDocs.size,
+        report.sourceTextsDeleted == 0,
+        keys.count(_.startsWith(ObjectKeys.Repos)) == sampleDocs.size,
         surviving == expectedKept,
         droppedIds.forall(id => !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value)))),
         expectedKept.forall(id => keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(id.value))))
@@ -166,7 +170,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
       keys      <- harness.objects.keys
     } yield expect.all(
       report.failedDropped == 1,
-      report.blobsDeleted == 2 * sampleDocs.size,
+      report.blobsDeleted == sampleDocs.size,
       surviving == List(freshId),
       !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(oldId.value))),
       keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(freshId.value)))
@@ -186,7 +190,8 @@ object SnapshotGcSuite extends SimpleIOSuite {
           language = Some("java"),
           occurrences = Vector(ScipOccurrence(range, symbol, ScipOccurrence.DefinitionRole, None)),
           symbols = Vector.empty,
-          text = Some("class Lib {}\n")
+          // Each release's own text, so that v2's is no one else's once v2 is gone.
+          text = Some(s"class Lib {} // $symbol\n")
         )
       )
 
@@ -266,11 +271,12 @@ object SnapshotGcSuite extends SimpleIOSuite {
       keys <- harness.objects.keys
     } yield expect.all(
       report.releaseDropped == 1,
-      report.blobsDeleted == 1,
+      // A release has no occurrence blobs, and its texts are its repository's (ADR 0033).
+      report.blobsDeleted == 0,
       remainingReleases == List(v1, v3),
-      !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v2.value))),
-      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v1.value))),
-      keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(v3.value)))
+      // v2's text is used by nothing now, but was claimed within the grace period.
+      report.sourceTextsDeleted == 0,
+      keys.count(_.startsWith(ObjectKeys.Repos)) == 3
     )
   }
 
@@ -326,11 +332,64 @@ object SnapshotGcSuite extends SimpleIOSuite {
       keys      <- harness.objects.keys
     } yield expect.all(
       report.failedDropped == 1,
-      report.blobsDeleted == 2 * sampleDocs.size,
+      report.blobsDeleted == sampleDocs.size,
       surviving == List(activeId),
       !keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(abandonedId.value))),
       keys.exists(_.startsWith(ObjectKeys.snapshotPrefix(activeId.value)))
     )
+  }
+
+  test("a stored text no document names is deleted after its grace period, a shared one kept") {
+    // ADR 0033: `shared` is in both snapshots, `dropped` only in the one GC drops, `fresh`
+    // only in the one it keeps.
+    def doc(path: String, text: String): ScipDocument =
+      ScipDocument(path, None, Vector.empty, Vector.empty, Some(text))
+    val shared  = doc("Shared.md", "in both\n")
+    val dropped = doc("Dropped.md", "only in the first\n")
+    val fresh   = doc("Fresh.md", "only in the second\n")
+    for {
+      harness <- IngestHarness.create("gc_source_texts")
+      _       <- harness.ingest(IngestHarness.request(commitSha = "1" * 40), Vector(shared, dropped))
+      _       <- harness.ingest(IngestHarness.request(commitSha = "2" * 40), Vector(shared, fresh))
+      before  <- harness.objects.keys
+      // Claimed long ago, but for `fresh`'s, which shows the grace period still applies.
+      _ <- Sessions
+             .single(harness.database.config)
+             .use(
+               _.execute(
+                 sql"""UPDATE source_text SET last_used_at = now() - interval '2 days'
+                      WHERE uri NOT LIKE '%' || $text || '%'""".command
+               )(SourceText.factsOf("only in the second\n").gitBlobSha)
+             )
+      unused <-
+        harness.count(
+          "source_text st WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.source_text_id = st.id)"
+        )
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(
+                      sessions,
+                      harness.objects,
+                      GcPolicy(defaultBranchRetainCount = 1, sourceTextGracePeriod = 1.day)
+                    )
+                    .runOnce
+                }
+      after <- harness.objects.keys
+      rows  <- harness.query(sql"SELECT uri FROM source_text ORDER BY id".query(text))
+    } yield {
+      def keyOf(document: ScipDocument): String =
+        ObjectKeys.sourceText(1L, SourceText.factsOf(document.text.getOrElse("")).gitBlobSha)
+      val texts = after.filter(_.startsWith(ObjectKeys.Repos))
+      expect.all(
+        unused == 0L,
+        report.branchHeadDropped == 1,
+        report.sourceTextsDeleted == 1,
+        before.count(_.startsWith(ObjectKeys.Repos)) == 3,
+        texts.toSet == Set(keyOf(shared), keyOf(fresh)),
+        rows.size == 2,
+        rows.forall(uri => texts.exists(uri.endsWith))
+      )
+    }
   }
 
   test("GC marks expired uploads abandoned and prunes expired oauth attempts and old sessions") {

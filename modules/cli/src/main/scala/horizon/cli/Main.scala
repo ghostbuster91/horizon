@@ -77,7 +77,7 @@ object Main
                    options.oidcAudience,
                    ActionsOidcClient.instance(httpClient)
                  )
-        job <- uploadable(options, root).use { indexPath =>
+        job <- uploadable(options, root, commitSha).use { indexPath =>
                  uploader.upload(
                    UploadRequest(
                      endpoint = endpoint,
@@ -162,14 +162,15 @@ object Main
       } yield exit
     }
 
-  /** The index to send: filled in from the checkout (ADR 0014) unless `--no-fill-text`.
-    * The report goes to stderr, where CI logs keep it next to the upload's own output.
+  /** The index to send: filled in from the checkout (ADR 0014), with the commit's other
+    * tracked files added (ADR 0033), unless `--no-fill-text`. The report goes to stderr,
+    * where CI logs keep it next to the upload's own output.
     */
-  private def uploadable(options: UploadOptions, root: Path): Resource[IO, Path] =
+  private def uploadable(options: UploadOptions, root: Path, commit: String): Resource[IO, Path] =
     if !options.fillText then Resource.pure(options.indexPath)
     else
       for {
-        sources        <- Resource.eval(CheckoutSources.instance(root))
+        sources        <- Resource.eval(CheckoutSources.instance(root, commit))
         filled         <- IndexFill.filled(options.indexPath, sources)
         (path, summary) = filled
         _              <- Resource.eval(IndexFill.describe(summary).traverse_(Console[IO].errorln(_)))

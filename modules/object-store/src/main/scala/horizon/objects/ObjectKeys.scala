@@ -59,9 +59,17 @@ object ObjectKeys {
   def occurrenceBlob(snapshotId: Long, relativePath: String): String =
     s"${snapshotPrefix(snapshotId)}occurrences/$relativePath.hzob"
 
-  /** One document's source text, a zstd frame (ADR 0014). Under the snapshot's prefix
-    * like its occurrence blob, so retention deletes both with one prefix delete.
+  /** Everything stored for a repository rather than for one of its snapshots. */
+  val Repos: String = "repos/"
+
+  /** A source text, a zstd frame (ADR 0014), stored once per repository and content (ADR
+    * 0033): every document of the repository whose text has this git blob id points at
+    * it, from whichever snapshot. Not under a snapshot's prefix, so a snapshot's prefix
+    * delete leaves it; `SnapshotGc` deletes it once its `source_text` row names it no more.
+    *
+    * Snapshots ingested before ADR 0033 have theirs at `snapshots/<id>/sources/<path>.zst`,
+    * which their prefix delete still removes.
     */
-  def sourceText(snapshotId: Long, relativePath: String): String =
-    s"${snapshotPrefix(snapshotId)}sources/$relativePath.zst"
+  def sourceText(repoId: Long, gitBlobSha: String): String =
+    s"$Repos$repoId/sources/$gitBlobSha.zst"
 }

@@ -113,6 +113,14 @@ trait ObjectStore[F[_]] {
     */
   def deletePrefix(prefix: String): F[Int]
 
+  /** Deletes exactly these keys, returning how many objects went. A key with no object is
+    * not an error: S3 answers a delete of one as done.
+    *
+    * What retention needs for an object no prefix singles out: a source text shared by a
+    * repository's snapshots (ADR 0033), deleted once no document names it.
+    */
+  def delete(keys: List[String]): F[Int]
+
   /** Where `key` would be, for recording a location before anything is written to it —
     * which is what `createIndexUpload` has to do (§6).
     */

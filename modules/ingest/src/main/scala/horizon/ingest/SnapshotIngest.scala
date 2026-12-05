@@ -7,7 +7,7 @@ import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.objects.{ObjectKeys, ObjectStore}
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, PreparedSource, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
 
@@ -124,7 +124,7 @@ final class SnapshotIngest private (
     val parsed = ParsedDocument.of(document, repo)
 
     val preparedSource = document.text.map(SourceText.prepare)
-    val sourceToStore  = preparedSource.collect { case Right((bytes, facts)) => (bytes, facts) }
+    val sourceToStore  = preparedSource.collect { case Right(prepared) => prepared }
     val sourceWarning  = preparedSource match {
       case None =>
         Some(
@@ -151,15 +151,13 @@ final class SnapshotIngest private (
       )
     }
     val warnings = sourceWarning.toList ++ rangeWarning.toList
-    val facts    = sourceToStore.map(_._2)
+    val facts    = sourceToStore.map(_.facts)
 
     for {
-      (blobUri, sourceUri) <- (
-                                storeBlob(request.kind, snapshot, document),
-                                sourceToStore.traverse { case (compressed, _) =>
-                                  storeSource(snapshot, document.relativePath, compressed)
-                                }
-                              ).parTupled
+      (blobUri, source) <- (
+                             storeBlob(request.kind, snapshot, document),
+                             sourceToStore.traverse(storeSource(writer, repo, _))
+                           ).parTupled
       tally <- writer.transact {
                  for {
                    documentId <- writer.insertDocument(
@@ -168,7 +166,7 @@ final class SnapshotIngest private (
                                    document.language,
                                    facts,
                                    blobUri,
-                                   sourceUri
+                                   source
                                  )
                    ids        <- writer.internSymbols(parsed.symbolRows)
                    definitions = parsed.definitionRows(snapshot, documentId, ids)
@@ -193,7 +191,7 @@ final class SnapshotIngest private (
                    postings = postings.size,
                    relationships = relationships.size,
                    blobs = if blobUri.isDefined then 1 else 0,
-                   sources = if sourceUri.isDefined then 1 else 0,
+                   sources = if source.isDefined then 1 else 0,
                    warnings = warnings.size,
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
@@ -206,25 +204,40 @@ final class SnapshotIngest private (
 
   /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
     * where an exact cross-repo jump lands (spec §2), and the file has to show.
+    *
+    * Once per repository and content (ADR 0033): a text this repository already has stored
+    * is claimed and not written again, which is most of them, since consecutive snapshots
+    * share almost every file. The object is written after its row is claimed and before
+    * any document names it, so a row may lack its object, which `stored` says, but a
+    * document never does.
     */
   private def storeSource(
-      snapshot: SnapshotId,
-      path: String,
-      compressed: scodec.bits.ByteVector
-  ): IO[String] =
-    objects
-      .put(ObjectKeys.sourceText(snapshot.value, path), compressed)
-      .map(_.render)
+      writer: SnapshotWriter,
+      repo: RepoId,
+      prepared: PreparedSource
+  ): IO[SourceTextClaim] = {
+    val sha = prepared.facts.gitBlobSha
+    val key = ObjectKeys.sourceText(repo.value, sha)
+    writer.claimSourceText(repo, sha, objects.uriOf(key).render).flatTap { claim =>
+      IO.unlessA(claim.stored)(
+        objects.put(key, prepared.compressed) >> writer.markSourceTextStored(claim.id)
+      )
+    }
+  }
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
     * dropping the bulk is what makes a release cheap enough to keep forever.
+    *
+    * Nor does a document without occurrences, which is every file `horizon upload` added
+    * because the index did not name it (ADR 0033): a document without a blob answers with
+    * its definitions, and it has none, so the blob would only say the same thing again.
     */
   private def storeBlob(
       kind: SnapshotKind,
       snapshot: SnapshotId,
       document: ScipDocument
   ): IO[Option[String]] =
-    if kind == SnapshotKind.Release then IO.pure(None)
+    if kind == SnapshotKind.Release || document.occurrences.isEmpty then IO.pure(None)
     else
       objects
         .put(

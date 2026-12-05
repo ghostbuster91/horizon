@@ -175,12 +175,27 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       language: Option[String],
       facts: Option[SourceFacts],
       blobUri: Option[String],
-      sourceUri: Option[String]
+      source: Option[SourceTextClaim]
   ): IO[DocumentId] =
     one(
       SnapshotWriterStatements.insertDocument,
-      DocumentRow(snapshot, path, language, facts, blobUri, sourceUri)
+      DocumentRow(snapshot, path, language, facts, blobUri, source)
     )
+
+  /** The `source_text` row for `repo`'s text with this git blob id (ADR 0033), created if
+    * there is none, and in either case claimed: its `last_used_at` is now, which keeps
+    * `SnapshotGc` off it for its grace period, long enough for the document naming it to be
+    * written. `uri` is where a new row's object goes; an existing row keeps its own.
+    *
+    * Committed on its own, outside the document's transaction, so that the claim is
+    * visible to `SnapshotGc` before the object is written.
+    */
+  def claimSourceText(repo: RepoId, gitBlobSha: String, uri: String): IO[SourceTextClaim] =
+    one(SnapshotWriterStatements.claimSourceText, (repo, gitBlobSha, uri))
+
+  /** The claimed row's object is written: the next claim of it writes nothing. */
+  def markSourceTextStored(id: SourceTextId): IO[Unit] =
+    run(SnapshotWriterStatements.markSourceTextStored, id).void
 
   def insertDefinitions(rows: Vector[DefinitionRow]): IO[Int] =
     batched(rows)(chunk => run(SnapshotWriterStatements.insertDefinitions(chunk.size), chunk))
@@ -351,8 +366,13 @@ final case class DocumentRow(
     language: Option[String],
     facts: Option[SourceFacts],
     blobUri: Option[String],
-    sourceUri: Option[String]
+    source: Option[SourceTextClaim]
 )
+
+/** A `source_text` row as [[SnapshotWriter.claimSourceText]] left it: `stored` says whether
+  * its object is already written.
+  */
+final case class SourceTextClaim(id: SourceTextId, uri: String, stored: Boolean)
 
 private object SnapshotWriterStatements {
 
@@ -444,7 +464,8 @@ private object SnapshotWriterStatements {
       .query(Codecs.digest128 *: Codecs.symbolId)
 
   private val documentEncoder: Encoder[DocumentRow] =
-    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt *: text.opt)
+    (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt *: text.opt *:
+      Codecs.sourceTextId.opt)
       .contramap { row =>
         (
           row.snapshot,
@@ -453,16 +474,28 @@ private object SnapshotWriterStatements {
           row.facts.map(_.gitBlobSha),
           row.facts.map(_.lineCount),
           row.blobUri,
-          row.sourceUri
+          row.source.map(_.uri),
+          row.source.map(_.id)
         )
       }
 
   val insertDocument: Query[DocumentRow, DocumentId] =
     sql"""INSERT INTO document
             (snapshot_id, relative_path, language, git_blob_sha, line_count,
-             occurrence_blob_uri, source_uri)
+             occurrence_blob_uri, source_uri, source_text_id)
           VALUES ($documentEncoder)
           RETURNING id""".query(Codecs.documentId)
+
+  val claimSourceText: Query[(RepoId, String, String), SourceTextClaim] =
+    sql"""INSERT INTO source_text (repo_id, git_blob_sha, uri)
+          VALUES (${Codecs.repoId}, $text, $text)
+          ON CONFLICT (repo_id, git_blob_sha) DO UPDATE SET last_used_at = now()
+          RETURNING id, uri, stored"""
+      .query(Codecs.sourceTextId *: text *: bool)
+      .to[SourceTextClaim]
+
+  val markSourceTextStored: Command[SourceTextId] =
+    sql"""UPDATE source_text SET stored = true WHERE id = ${Codecs.sourceTextId}""".command
 
   private val definitionEncoder: Encoder[DefinitionRow] =
     (Codecs.symbolId *: Codecs.snapshotId *: Codecs.documentId *:

@@ -311,13 +311,16 @@ retention for its releases.
   droppable — is a question about rows and stays ours. The rule selects raw uploads by
   prefix, so the expiring and permanent ones live under different prefixes: a rule whose
   prefix stops matching the keys does not fail, it just never fires.
-- **Source text in S3, one zstd object per document**
-  (`snapshots/<id>/sources/<path>.zst`, `document.source_uri`), for both snapshot kinds.
+- **Source text in S3, one zstd object per repository and content**
+  (`repos/<repo_id>/sources/<git_blob_sha>.zst`, a `source_text` row, and
+  `document.source_text_id`/`source_uri`), for both snapshot kinds (ADR 0033).
   Indexes embed text only partially *(notes §4)*, so `horizon upload` fills in the rest
-  from the CI checkout before uploading (ADR 0014). There is no git mirror: Horizon never
-  clones a repository, and keeps no state outside Postgres and S3. The objects live
-  under the snapshot's prefix, so retention deletes them with it. (ADR 0003's mirrors,
-  which this replaces, needed a volume and their own GHE credentials.)
+  from the CI checkout before uploading (ADR 0014). It also adds every other file git
+  tracks at the commit, as documents with text only. There is no git mirror: Horizon
+  never clones a repository, and keeps no state outside Postgres and S3. Documents with
+  the same text share one object, so retention deletes an object once no document names
+  it, not with a snapshot's prefix. (ADR 0003's mirrors, which this replaces, needed a
+  volume and their own GHE credentials.)
 - **No Redis in v1.** Sessions live in Postgres (so they're revocable), the ACL cache
   is in-process (a `Ref` per API process, ADR 0013). Add Redis when we run more than a couple of API replicas.
 

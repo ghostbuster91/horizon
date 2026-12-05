@@ -10,7 +10,7 @@ import skunk.data.Completion
 import skunk.implicits.*
 
 import horizon.db.{Codecs, SnapshotId}
-import horizon.objects.{ObjectKeys, ObjectStore}
+import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
 
 /** Retention policy for [[SnapshotGc]] (spec §3).
   *
@@ -28,13 +28,19 @@ import horizon.objects.{ObjectKeys, ObjectStore}
   *     branch is kept after it was indexed, when nothing newer arrives for that ref (ADR
   *     0028). A branch or pull request still being worked on uploads again well within
   *     it; one that was merged, closed or abandoned does not.
+  *   - `sourceTextGracePeriod`: how long after ingest last claimed a stored source text
+  *     (ADR 0033) it is kept with no document naming it. Ingest claims a text before it
+  *     writes the document that names it, so this must outlast writing one document by
+  *     far; it also keeps a text a branch dropped around for the next snapshot to bring
+  *     back without writing it again.
   */
 final case class GcPolicy(
     defaultBranchRetainCount: Int = 3,
     releaseGracePeriod: FiniteDuration = 1.hour,
     failedRetention: FiniteDuration = 24.hours,
     sessionExpiredRetention: FiniteDuration = 7.days,
-    branchIdleRetention: FiniteDuration = 30.days
+    branchIdleRetention: FiniteDuration = 30.days,
+    sourceTextGracePeriod: FiniteDuration = 24.hours
 )
 
 /** Counters returned by one pass of [[SnapshotGc.runOnce]]. */
@@ -50,6 +56,8 @@ final case class GcReport(
       * ADR 0014, source texts.
       */
     blobsDeleted: Int,
+    /** Stored source texts no document named any more (ADR 0033), rows and objects. */
+    sourceTextsDeleted: Int,
     uploadsAbandoned: Int,
     oauthAttemptsDeleted: Int,
     sessionsDeleted: Int
@@ -67,8 +75,10 @@ final case class GcReport(
   *   2. Drops old `failed` snapshots and any partial blobs they wrote.
   *   3. Drops unconsumed `release` snapshots reported by `droppable_release_snapshot` once
   *      past `releaseGracePeriod` (leaving permanent raw uploads intact).
-  *   4. Marks expired `awaiting_upload` rows in `index_upload` as `abandoned`.
-  *   5. Prunes expired `oauth_attempt` and old expired `session` rows.
+  *   4. Deletes the stored source texts that no document names any more, now that steps
+  *      1–3 have dropped theirs (ADR 0033).
+  *   5. Marks expired `awaiting_upload` rows in `index_upload` as `abandoned`.
+  *   6. Prunes expired `oauth_attempt` and old expired `session` rows.
   */
 trait SnapshotGc[F[_]] {
   def runOnce: F[GcReport]
@@ -95,6 +105,7 @@ object SnapshotGc {
         branchHeadResult <- sweepBranchHeads
         failedResult     <- sweepFailedSnapshots
         releaseResult    <- sweepDroppableReleases
+        sourceTexts      <- sweepSourceTexts(0)
         uploadsAbandoned <- abandonExpiredUploads
         oauthDeleted     <- pruneExpiredOAuthAttempts
         sessionsDeleted  <- pruneExpiredSessions
@@ -104,6 +115,7 @@ object SnapshotGc {
         releaseDropped = releaseResult._1,
         failedDropped = failedResult._1,
         blobsDeleted = branchHeadResult._2 + failedResult._2 + releaseResult._2,
+        sourceTextsDeleted = sourceTexts,
         uploadsAbandoned = uploadsAbandoned,
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
@@ -178,6 +190,33 @@ object SnapshotGc {
           } yield (removed, blobs)
         }
         .map(results => (results.map(_._1).sum, results.map(_._2).sum))
+
+    /** Rows first, then their objects, a batch at a time until a batch comes back short.
+      *
+      * Not the other way around: between an object's delete and its row's, ingest could
+      * claim the row, find it `stored` and name an object that is gone. Deleting the row
+      * first makes the next claim of that text a new row, whose object is written again.
+      * What this order can leave behind instead is an object whose row went when deleting
+      * it failed: unreferenced, and overwritten if its text is ever stored again.
+      */
+    private def sweepSourceTexts(deletedSoFar: Int): IO[Int] = {
+      val grace = secondsOf(policy.sourceTextGracePeriod)
+      for {
+        uris <- sessions.use(
+                  _.execute(SnapshotGcStatements.deleteUnusedSourceTexts)(
+                    (grace, SnapshotGcStatements.SourceTextBatch, grace)
+                  )
+                )
+        keys <- uris.traverse(uri =>
+                  IO.fromEither(ObjectUri.parse(uri).bimap(ObjectStoreException(_), _.key))
+                )
+        _      <- IO.whenA(keys.nonEmpty)(objects.delete(keys).void)
+        total   = deletedSoFar + keys.size
+        result <-
+          if keys.size < SnapshotGcStatements.SourceTextBatch then IO.pure(total)
+          else sweepSourceTexts(total)
+      } yield result
+    }
 
     private def abandonExpiredUploads: IO[Int] =
       sessions.use { session =>
@@ -312,6 +351,31 @@ private object SnapshotGcStatements {
              SET status = 'superseded'
            WHERE id = ${Codecs.snapshotId}
              AND id IN (SELECT snapshot_id FROM droppable_release_snapshot)""".command
+
+  /** Rows per [[deleteUnusedSourceTexts]], so that one pass after a large drop does not
+    * hold every URI it deleted at once.
+    */
+  val SourceTextBatch: Int = 1000
+
+  /** Stored source texts (ADR 0033) no document names, unclaimed for the grace period.
+    *
+    * The age is checked twice on purpose. A row ingest claims while this runs is locked by
+    * the claim's `UPDATE`; this `DELETE` waits for it and then re-checks its own `WHERE`
+    * against the claimed row, which only the outer condition is part of: the subquery's
+    * answer was taken before the claim. So a row claimed meanwhile is kept.
+    */
+  val deleteUnusedSourceTexts: Query[(Double, Int, Double), String] =
+    sql"""DELETE FROM source_text st
+           WHERE st.id IN (
+                   SELECT c.id
+                     FROM source_text c
+                    WHERE c.last_used_at < now() - make_interval(secs => $float8)
+                      AND NOT EXISTS (SELECT 1 FROM document d WHERE d.source_text_id = c.id)
+                    ORDER BY c.id
+                    LIMIT $int4
+                 )
+             AND st.last_used_at < now() - make_interval(secs => $float8)
+       RETURNING st.uri""".query(text)
 
   val abandonExpiredUploads: Command[Void] =
     sql"""UPDATE index_upload

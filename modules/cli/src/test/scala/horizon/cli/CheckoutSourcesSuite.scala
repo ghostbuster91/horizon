@@ -8,11 +8,19 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 import org.eclipse.jgit.api.Git
-import org.eclipse.jgit.lib.{CommitBuilder, Constants, ObjectId, PersonIdent, TreeFormatter}
+import org.eclipse.jgit.dircache.{DirCache, DirCacheEntry}
+import org.eclipse.jgit.lib.{
+  CommitBuilder,
+  Constants,
+  FileMode,
+  ObjectId,
+  PersonIdent,
+  TreeFormatter
+}
 import org.scip_code.scip as wire
 import weaver.SimpleIOSuite
 
-import horizon.scip.index.{FillSummary, ScipMetadata, SourceLookup, ToolInfo}
+import horizon.scip.index.{FillSummary, ScipMetadata, SourceLookup, ToolInfo, UnindexedFile}
 
 /** ADR 0014: the checkout as the source of `Document.text`, and the confinement that keeps
   * an index from making `horizon upload` ship files from outside the repository.
@@ -62,7 +70,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
 
   test("a source root that is a regular file fails the upload") {
     checkout.use { case (repo, _) =>
-      CheckoutSources.instance(repo / "src" / "A.java").attempt.map {
+      CheckoutSources.instance(repo / "src" / "A.java", noCommit).attempt.map {
         case Left(CliException(message)) => expect(message.contains("not a directory"))
         case other                       => failure(s"expected a CliException, got $other")
       }
@@ -100,7 +108,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     // The index was built in a container that mounted the checkout at /src.
     checkout.use { case (repo, _) =>
       CheckoutSources
-        .instance(repo)
+        .instance(repo, noCommit)
         .flatMap(_(metadata("file:///no/such/container/mount/")))
         .flatMap(_.read("src/A.java"))
         .map(found => expect.same(SourceLookup.Found("class A {}\n"), found))
@@ -110,7 +118,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
   test("a project root that is not a file URI refuses everything") {
     checkout.use { case (repo, _) =>
       CheckoutSources
-        .instance(repo)
+        .instance(repo, noCommit)
         .flatMap(_(metadata("https://example.com/repo/")))
         .flatMap(_.read("src/A.java"))
         .map(refused)
@@ -131,7 +139,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
   }
 
   test("a source root that does not exist fails the upload") {
-    CheckoutSources.instance(Path("/no/such/checkout")).attempt.map {
+    CheckoutSources.instance(Path("/no/such/checkout"), noCommit).attempt.map {
       case Left(CliException(message)) => expect(message.contains("--source-root"))
       case other                       => failure(s"expected a CliException, got $other")
     }
@@ -156,7 +164,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
                  .through(Files[IO].writeAll(indexFile))
                  .compile
                  .drain
-          sources <- CheckoutSources.instance(repo)
+          sources <- CheckoutSources.instance(repo, noCommit)
           result  <- IndexFill.filled(indexFile, sources).use { (filled, summary) =>
                       Files[IO].readAll(filled).compile.to(Array).map(bytes => (bytes, summary))
                     }
@@ -195,7 +203,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
             .through(Files[IO].writeAll(indexFile))
             .compile
             .drain >>
-            CheckoutSources.instance(repo).flatMap { sources =>
+            CheckoutSources.instance(repo, noCommit).flatMap { sources =>
               IndexFill.filled(indexFile, sources).use((filled, _) => IO.pure(filled))
             }
         }
@@ -206,7 +214,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
 
   test("a missing index file is reported as such") {
     checkout.use { case (repo, _) =>
-      CheckoutSources.instance(repo).flatMap { sources =>
+      CheckoutSources.instance(repo, noCommit).flatMap { sources =>
         IndexFill.filled(repo / "no-index.scip", sources).use(_ => IO.unit).attempt.map {
           case Left(CliException(message)) => expect(message.contains("does not exist"))
           case other                       => failure(s"expected a CliException, got $other")
@@ -220,7 +228,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
       for {
         _      <- write(repo / "src" / "Big.java", "x" * 100)
         lookup <- CheckoutSources
-                    .instance(repo, maxFileBytes = 50)
+                    .instance(repo, noCommit, maxFileBytes = 50)
                     .flatMap(_(metadata(repo.toNioPath.toUri.toString)))
                     .flatMap(_.read("src/Big.java"))
       } yield refused(lookup)
@@ -233,18 +241,190 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
         2,
         3,
         Vector("a/Gone.java"),
-        Vector("../x" -> "resolves outside the source root /r")
+        Vector("../x" -> "resolves outside the source root /r"),
+        4,
+        Vector("logo.png" -> "binary")
       )
     )
     expect.same(
       List(
         "Source text: 2 filled from the checkout, 3 embedded by the indexer, 1 missing, 1 refused (of 7 documents).",
         "  missing: a/Gone.java",
-        "  refused: ../x (resolves outside the source root /r)"
+        "  refused: ../x (resolves outside the source root /r)",
+        "Tracked files the index does not name: 4 added, 1 skipped (binary, empty or over the size limit)."
       ),
       lines
     )
   }
+
+  // ADR 0033: the commit's tracked files the index does not name.
+
+  test("the commit's tracked files the index does not name are read from git, not the disk") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes),
+                      ("bin/run.sh", FileMode.EXECUTABLE_FILE, "#!/bin/sh\n".getBytes),
+                      ("src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes),
+                      ("logo.png", FileMode.REGULAR_FILE, Array[Byte](-119, 80, 78, 71, 0, 1)),
+                      (".gitkeep", FileMode.REGULAR_FILE, Array.emptyByteArray),
+                      ("data/big.json", FileMode.REGULAR_FILE, ("x" * 100).getBytes),
+                      ("link.md", FileMode.SYMLINK, "README.md".getBytes)
+                    ),
+                    submodule = Some("vendor/lib")
+                  )
+        // The build changed a tracked file; what goes is the commit's.
+        _     <- write(root / "README.md", "# rewritten by the build\n")
+        files <-
+          TrackedFiles
+            .of(root, root, commit, Set("./src/A.java"), maxFileBytes = 50)
+            .compile
+            .toList
+      } yield expect.same(
+        Set(
+          UnindexedFile.Text("README.md", "# widgets\n"),
+          UnindexedFile.Text("bin/run.sh", "#!/bin/sh\n"),
+          UnindexedFile.Skipped("logo.png", "binary"),
+          UnindexedFile.Skipped(".gitkeep", "empty"),
+          UnindexedFile.Skipped("data/big.json", "over the 50-byte limit (100 bytes)")
+        ),
+        files.toSet
+      ) and expect.same(5, files.size)
+    }
+  }
+
+  test("tracked files are named relative to the project root, and only those under it") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "top\n".getBytes),
+                      ("module/notes.txt", FileMode.REGULAR_FILE, "notes\n".getBytes)
+                    )
+                  )
+        files <- TrackedFiles.of(root, root / "module", commit, Set.empty).compile.toList
+      } yield expect.same(List(UnindexedFile.Text("notes.txt", "notes\n")), files)
+    }
+  }
+
+  test("outside a git checkout, or without the commit, nothing is added") {
+    checkout.use { case (repo, _) =>
+      gitCheckout.use { case (dir, git) =>
+        for {
+          _       <- commitFiles(git, List(("README.md", FileMode.REGULAR_FILE, "x\n".getBytes)))
+          root    <- Files[IO].realPath(dir)
+          notGit  <- TrackedFiles.of(repo, repo, noCommit, Set.empty).compile.toList
+          unknown <- TrackedFiles.of(root, root, noCommit, Set.empty).compile.toList
+        } yield expect(notGit.isEmpty) and expect(unknown.isEmpty)
+      }
+    }
+  }
+
+  test("the fill appends the commit's other tracked files to the index") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes),
+                      ("src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes)
+                    )
+                  )
+        // Generated by the build: on disk, untracked, and indexed.
+        _    <- Files[IO].createDirectories(root / "target" / "src_managed")
+        _    <- Files[IO].createDirectories(root / "src")
+        _    <- write(root / "src" / "A.java", "class A {}\n")
+        _    <- write(root / "target" / "src_managed" / "Gen.java", "class Gen {}\n")
+        index = wire.Index.newBuilder
+                  .setMetadata(
+                    wire.Metadata.newBuilder
+                      .setProjectRoot(root.toNioPath.toUri.toString)
+                      .setToolInfo(wire.ToolInfo.newBuilder.setName("scip-java"))
+                  )
+                  .addDocuments(document("src/A.java"))
+                  .addDocuments(document("target/src_managed/Gen.java"))
+                  .build
+        result <- Files[IO].tempFile.use { indexFile =>
+                    fs2.Stream
+                      .emits(index.toByteArray.toSeq)
+                      .through(Files[IO].writeAll(indexFile))
+                      .compile
+                      .drain >>
+                      CheckoutSources.instance(root, commit).flatMap { sources =>
+                        IndexFill.filled(indexFile, sources).use { (filled, summary) =>
+                          Files[IO].readAll(filled).compile.to(Array).map(bytes => (bytes, summary))
+                        }
+                      }
+                  }
+      } yield {
+        val (bytes, summary) = result
+        val texts            = wire.Index
+          .parseFrom(ByteArrayInputStream(bytes))
+          .getDocumentsList
+          .asScala
+          .map(d => d.getRelativePath -> d.getText)
+          .toList
+        expect.same(
+          List(
+            "src/A.java"                  -> "class A {}\n",
+            "target/src_managed/Gen.java" -> "class Gen {}\n",
+            "README.md"                   -> "# widgets\n"
+          ),
+          texts
+        ) and expect.same(2, summary.filled) and expect.same(1, summary.unindexed)
+      }
+    }
+  }
+
+  /** Not a commit of any repository a test makes. */
+  private val noCommit: String = "0" * 40
+
+  /** A commit of exactly `files` (path, mode, content), and of a submodule at `submodule`,
+    * made `HEAD` without touching the work tree. Written as objects, like [[commit]].
+    */
+  private def commitFiles(
+      git: Git,
+      files: List[(String, FileMode, Array[Byte])],
+      submodule: Option[String] = None
+  ): IO[String] =
+    IO.blocking {
+      val repository = git.getRepository
+      val inserter   = repository.newObjectInserter()
+      try {
+        val index   = DirCache.newInCore()
+        val builder = index.builder()
+        files.foreach { (path, mode, bytes) =>
+          val entry = DirCacheEntry(path)
+          entry.setFileMode(mode)
+          entry.setObjectId(inserter.insert(Constants.OBJ_BLOB, bytes))
+          builder.add(entry)
+        }
+        submodule.foreach { path =>
+          val entry = DirCacheEntry(path)
+          entry.setFileMode(FileMode.GITLINK)
+          entry.setObjectId(ObjectId.fromString("1" * 40))
+          builder.add(entry)
+        }
+        builder.finish()
+        val commit = CommitBuilder()
+        commit.setTreeId(index.writeTree(inserter))
+        commit.setAuthor(someone)
+        commit.setCommitter(someone)
+        commit.setMessage("files")
+        val id = inserter.insert(commit)
+        inserter.flush()
+        val update = repository.updateRef(Constants.HEAD)
+        update.setNewObjectId(id)
+        update.forceUpdate()
+        id.name
+      } finally inserter.close()
+    }
 
   /** A repository with one source file, and a sibling directory holding a secret that
     * nothing may read.
@@ -471,7 +651,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
 
   private def lookup(root: Path, projectRoot: Path, relativePath: String): IO[SourceLookup] =
     CheckoutSources
-      .instance(root)
+      .instance(root, noCommit)
       .flatMap(_(metadata(projectRoot.toNioPath.toUri.toString)))
       .flatMap(_.read(relativePath))
 
