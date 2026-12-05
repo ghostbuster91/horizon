@@ -139,11 +139,24 @@ object LspQueries {
        |$LocationFields""".stripMargin
   )
 
+  /** One directory of a snapshot, the root's for no `path`: `horizon/listFiles`. */
+  val Tree: PersistedQuery = PersistedQuery(
+    "Tree",
+    """query Tree($owner: String!, $name: String!, $revision: String!, $path: String) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      tree(path: $path) { path isDirectory }
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
   val all: List[PersistedQuery] =
     List(
       Viewer,
       NearestSnapshot,
       DocumentText,
+      Tree,
       Definition,
       References,
       Implementations,

@@ -1,7 +1,7 @@
 $version: "2"
 
 // The LSP as Horizon speaks it (ADR 0010, 0012): the operations of lsp-smithy's LSP 3.18
-// model (`lsp#…`) that Horizon answers, the ones it calls on the editor, and two of its
+// model (`lsp#…`) that Horizon answers, the ones it calls on the editor, and three of its
 // own. jsonrpclib serves `HorizonLanguageServer` and stubs `HorizonLanguageClient`.
 namespace horizon.lsp.protocol
 
@@ -40,6 +40,7 @@ service HorizonLanguageServer {
         NullableHover
         WorkspaceSymbolOp
         ReadFile
+        ListFiles
     ]
 }
 
@@ -93,4 +94,48 @@ structure ReadFileResult {
 
     @required
     languageId: String
+}
+
+/// `horizon/listFiles { uri } → { entries } | null`: the files and directories directly in
+/// a directory of a snapshot, for an editor shim to browse from a file it has open. The
+/// `uri` is a file's with a trailing slash, `horizon://owner/name@sha/dir/`, and
+/// `horizon://owner/name@sha/` for the root. `null` is no such snapshot. Only indexed
+/// files are known.
+@jsonRpcRequest("horizon/listFiles")
+operation ListFiles {
+    input := {
+        @required
+        uri: String
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        @nullable
+        result: ListFilesResult
+    }
+}
+
+structure ListFilesResult {
+    /// Directories first, then by name.
+    @required
+    entries: ListFilesEntries
+}
+
+list ListFilesEntries {
+    member: ListFilesEntry
+}
+
+structure ListFilesEntry {
+    /// What to open: `horizon/readFile`'s `uri` for a file, `horizon/listFiles`'s for a
+    /// directory.
+    @required
+    uri: String
+
+    /// The last segment of its path.
+    @required
+    name: String
+
+    @required
+    isDirectory: Boolean
 }

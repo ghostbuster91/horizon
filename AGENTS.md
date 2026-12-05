@@ -173,7 +173,10 @@ scip  →  scipIndex  →  occurrenceBlob
   `window/showMessage`), served by jsonrpclib. To answer a new request, add its `lsp#…`
   operation to the service. Where LSP allows a `null` result the model does not (it has no
   null), declare Horizon's own operation with a `@required @nullable` payload, as
-  `NullableHover` does. stdout is the protocol, so nothing may print there.
+  `NullableHover` does. stdout is the protocol, so nothing may print there. Horizon's own
+  requests are `horizon/readFile` for a `HorizonUri` and `horizon/listFiles` for a
+  `HorizonDirectory`, the same URI ending in a slash (the root's has no path); a file's
+  never ends in one, so each parser refuses the other's.
 - **`api-client`** — what `lsp` and `mcp` share: `GraphQLClient` (persisted-query requests
   by hash, never by text), `Credentials` (the `hzs_` session `horizon login` stores), and
   the user's own checkout as both read it with JGit: `WorkspaceRepo` (`origin` → `RepoSlug`,

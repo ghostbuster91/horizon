@@ -22,6 +22,9 @@ object NavigatorSuite extends SimpleIOSuite {
 
   private val IndexedText = "object App {\n  Lib.greet()\n}\n"
 
+  /** The library's one indexed commit, for the directory listings. */
+  private val Snapshot = "f" * 40
+
   /** A checkout whose first commit is indexed and whose second (HEAD) is not. */
   private final case class Checkout(root: JPath, indexed: String, head: String)
 
@@ -75,6 +78,19 @@ object NavigatorSuite extends SimpleIOSuite {
     def documentText(doc: DocumentRef): IO[Option[FileText]] =
       record(Call("documentText", Some(doc), 0, None))
         .as(Some(FileText(IndexedText, Some("Scala"))))
+
+    /** The library at `Snapshot`: a root, and one directory with names that need encoding. */
+    def tree(repo: RepoSlug, revision: String, path: Option[String]): IO[Option[List[TreeEntry]]] =
+      IO.pure(Option.when(repo == Library && revision == Snapshot)(path match {
+        case None               => List(TreeEntry("build.sbt", false), TreeEntry("src", true))
+        case Some("src/my dir") =>
+          List(
+            TreeEntry("src/my dir/b.scala", false),
+            TreeEntry("src/my dir/sub", true),
+            TreeEntry("src/my dir/A+1.scala", false)
+          )
+        case Some(_) => Nil
+      }))
 
     def definition(doc: DocumentRef, line: Int, character: Int): IO[List[RemoteLocation]] =
       record(Call("definition", Some(doc), line, None))
@@ -208,5 +224,44 @@ object NavigatorSuite extends SimpleIOSuite {
     setup(co => Set(co.indexed)) { (_, nav, _, _) =>
       nav.workspaceSymbols("App").map(hits => expect.same(List(Library), hits.map(_.location.repo)))
     }
+  }
+
+  test("a directory lists what is directly in it, directories first, by the URI that opens each") {
+    val root = s"horizon://acme/lib@$Snapshot/"
+    for {
+      calls   <- Ref.of[IO, List[Call]](Nil)
+      nav     <- Navigator.instance(FakeApi(Set.empty, calls), Nil, _ => IO.unit)
+      top     <- nav.listFiles(root)
+      nested  <- nav.listFiles(s"${root}src/my%20dir/")
+      empty   <- nav.listFiles(s"${root}nothing/here/")
+      unknown <- nav.listFiles(s"horizon://acme/lib@${"e" * 40}/")
+      aFile   <- nav.listFiles(s"${root}build.sbt")
+    } yield expect.same(
+      Some(
+        List(
+          DirectoryEntry(s"${root}src/", "src", isDirectory = true),
+          DirectoryEntry(s"${root}build.sbt", "build.sbt", isDirectory = false)
+        )
+      ),
+      top
+    ) and
+      expect.same(
+        Some(
+          List(
+            DirectoryEntry(s"${root}src/my%20dir/sub/", "sub", isDirectory = true),
+            DirectoryEntry(s"${root}src/my%20dir/A%2B1.scala", "A+1.scala", isDirectory = false),
+            DirectoryEntry(s"${root}src/my%20dir/b.scala", "b.scala", isDirectory = false)
+          )
+        ),
+        nested
+      ) and
+      // Every entry opens: a file's URI reads as a file, a directory's as a directory.
+      expect(nested.toList.flatten.forall { entry =>
+        if entry.isDirectory then HorizonDirectory.parse(entry.uri).isDefined
+        else HorizonUri.parse(entry.uri).isDefined
+      }) and
+      expect.same(Some(Nil), empty) and
+      expect.same(None, unknown) and
+      expect.same(None, aFile)
   }
 }

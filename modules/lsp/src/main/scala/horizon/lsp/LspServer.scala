@@ -204,6 +204,19 @@ object LspServer {
             )
           )
         )
+
+      def listFiles(uri: String): IO[ListFilesOutput] =
+        nav(_.listFiles(uri)).map(found =>
+          ListFilesOutput(
+            Nullable.fromOption(
+              found.map(entries =>
+                ListFilesResult(
+                  entries.map(entry => ListFilesEntry(entry.uri, entry.name, entry.isDirectory))
+                )
+              )
+            )
+          )
+        )
     }
 
   private val ServerNotInitializedPrefix = "LSP_NOT_INITIALIZED:"

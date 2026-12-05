@@ -29,6 +29,26 @@ object PureSuite extends FunSuite {
     )
   }
 
+  test("a directory's URI ends in a slash, the root's right after the commit") {
+    val sha  = "a" * 40
+    val zinc = RepoSlug("sbt", "zinc")
+    val dir  = HorizonDirectory(zinc, sha, Some("internal/my dir"))
+    val root = HorizonDirectory(zinc, sha, None)
+    expect.all(
+      dir.render == s"horizon://sbt/zinc@$sha/internal/my%20dir/",
+      HorizonDirectory.parse(dir.render).contains(dir),
+      root.render == s"horizon://sbt/zinc@$sha/",
+      HorizonDirectory.parse(root.render).contains(root),
+      // Neither reads the other's: the slash is the whole difference.
+      HorizonUri.parse(dir.render).isEmpty,
+      HorizonDirectory.parse(s"horizon://sbt/zinc@$sha/internal/File.scala").isEmpty,
+      HorizonDirectory.parse(s"horizon://sbt/zinc@$sha/../").isEmpty,
+      HorizonDirectory.parse(s"horizon://sbt/zinc@$sha/a//").isEmpty,
+      HorizonDirectory.parse(s"horizon://sbt/zinc@$sha/a/..%2F/").isEmpty,
+      HorizonDirectory.parse(s"horizon://sbt/zinc@$sha").isEmpty
+    )
+  }
+
   test("Navigator.languageId sanitizes extensionless paths and unsafe server values") {
     expect.all(
       Navigator.languageId("src/Foo.scala", None) == "scala",

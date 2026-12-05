@@ -27,6 +27,9 @@ final case class DocumentRef(repo: RepoSlug, revision: String, path: String)
 
 final case class FileText(text: String, language: Option[String])
 
+/** A file or directory directly in a snapshot's directory; `path` is from the repository root. */
+final case class TreeEntry(path: String, isDirectory: Boolean)
+
 final case class HoverInfo(
     displayName: Option[String],
     signature: Option[String],
@@ -46,6 +49,11 @@ trait HorizonApi[F[_]] {
   def viewer: F[String]
   def nearestSnapshot(repo: RepoSlug, commits: List[String]): F[Option[String]]
   def documentText(doc: DocumentRef): F[Option[FileText]]
+
+  /** One directory of a snapshot, the root for no `path`. `None` is no such snapshot; a
+    * directory nothing is indexed in is an empty list.
+    */
+  def tree(repo: RepoSlug, revision: String, path: Option[String]): F[Option[List[TreeEntry]]]
   def definition(doc: DocumentRef, line: Int, character: Int): F[List[RemoteLocation]]
   def references(doc: DocumentRef, line: Int, character: Int, exclude: Option[RepoSlug]): F[Drained]
   def implementations(
@@ -118,6 +126,21 @@ object HorizonApi {
             "path"     -> doc.path.asJson
           )
         ).flatMap(d => decodeAt[FileText](document(d)))
+
+      def tree(
+          repo: RepoSlug,
+          revision: String,
+          path: Option[String]
+      ): IO[Option[List[TreeEntry]]] =
+        run(
+          LspQueries.Tree,
+          JsonObject(
+            "owner"    -> repo.owner.asJson,
+            "name"     -> repo.name.asJson,
+            "revision" -> revision.asJson,
+            "path"     -> path.asJson
+          )
+        ).flatMap(d => decodeAt[List[TreeEntry]](at(d, "repository", "snapshot", "tree")))
 
       def definition(doc: DocumentRef, line: Int, character: Int): IO[List[RemoteLocation]] =
         run(LspQueries.Definition, docVars(doc, line, character))
@@ -214,6 +237,8 @@ object HorizonApi {
     )
 
   private given Decoder[FileText] = Decoder.forProduct2("text", "language")(FileText.apply)
+
+  private given Decoder[TreeEntry] = Decoder.forProduct2("path", "isDirectory")(TreeEntry.apply)
 
   private given Decoder[HoverInfo] =
     Decoder.forProduct3("displayName", "signature", "documentation")(HoverInfo.apply)

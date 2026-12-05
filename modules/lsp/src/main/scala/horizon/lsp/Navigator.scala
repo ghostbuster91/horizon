@@ -21,6 +21,9 @@ final case class Located(
 
 final case class ReadFileResult(text: String, languageId: String)
 
+/** One line of a directory listing: `uri` opens it, a [[HorizonDirectory]]'s for a directory. */
+final case class DirectoryEntry(uri: String, name: String, isDirectory: Boolean)
+
 /** ADR 0010's navigation logic, in terms of URIs and 0-based positions rather than LSP wire
   * types (those are [[LspServer]]'s job), so it can be exercised without a protocol.
   *
@@ -93,6 +96,23 @@ final class Navigator private (
         snapshotText(Navigator.refOf(remote)).map(
           _.map(file => ReadFileResult(file.text, Navigator.languageId(remote.path, file.language)))
         )
+    }
+
+  /** `horizon/listFiles`: what is directly in a `horizon:` directory, directories first.
+    * Only indexed files are known, so a directory holds what the indexer read under it.
+    */
+  def listFiles(uri: String): IO[Option[List[DirectoryEntry]]] =
+    HorizonDirectory.parse(uri) match {
+      case None      => IO.pure(None)
+      case Some(dir) =>
+        api
+          .tree(dir.repo, dir.commitSha, dir.path)
+          .map(_.map { entries =>
+            entries
+              .filter(_.path.nonEmpty)
+              .map(Navigator.entryOf(dir, _))
+              .sortBy(entry => (!entry.isDirectory, entry.name))
+          })
     }
 
   private def outside(
@@ -230,6 +250,14 @@ object Navigator {
     )
 
   def refOf(uri: HorizonUri): DocumentRef = DocumentRef(uri.repo, uri.commitSha, uri.path)
+
+  private def entryOf(dir: HorizonDirectory, entry: TreeEntry): DirectoryEntry = {
+    val name = entry.path.substring(entry.path.lastIndexOf('/') + 1)
+    val uri  =
+      if entry.isDirectory then HorizonDirectory(dir.repo, dir.commitSha, Some(entry.path)).render
+      else HorizonUri(dir.repo, dir.commitSha, entry.path).render
+    DirectoryEntry(uri, name, entry.isDirectory)
+  }
 
   def filePath(uri: String): Option[JPath] =
     Either
