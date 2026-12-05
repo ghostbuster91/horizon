@@ -6,7 +6,12 @@
 --     cmd = { "horizon", "lsp" },          -- add "--url", "https://..." if logged in to several
 --     filetypes = { "scala", "java" },
 --     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
+--     mappings = { parent = "-", open = "<CR>" },  -- browsing; false for one unmaps it
 --   })
+--
+-- A URI ending in a slash is a directory of that commit, shown as a tree: `-` in a file
+-- opens the directory it is in and `-` again its parent, keeping what was expanded; `<CR>`
+-- opens the file under the cursor, and expands or collapses the directory under it.
 --
 -- Log in once first: `horizon login --url https://horizon.example.com`.
 
@@ -21,6 +26,11 @@ local HORIZON_BIN = "horizon"
 local defaults = {
   cmd = { HORIZON_BIN, "lsp" },
   filetypes = { "scala", "java" },
+  -- Buffer-local keys in `horizon://` buffers; false for one leaves it unmapped.
+  mappings = {
+    parent = "-", -- the directory a file is in, and a directory's parent
+    open = "<CR>", -- in a directory: open the file, expand or collapse the directory
+  },
 }
 
 local config = vim.deepcopy(defaults)
@@ -126,18 +136,241 @@ local function fail(uri, why)
   vim.notify("horizon: cannot open " .. uri .. ": " .. why, vim.log.levels.ERROR)
 end
 
+-- A directory's URI ends in a slash, `horizon://owner/name@sha/dir/`, and the repository
+-- root's is `horizon://owner/name@sha/`. A file's never ends in one.
+local function is_directory(uri)
+  return uri:sub(-1) == "/"
+end
+
+-- The directory a `horizon://` URI is in: a file's own, a directory's parent, and nil for
+-- the repository's root. Path segments are percent-encoded, so a slash always separates two.
+local function parent_of(uri)
+  local parent = uri:gsub("[^/]+/?$", "")
+  if not parent:match("^horizon://[^/]+/[^/]+/") then
+    return nil
+  end
+  return parent
+end
+
+local function map(bufnr, key, action, desc)
+  if key then
+    vim.keymap.set("n", key, action, { buffer = bufnr, silent = true, desc = desc })
+  end
+end
+
+-- Sets a read-only buffer's lines. A tree is drawn again on every expansion, and changing
+-- a buffer that is still `readonly` makes Neovim warn (W10).
+local function replace_lines(bufnr, lines)
+  vim.bo[bufnr].readonly = false
+  vim.bo[bufnr].modifiable = true
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.bo[bufnr].modified = false
+  vim.bo[bufnr].modifiable = false
+  vim.bo[bufnr].readonly = true
+end
+
+-- Method-call syntax from Neovim 0.11 on; the field-call form is gone in later versions.
+local METHOD_CALLS = vim.fn.has("nvim-0.11") == 1
+
+local function request(client, method, params, handler, bufnr)
+  if METHOD_CALLS then
+    client:request(method, params, handler, bufnr)
+  else
+    client.request(method, params, handler, bufnr)
+  end
+end
+
+-- A directory buffer is a tree: its own entries, and under each directory that was
+-- expanded, that directory's. By buffer: `nodes` are the top entries, `rows` and `cols` the
+-- node and the column of its name on each line as last drawn, `pending` the directories
+-- being asked for. A node is `{ uri, label, directory, expanded, children }`; `children`
+-- outlive a collapse, so expanding again asks nothing.
+local trees = {}
+
+local listing = vim.api.nvim_create_namespace("horizon.listing")
+
+-- A `horizon/listFiles` answer as nodes. Only entries naming a `horizon://` URI are kept,
+-- whatever the server sent.
+local function nodes_of(result)
+  local nodes = {}
+  for _, entry in ipairs(type(result.entries) == "table" and result.entries or {}) do
+    if
+      type(entry) == "table"
+      and type(entry.name) == "string"
+      and type(entry.uri) == "string"
+      and vim.startswith(entry.uri, SCHEME)
+    then
+      local directory = entry.isDirectory == true
+      nodes[#nodes + 1] = {
+        uri = entry.uri,
+        label = entry.name:gsub("[\r\n]", " ") .. (directory and "/" or ""),
+        directory = directory,
+      }
+    end
+  end
+  return nodes
+end
+
+-- The line a node is drawn on, by its URI.
+local function row_of(tree, uri)
+  for row, node in ipairs(tree.rows) do
+    if node.uri == uri then
+      return row
+    end
+  end
+  return nil
+end
+
+local function put_cursor(bufnr, tree, uri)
+  local row = row_of(tree, uri)
+  if row then
+    for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+      vim.api.nvim_win_set_cursor(win, { row, tree.cols[row] })
+    end
+  end
+end
+
+-- Draws a directory buffer's tree: one entry a line, a directory ending in a slash behind a
+-- marker saying whether it is expanded, its entries indented under it. Each window's cursor
+-- stays on the entry it was on.
+local function render(bufnr)
+  local tree = trees[bufnr]
+  local under_cursor = {}
+  for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
+    under_cursor[win] = tree.rows[vim.api.nvim_win_get_cursor(win)[1]]
+  end
+  local rows, cols, lines = {}, {}, {}
+  local function draw(nodes, depth)
+    for _, node in ipairs(nodes) do
+      local marker = node.directory and (node.expanded and "▾ " or "▸ ") or "  "
+      local prefix = string.rep("  ", depth) .. marker
+      rows[#rows + 1] = node
+      cols[#cols + 1] = #prefix
+      lines[#lines + 1] = prefix .. node.label
+      if node.expanded and node.children then
+        draw(node.children, depth + 1)
+      end
+    end
+  end
+  draw(tree.nodes, 0)
+  tree.rows, tree.cols = rows, cols
+  replace_lines(bufnr, lines)
+  vim.api.nvim_buf_clear_namespace(bufnr, listing, 0, -1)
+  for row, node in ipairs(rows) do
+    if node.directory then
+      vim.api.nvim_buf_set_extmark(bufnr, listing, row - 1, 0, {
+        end_col = #lines[row],
+        hl_group = "Directory",
+      })
+    end
+  end
+  for win, node in pairs(under_cursor) do
+    local row = row_of(tree, node.uri)
+    if row then
+      vim.api.nvim_win_set_cursor(win, { row, cols[row] })
+    end
+  end
+end
+
+-- What `open_parent` left, by the directory it opened: the URI it left, and from a
+-- directory buffer its tree and the entry the cursor was on.
+local came_from = {}
+
+-- Finishes `open_parent` in the directory buffer it opened. The directory that was left is
+-- shown expanded as it was, so going up widens the tree rather than starting it over, and
+-- the cursor goes back on the entry it was on.
+local function arrive(bufnr)
+  local uri = vim.api.nvim_buf_get_name(bufnr)
+  local from, tree = came_from[uri], trees[bufnr]
+  if not from or not tree then
+    return
+  end
+  came_from[uri] = nil
+  for _, node in ipairs(tree.nodes) do
+    if node.uri == from.uri and node.directory and from.nodes then
+      node.children, node.expanded = from.nodes, true
+    end
+  end
+  render(bufnr)
+  put_cursor(bufnr, tree, from.uri)
+  if from.focus then
+    put_cursor(bufnr, tree, from.focus)
+  end
+end
+
+-- Opens the directory the current `horizon://` buffer is in, a directory's parent included.
+function M.open_parent()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local uri = vim.api.nvim_buf_get_name(bufnr)
+  local parent = vim.startswith(uri, SCHEME) and parent_of(uri) or nil
+  if not parent then
+    return
+  end
+  local tree = trees[bufnr]
+  local focus = tree and tree.rows[vim.api.nvim_win_get_cursor(0)[1]]
+  came_from[parent] = {
+    uri = uri,
+    -- A copy: this buffer keeps its own tree, to come back to.
+    nodes = tree and vim.deepcopy(tree.nodes) or nil,
+    focus = focus and focus.uri or nil,
+  }
+  vim.cmd.edit(vim.fn.fnameescape(parent))
+  -- A directory that was still loaded is not read again, so nothing else finishes this.
+  arrive(vim.api.nvim_get_current_buf())
+end
+
+-- Asks a Horizon client for a directory, starting one if none runs, without waiting for it.
+local function list_files(bufnr, uri, handler)
+  local client = horizon_client() or start_detached(bufnr)
+  if not client then
+    handler({ message = "the Horizon language server could not be started" })
+    return
+  end
+  when_initialized(client, function(ready)
+    if ready then
+      request(client, "horizon/listFiles", { uri = uri }, handler, bufnr)
+    else
+      handler({ message = "the Horizon language server did not start" })
+    end
+  end)
+end
+
+-- Under the cursor of a directory buffer: opens a file, and expands a directory in place
+-- or collapses it again.
+function M.open_entry()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local tree = trees[bufnr]
+  local node = tree and tree.rows[vim.api.nvim_win_get_cursor(0)[1]]
+  if not node then
+    return
+  end
+  if not node.directory then
+    vim.cmd.edit(vim.fn.fnameescape(node.uri))
+  elseif node.expanded or node.children then
+    node.expanded = not node.expanded
+    render(bufnr)
+  elseif not tree.pending[node] then
+    tree.pending[node] = true
+    list_files(bufnr, node.uri, function(err, result)
+      tree.pending[node] = nil
+      -- Read again or gone meanwhile: the answer is for a tree nobody shows.
+      if trees[bufnr] ~= tree or not vim.api.nvim_buf_is_loaded(bufnr) then
+        return
+      end
+      if err or type(result) ~= "table" then
+        fail(node.uri, err and err.message or "not found in Horizon")
+        return
+      end
+      node.children, node.expanded = nodes_of(result), true
+      render(bufnr)
+    end)
+  end
+end
+
 -- Puts a `horizon/readFile` answer in the buffer, read-only, and keeps the Horizon client
 -- attached so navigation continues from inside it. Attaching is also what runs `on_attach`
 -- for the buffer, which has its text and filetype by then.
-local function answered(bufnr, uri, client, err, file)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
-    return
-  end
-  vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
-  if err or type(file) ~= "table" then
-    fail(uri, err and err.message or "not found in Horizon")
-    return
-  end
+local function show_file(bufnr, _, client, file)
   local lines = vim.split(file.text, "\n", { plain = true })
   if lines[#lines] == "" then
     table.remove(lines)
@@ -145,22 +378,43 @@ local function answered(bufnr, uri, client, err, file)
   for i, line in ipairs(lines) do
     lines[i] = line:gsub("\r$", "")
   end
-  vim.bo[bufnr].modifiable = true
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  vim.bo[bufnr].modified = false
-  vim.bo[bufnr].modifiable = false
-  vim.bo[bufnr].readonly = true
+  replace_lines(bufnr, lines)
   local language_id = file.languageId
   if type(language_id) == "string" and language_id:match("^[%w_%+%-]+$") then
     vim.bo[bufnr].filetype = language_id
   end
+  map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the directory")
   vim.lsp.buf_attach_client(bufnr, client.id)
 end
 
--- Method-call syntax from Neovim 0.11 on; the field-call form is gone in later versions.
-local METHOD_CALLS = vim.fn.has("nvim-0.11") == 1
+-- Puts a `horizon/listFiles` answer in the buffer, as a tree with nothing expanded yet.
+local function show_directory(bufnr, uri, _, result)
+  trees[bufnr] = { nodes = nodes_of(result), rows = {}, cols = {}, pending = {} }
+  render(bufnr)
+  vim.bo[bufnr].filetype = "horizon"
+  map(bufnr, config.mappings.open, M.open_entry, "horizon: open the file, or expand the directory")
+  map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the parent directory")
+  if #trees[bufnr].nodes == 0 then
+    fail(uri, "Horizon has no indexed files there")
+  end
+  arrive(bufnr)
+end
 
--- Reads a `horizon://` buffer from the Horizon server, starting one if none runs.
+-- Hands a server's answer for a buffer to `show`, or reports why there is none.
+local function answered(bufnr, uri, client, err, result, show)
+  if not vim.api.nvim_buf_is_loaded(bufnr) then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
+  if err or type(result) ~= "table" then
+    fail(uri, err and err.message or "not found in Horizon")
+    return
+  end
+  show(bufnr, uri, client, result)
+end
+
+-- Reads a `horizon://` buffer from the Horizon server, starting one if none runs: a file's
+-- text, or a directory's listing for a URI ending in a slash.
 --
 -- From a server that already answers, the read is waited for: what opened the buffer is
 -- usually a jump to a location that server gave, which puts the cursor on a line as soon
@@ -175,15 +429,17 @@ local function read_remote(bufnr, uri)
     fail(uri, "the Horizon language server could not be started")
     return
   end
+  local method = is_directory(uri) and "horizon/listFiles" or "horizon/readFile"
+  local show = is_directory(uri) and show_directory or show_file
   local params = { uri = uri }
   if client.initialized then
     local response
     if METHOD_CALLS then
-      response = client:request_sync("horizon/readFile", params, 10000, bufnr)
+      response = client:request_sync(method, params, 10000, bufnr)
     else
-      response = client.request_sync("horizon/readFile", params, 10000, bufnr)
+      response = client.request_sync(method, params, 10000, bufnr)
     end
-    answered(bufnr, uri, client, response and response.err, response and response.result)
+    answered(bufnr, uri, client, response and response.err, response and response.result, show)
     return
   end
   vim.api.nvim_buf_set_extmark(bufnr, loading, 0, 0, {
@@ -199,19 +455,17 @@ local function read_remote(bufnr, uri)
       fail(uri, "the Horizon language server did not start (its output is in Neovim's LSP log)")
       return
     end
-    local function handler(err, file)
-      answered(bufnr, uri, client, err, file)
-    end
-    if METHOD_CALLS then
-      client:request("horizon/readFile", params, handler, bufnr)
-    else
-      client.request("horizon/readFile", params, handler, bufnr)
-    end
+    request(client, method, params, function(err, result)
+      answered(bufnr, uri, client, err, result, show)
+    end, bufnr)
   end)
 end
 
 function M.setup(opts)
   config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+  if type(config.mappings) ~= "table" then
+    config.mappings = {}
+  end
   local group = vim.api.nvim_create_augroup("horizon", { clear = true })
 
   vim.api.nvim_create_autocmd("FileType", {
@@ -229,6 +483,14 @@ function M.setup(opts)
     pattern = SCHEME .. "*",
     callback = function(args)
       read_remote(args.buf, args.match)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
+    group = group,
+    pattern = SCHEME .. "*",
+    callback = function(args)
+      trees[args.buf] = nil
     end,
   })
 end

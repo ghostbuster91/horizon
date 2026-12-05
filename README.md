@@ -297,7 +297,8 @@ horizon logout --url https://horizon.example.com  # revokes the session
 `login` stores an `hzs_…` session in `$XDG_CONFIG_HOME/horizon/credentials` (mode 0600).
 Your GHE token stays on the server. **Neovim:** see [editors/nvim](editors/nvim/README.md).
 Other editors need a small handler for the `horizon:` scheme, which uses the custom
-`horizon/readFile` request.
+`horizon/readFile` request, and `horizon/listFiles` for a URI ending in a slash: a
+directory of that commit, which is how the Neovim plugin browses from an open file.
 
 ### 4. For coding agents
 

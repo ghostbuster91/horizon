@@ -12,6 +12,7 @@ Requires Neovim 0.10 or later.
       cmd = { "horizon", "lsp" },  -- add "--url", "https://..." if logged in to several
       filetypes = { "scala", "java" },
       on_attach = function(client, bufnr) end,  -- optional, see below
+      mappings = { parent = "-", open = "<CR>" },  -- optional, the tree's keys, see below
     })
   end }
 ```
@@ -47,6 +48,16 @@ Log in once with `horizon login --url https://horizon.example.com`.
   does not wait for it: the buffer opens empty and fills in once the server is up, a
   couple of seconds later. A line given with it (`nvim +42 horizon://...`) is lost, since
   the buffer has no lines yet. With a server running, the file is there at once.
+- A URI ending in a slash is a directory of that commit, opened as a tree:
+  `horizon://owner/name@sha/src/main/`, and `horizon://owner/name@sha/` for the
+  repository's root. `<CR>` on a file opens it; on a directory it expands it in place
+  (`▸` becomes `▾`), and collapses it again. In a `horizon://` file, `-` opens the
+  directory it is in, with the cursor on the file. In a directory, `-` opens its parent
+  with that directory expanded as it was, so going up from a file shows more and more of
+  the repository around it. Only the files Horizon indexed are there: sources, mostly, not
+  the build files or the README. `mappings` renames the two keys, or leaves one unmapped
+  with `false` (`require("horizon").open_parent()` and `.open_entry()` are what they
+  call). Directory buffers have the filetype `horizon`.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.
