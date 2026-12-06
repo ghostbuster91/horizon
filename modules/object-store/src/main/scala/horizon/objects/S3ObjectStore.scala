@@ -128,6 +128,9 @@ final class S3ObjectStore private (
   override def deletePrefix(prefix: String): IO[Int] =
     keysUnder(prefix).chunkN(deleteBatchSize).evalMap(deleteBatch).compile.foldMonoid
 
+  override def delete(keys: List[String]): IO[Int] =
+    Stream.emits(keys).chunkN(deleteBatchSize).evalMap(deleteBatch).compile.foldMonoid
+
   private def keysUnder(prefix: String): Stream[IO, String] =
     Stream
       .unfoldLoopEval(Option.empty[String])(token =>

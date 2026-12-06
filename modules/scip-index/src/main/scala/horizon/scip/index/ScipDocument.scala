@@ -46,6 +46,32 @@ final case class ScipDocument(
     rejected: Vector[RejectedRange] = Vector.empty
 )
 
+object ScipDocument {
+
+  /** Collapses `./`, doubled slashes, backslashes and resolvable `..` segments out of a
+    * document's reported relative path, so the same file reported two different ways by
+    * two indexer runs — or matched against git's tracked paths in `horizon upload` —
+    * becomes one canonical path rather than two.
+    *
+    * Deliberately conservative: a leading `..` that would escape the root is kept rather
+    * than dropped, because guessing what it should resolve to is worse than letting
+    * downstream checks see the oddity.
+    */
+  def normalizePath(path: String): String =
+    path
+      .replace('\\', '/')
+      .split('/')
+      .toVector
+      .foldLeft(Vector.empty[String]) { (acc, segment) =>
+        segment match {
+          case "" | "."                                 => acc
+          case ".." if acc.nonEmpty && acc.last != ".." => acc.init
+          case other                                    => acc :+ other
+        }
+      }
+      .mkString("/")
+}
+
 /** A range left out of a [[ScipDocument]] because it describes no text: a negative
   * position, or an end before its own start.
   *

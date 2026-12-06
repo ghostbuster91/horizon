@@ -58,5 +58,6 @@ final class ObservingObjectStore(
   override def presignPut(key: String, expiresIn: FiniteDuration): IO[PresignedUpload] =
     underlying.presignPut(key, expiresIn)
   override def deletePrefix(prefix: String): IO[Int] = underlying.deletePrefix(prefix)
+  override def delete(keys: List[String]): IO[Int]   = underlying.delete(keys)
   override def uriOf(key: String): ObjectUri         = underlying.uriOf(key)
 }

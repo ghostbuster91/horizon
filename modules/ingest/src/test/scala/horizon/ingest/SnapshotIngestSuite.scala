@@ -6,6 +6,7 @@ import skunk.implicits.*
 import weaver.IOSuite
 
 import horizon.db.*
+import horizon.objects.ObjectKeys
 import horizon.occurrence.SourceText
 import horizon.scip.index.{RejectedRange, ScipDocument, ScipOccurrence, ScipRange}
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
@@ -69,7 +70,7 @@ object SnapshotIngestSuite extends IOSuite {
       globalGroups(document).toVector.collect {
         case (symbol, group) if group.exists(_.isDefinition) && group.sizeIs > 1 =>
           (
-            ParsedDocument.normalizePath(document.relativePath),
+            ScipDocument.normalizePath(document.relativePath),
             symbol,
             group.count(occurrence => !occurrence.isDefinition)
           )
@@ -485,6 +486,66 @@ object SnapshotIngestSuite extends IOSuite {
       keys.size == 26,
       keys.forall(_.contains("/sources/"))
     )
+  }
+
+  // ADR 0033: a repository's texts are stored once per content.
+
+  test("a text the repository already has is not stored again, and its documents share it") {
+    val readme = ScipDocument(
+      relativePath = "README.md",
+      language = None,
+      occurrences = Vector.empty,
+      symbols = Vector.empty,
+      text = Some("# common\n")
+    )
+    val documents = index.documents :+ readme
+    val distinct  = documents.flatMap(_.text).map(SourceText.factsOf(_).gitBlobSha).distinct
+    for {
+      harness <- IngestHarness.create("ingest_source_dedup")
+      first   <- harness.ingest(IngestHarness.request(commitSha = "1" * 40), documents)
+      keysOne <- harness.objects.keys
+      second  <- harness.ingest(
+                  IngestHarness.request(commitSha = "2" * 40, ref = "refs/heads/feature"),
+                  documents
+                )
+      other <-
+        harness.ingest(IngestHarness.request(name = "other", commitSha = "3" * 40), Vector(readme))
+      keysAll <- harness.objects.keys
+      rows    <- harness.count("source_text")
+      stored  <- harness.count("source_text WHERE stored")
+      // Pairs of the two snapshots' same-path documents naming different texts.
+      differ <- harness.count(
+                  """document a JOIN document b ON a.relative_path = b.relative_path
+                     WHERE a.snapshot_id < b.snapshot_id
+                       AND a.source_text_id IS DISTINCT FROM b.source_text_id
+                       AND a.snapshot_id IN (SELECT s.id FROM snapshot s JOIN repo r ON r.id = s.repo_id
+                                              WHERE r.ghe_name = 'common')
+                       AND b.snapshot_id IN (SELECT s.id FROM snapshot s JOIN repo r ON r.id = s.repo_id
+                                              WHERE r.ghe_name = 'common')"""
+                )
+      readmeRow <- harness.one(
+                     sql"""SELECT occurrence_blob_uri, source_uri FROM document
+                           WHERE relative_path = 'README.md'
+                             AND snapshot_id = #${first.snapshotId.value.toString}"""
+                       .query(text.opt *: text.opt)
+                   )
+    } yield {
+      val texts = keysAll.filter(_.startsWith(ObjectKeys.Repos))
+      expect.all(
+        first.sources == documents.size,
+        second.sources == documents.size,
+        other.sources == 1,
+        keysOne.count(_.startsWith(ObjectKeys.Repos)) == distinct.size,
+        // The second snapshot wrote no text; another repository writes its own copy.
+        texts.size == distinct.size + 1,
+        rows == distinct.size.toLong + 1,
+        stored == rows,
+        differ == 0L,
+        // A file with no occurrences has no blob, but has its text.
+        readmeRow._1.isEmpty,
+        readmeRow._2.exists(uri => texts.exists(uri.endsWith))
+      )
+    }
   }
 
   // ADR 0026: what a snapshot was uploaded from decides what may replace it.

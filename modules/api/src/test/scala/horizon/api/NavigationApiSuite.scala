@@ -1,6 +1,7 @@
 package horizon.api
 
 import java.time.Instant
+import java.util.UUID
 
 import scala.concurrent.duration.FiniteDuration
 
@@ -72,6 +73,7 @@ object NavigationApiSuite extends SimpleIOSuite {
     override def presignPut(key: String, expiresIn: FiniteDuration): IO[PresignedUpload] =
       delegate.presignPut(key, expiresIn)
     override def deletePrefix(prefix: String): IO[Int] = delegate.deletePrefix(prefix)
+    override def delete(keys: List[String]): IO[Int]   = delegate.delete(keys)
   }
 
   private val noClient: org.http4s.client.Client[IO] =
@@ -184,16 +186,16 @@ object NavigationApiSuite extends SimpleIOSuite {
   test(
     "Document resolves local definitions, local references, hover, text, and end-exclusive boundaries"
   ) {
-    val sha             = Rows.sha(1101)
-    val globalA         = "scip-java maven maven/com.nav/localtest 1.0.0 com/nav/Alpha#"
-    val (snapId, docId) = database.withConnection { conn =>
+    val sha                     = Rows.sha(1101)
+    val globalA                 = "scip-java maven maven/com.nav/localtest 1.0.0 com/nav/Alpha#"
+    val (repoId, snapId, docId) = database.withConnection { conn =>
       val rows  = Rows(conn)
       val repo  = rows.repo("nav-doc", "localtest", "public")
       val snap  = rows.snapshot(repo, commitSha = sha, ref = "refs/heads/main")
       val doc   = rows.document(snap, "src/LocalTest.java")
       val symId = rows.symbol(globalA, repo)
       rows.definition(symId, snap, doc)
-      (snap, doc)
+      (repo, snap, doc)
     }
 
     val scipDoc = ScipDocument(
@@ -228,10 +230,15 @@ object NavigationApiSuite extends SimpleIOSuite {
                OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
              )
       _       = setBlobUri(docId, uri.render)
-      source <- rawStore.put(
-                  ObjectKeys.sourceText(snapId, "src/LocalTest.java"),
-                  SourceText.encode("class LocalTest {}\n")
-                )
+      source <-
+        rawStore.put(
+          ObjectKeys.sourceText(
+            repoId,
+            SourceText.factsOf("class LocalTest {}\n").gitBlobSha,
+            UUID.randomUUID()
+          ),
+          SourceText.encode("class LocalTest {}\n")
+        )
       _    = setSourceUri(docId, source.render)
       res <- withEnv(rawStore) { env =>
                val query =
@@ -698,15 +705,15 @@ object NavigationApiSuite extends SimpleIOSuite {
   }
 
   test("Document.text and blob reads deduplicate through DataSources within one query") {
-    val sym             = "scip-java maven maven/com.dedup/lib 1.0.0 com/dedup/Dedup#"
-    val (snapId, docId) = database.withConnection { conn =>
+    val sym                     = "scip-java maven maven/com.dedup/lib 1.0.0 com/dedup/Dedup#"
+    val (repoId, snapId, docId) = database.withConnection { conn =>
       val rows = Rows(conn)
       val repo = rows.repo("dedup-org", "lib", "public")
       val snap = rows.snapshot(repo, commitSha = Rows.sha(1501), ref = "refs/heads/main")
       val doc  = rows.document(snap, "Dedup.java")
       val id   = rows.symbol(sym, repo)
       rows.definition(id, snap, doc)
-      (snap, doc)
+      (repo, snap, doc)
     }
     val scipDoc = ScipDocument(
       relativePath = "Dedup.java",
@@ -722,10 +729,15 @@ object NavigationApiSuite extends SimpleIOSuite {
                    ObjectKeys.occurrenceBlob(snapId, "Dedup.java"),
                    OccurrenceBlob.encode(OccurrenceBlobContents.of(scipDoc))
                  )
-      sourceUri <- backing.put(
-                     ObjectKeys.sourceText(snapId, "Dedup.java"),
-                     SourceText.encode("class Dedup {}\n")
-                   )
+      sourceUri <-
+        backing.put(
+          ObjectKeys.sourceText(
+            repoId,
+            SourceText.factsOf("class Dedup {}\n").gitBlobSha,
+            UUID.randomUUID()
+          ),
+          SourceText.encode("class Dedup {}\n")
+        )
       _       = setBlobUri(docId, blobUri.render)
       _       = setSourceUri(docId, sourceUri.render)
       gets   <- Ref.of[IO, Map[String, Int]](Map.empty)
@@ -743,6 +755,7 @@ object NavigationApiSuite extends SimpleIOSuite {
                       expiresIn: FiniteDuration
                   ): IO[PresignedUpload]                             = backing.presignPut(key, expiresIn)
                   override def deletePrefix(prefix: String): IO[Int] = backing.deletePrefix(prefix)
+                  override def delete(keys: List[String]): IO[Int]   = backing.delete(keys)
                 }
       res <- withEnv(counted) { env =>
                val query =

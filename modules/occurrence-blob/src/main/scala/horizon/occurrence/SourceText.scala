@@ -26,17 +26,18 @@ object SourceText {
   def encode(text: String): ByteVector =
     ByteVector.view(Zstd.compress(text.getBytes(UTF_8)))
 
-  /** Compresses `text` and computes its [[SourceFacts]] from one UTF-8 pass, refusing
-    * anything larger than [[MaxUncompressedBytes]] so ingest never writes an object that
-    * [[decode]] would later refuse to read.
+  /** Computes `text`'s [[SourceFacts]] from one UTF-8 pass, refusing anything larger than
+    * [[MaxUncompressedBytes]] so ingest never writes an object that [[decode]] would later
+    * refuse to read.
+    *
+    * Compressing is left to [[PreparedSource.compressed]]: a text is stored once per
+    * repository and content (ADR 0033), so most of the texts ingest prepares are already
+    * stored, and only their git blob id is needed to find them.
     */
-  def prepare(text: String): Either[SourceTextError.TooLarge, (ByteVector, SourceFacts)] = {
+  def prepare(text: String): Either[SourceTextError.TooLarge, PreparedSource] = {
     val bytes = text.getBytes(UTF_8)
     if (bytes.length > MaxUncompressedBytes) Left(SourceTextError.TooLarge(bytes.length.toLong))
-    else
-      Right(
-        (ByteVector.view(Zstd.compress(bytes)), SourceFacts(gitBlobSha(bytes), lineCount(bytes)))
-      )
+    else Right(PreparedSource(bytes, SourceFacts(gitBlobSha(bytes), lineCount(bytes))))
   }
 
   def decode(stored: ByteVector): Either[SourceTextError, String] =
@@ -92,6 +93,13 @@ object SourceText {
       val newlines = loop(0, 0)
       if (bytes(bytes.length - 1) == '\n'.toByte) newlines else newlines + 1
     }
+}
+
+/** A text [[SourceText.prepare]] accepted: its facts, and its stored form on demand. */
+final class PreparedSource private[occurrence] (utf8: Array[Byte], val facts: SourceFacts) {
+
+  /** The object to store: a zstd frame of the UTF-8 text, as [[SourceText.decode]] reads. */
+  def compressed: ByteVector = ByteVector.view(Zstd.compress(utf8))
 }
 
 /** `document.git_blob_sha` and `document.line_count` for one file. */

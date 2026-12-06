@@ -64,6 +64,14 @@ final class InMemoryObjectStore private (
       (kept, removed.size)
     }
 
+  override def delete(keys: List[String]): IO[Int] = {
+    val doomed = keys.toSet
+    state.modify { stored =>
+      val (removed, kept) = stored.partition((key, _) => doomed.contains(key))
+      (kept, removed.size)
+    }
+  }
+
   /** Every key, for a test that wants to assert what was written rather than read it. */
   def keys: IO[Vector[String]] = state.get.map(_.keys.toVector.sorted)
 }

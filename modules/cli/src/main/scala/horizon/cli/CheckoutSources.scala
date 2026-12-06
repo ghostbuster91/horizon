@@ -7,12 +7,13 @@ import java.nio.file.{AccessDeniedException, InvalidPathException, NoSuchFileExc
 import cats.effect.IO
 import cats.effect.std.Console
 import cats.syntax.all.*
+import fs2.Stream
 import fs2.io.file.{Files, Path}
 import io.circe.parser.parse
 
 import horizon.client.WorkspaceRepo
 import horizon.occurrence.SourceText
-import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts}
+import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts, UnindexedFile}
 
 /** The CI checkout as the source of `Document.text` (ADR 0014).
   *
@@ -29,6 +30,9 @@ import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts}
   *     the upload must not carry files from outside the repository.
   *   - Bytes are decoded as UTF-8, with malformed sequences replaced. SCIP's `text` is a
   *     protobuf `string`, so it cannot carry anything else.
+  *
+  * The files the index does not name come from git instead, at `commit`: [[TrackedFiles]]
+  * (ADR 0033).
   */
 object CheckoutSources {
 
@@ -40,6 +44,7 @@ object CheckoutSources {
     */
   def instance(
       sourceRoot: Path,
+      commit: String,
       maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
   ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
     Files[IO]
@@ -51,7 +56,7 @@ object CheckoutSources {
         Files[IO].isDirectory(root).flatMap {
           case true =>
             IO.pure((metadata: ScipMetadata) =>
-              forProjectRoot(root, metadata.projectRoot, maxFileBytes)
+              forProjectRoot(root, metadata.projectRoot, commit, maxFileBytes)
             )
           case false =>
             IO.raiseError(CliException(s"--source-root is not a directory: $sourceRoot"))
@@ -75,14 +80,15 @@ object CheckoutSources {
   private def forProjectRoot(
       root: Path,
       projectRoot: String,
+      commit: String,
       maxFileBytes: Long
   ): IO[SourceTexts[IO]] =
     fileUri(projectRoot) match {
       case Left(reason) => IO.pure(refusingAll(reason))
       case Right(path)  =>
         Files[IO].isDirectory(path).flatMap {
-          case true  => Files[IO].realPath(path).map(Checkout(root, _, maxFileBytes))
-          case false => IO.pure(Checkout(root, root, maxFileBytes))
+          case true  => Files[IO].realPath(path).map(Checkout(root, _, commit, maxFileBytes))
+          case false => IO.pure(Checkout(root, root, commit, maxFileBytes))
         }
     }
 
@@ -95,10 +101,17 @@ object CheckoutSources {
     new SourceTexts[IO] {
       override def read(relativePath: String): IO[SourceLookup] =
         IO.pure(SourceLookup.Refused(reason))
+
+      // Without a project root there is nothing the index's paths are relative to, so no
+      // other file could be named consistently with them.
+      override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
     }
 
-  private final case class Checkout(root: Path, base: Path, maxFileBytes: Long)
+  private final case class Checkout(root: Path, base: Path, commit: String, maxFileBytes: Long)
       extends SourceTexts[IO] {
+
+    override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] =
+      TrackedFiles.of(root, base, commit, indexed)
 
     override def read(relativePath: String): IO[SourceLookup] =
       parsePath(relativePath) match {

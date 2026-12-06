@@ -26,16 +26,21 @@ object IndexFill {
     } yield (out, summary)
 
   /** What the CI log should say about a fill: one line of totals, then every path that
-    * could not be filled, so that a misconfigured step names its own problem.
+    * could not be filled, so that a misconfigured step names its own problem, then one line
+    * for the tracked files the index did not name (ADR 0033). Those skipped are counted, not
+    * listed: images and fonts are skipped as a matter of course, and would drown the rest.
     */
   def describe(summary: FillSummary): List[String] = {
     val totals =
       s"Source text: ${summary.filled} filled from the checkout, ${summary.alreadyPresent} " +
         s"embedded by the indexer, ${summary.missing.size} missing, ${summary.refused.size} " +
         s"refused (of ${summary.documents} documents)."
-    val missing = summary.missing.map(path => s"  missing: $path")
-    val refused = summary.refused.map((path, reason) => s"  refused: $path ($reason)")
-    totals :: (missing ++ refused).toList
+    val missing   = summary.missing.map(path => s"  missing: $path")
+    val refused   = summary.refused.map((path, reason) => s"  refused: $path ($reason)")
+    val unindexed =
+      s"Tracked files the index does not name: ${summary.unindexed} added, " +
+        s"${summary.skipped.size} skipped (binary, empty or over the size limit)."
+    (totals :: (missing ++ refused).toList) :+ unindexed
   }
 
   private def requireIndex(index: Path): IO[Unit] =

@@ -72,7 +72,10 @@ object WorkerConfig {
       nonNegativeDuration("HORIZON_GC_FAILED_RETENTION", 24.hours),
       nonNegativeDuration("HORIZON_GC_SESSION_EXPIRED_RETENTION", 7.days),
       // Never zero: that would retire every branch and pull-request snapshot on each pass.
-      positiveDuration("HORIZON_GC_BRANCH_IDLE_RETENTION", 30.days)
+      positiveDuration("HORIZON_GC_BRANCH_IDLE_RETENTION", 30.days),
+      // Never zero either: a source text is claimed before the document naming it is
+      // written (ADR 0033), and with no grace GC could take it in between.
+      positiveDuration("HORIZON_GC_SOURCE_TEXT_GRACE_PERIOD", 24.hours)
     ).parMapN(GcPolicy.apply)
 
   def fromEnv: ConfigValue[Effect, WorkerConfig] =

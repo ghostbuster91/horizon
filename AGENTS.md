@@ -217,7 +217,13 @@ millions of individually-uninteresting rows:
 - **Tier 2 — precise ranges, in object storage**: each document's full occurrence list,
   re-encoded with a local symbol dictionary and zstd-compressed (`modules/occurrence-blob`).
   Fetched only when a file is opened. Definitions stay fully precise in Postgres (at most
-  one per symbol, so it's cheap).
+  one per symbol, so it's cheap). A document with no occurrences has no blob.
+- **Source texts, in object storage, once per repository and content** (ADR 0033):
+  `repos/<repo_id>/sources/<git_blob_sha>/<uuid>.zst`, one `source_text` row each, named by every
+  document with that text in any of the repository's snapshots. Not under a snapshot's
+  prefix: `SnapshotGc` deletes one once no document names it and its grace period has
+  passed. Ingest claims the row before writing the object, and both before the document,
+  so anything new that stores or drops a text has to keep that order.
 
 Two snapshot **kinds** drive two different retention profiles (`snapshot.kind`):
 `branch_head` (full data: definitions + postings + blobs, aggressively GC'd) and
@@ -250,8 +256,10 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    (`fs2.io.toInputStreamResource`, never materialized as bytes — peak memory must scale
    with the largest *document*, not the upload), and hands it to `SnapshotIngest.run`.
    Each document's text is in the index: `horizon upload` filled it in from the CI
-   checkout (`ScipTextFill`, `CheckoutSources`), and ingest stores it as its own object.
-   Horizon never clones a repository (ADR 0014).
+   checkout (`ScipTextFill`, `CheckoutSources`), and appended every other file git tracks
+   at the commit as a text-only document (`TrackedFiles`, read from git's objects, not
+   the disk; ADR 0033). Ingest stores a text only if the repository doesn't already have
+   it. Horizon never clones a repository (ADR 0014).
 5. `SnapshotIngest` writes one document per transaction (never one long transaction for
    the whole snapshot), then does the **atomic visibility flip**: every read filters
    `snapshot.status = 'ready'`, so ingest can write freely and flip status in one final

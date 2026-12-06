@@ -1,13 +1,14 @@
 package horizon.ingest
 
+import cats.effect.std.UUIDGen
 import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.all.*
 import fs2.Stream
 import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
-import horizon.objects.{ObjectKeys, ObjectStore}
-import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
+import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
+import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, PreparedSource, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
 
@@ -120,11 +121,11 @@ final class SnapshotIngest private (
     // path here would both miss `git.blob` (which looks the path up verbatim) and let the
     // same file show up as two different `document` rows across runs.
     val document =
-      rawDocument.copy(relativePath = ParsedDocument.normalizePath(rawDocument.relativePath))
+      rawDocument.copy(relativePath = ScipDocument.normalizePath(rawDocument.relativePath))
     val parsed = ParsedDocument.of(document, repo)
 
     val preparedSource = document.text.map(SourceText.prepare)
-    val sourceToStore  = preparedSource.collect { case Right((bytes, facts)) => (bytes, facts) }
+    val sourceToStore  = preparedSource.collect { case Right(prepared) => prepared }
     val sourceWarning  = preparedSource match {
       case None =>
         Some(
@@ -151,15 +152,13 @@ final class SnapshotIngest private (
       )
     }
     val warnings = sourceWarning.toList ++ rangeWarning.toList
-    val facts    = sourceToStore.map(_._2)
+    val facts    = sourceToStore.map(_.facts)
 
     for {
-      (blobUri, sourceUri) <- (
-                                storeBlob(request.kind, snapshot, document),
-                                sourceToStore.traverse { case (compressed, _) =>
-                                  storeSource(snapshot, document.relativePath, compressed)
-                                }
-                              ).parTupled
+      (blobUri, source) <- (
+                             storeBlob(request.kind, snapshot, document),
+                             sourceToStore.traverse(storeSource(writer, repo, _))
+                           ).parTupled
       tally <- writer.transact {
                  for {
                    documentId <- writer.insertDocument(
@@ -168,7 +167,7 @@ final class SnapshotIngest private (
                                    document.language,
                                    facts,
                                    blobUri,
-                                   sourceUri
+                                   source
                                  )
                    ids        <- writer.internSymbols(parsed.symbolRows)
                    definitions = parsed.definitionRows(snapshot, documentId, ids)
@@ -193,7 +192,7 @@ final class SnapshotIngest private (
                    postings = postings.size,
                    relationships = relationships.size,
                    blobs = if blobUri.isDefined then 1 else 0,
-                   sources = if sourceUri.isDefined then 1 else 0,
+                   sources = if source.isDefined then 1 else 0,
                    warnings = warnings.size,
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
@@ -206,25 +205,51 @@ final class SnapshotIngest private (
 
   /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
     * where an exact cross-repo jump lands (spec §2), and the file has to show.
+    *
+    * Once per repository and content (ADR 0033): a text this repository already has stored
+    * is claimed and not written again, which is most of them, since consecutive snapshots
+    * share almost every file. The object is written after its row is claimed and before
+    * any document names it, so a row may lack its object, which `stored` says, but a
+    * document never does.
     */
   private def storeSource(
-      snapshot: SnapshotId,
-      path: String,
-      compressed: scodec.bits.ByteVector
-  ): IO[String] =
-    objects
-      .put(ObjectKeys.sourceText(snapshot.value, path), compressed)
-      .map(_.render)
+      writer: SnapshotWriter,
+      repo: RepoId,
+      prepared: PreparedSource
+  ): IO[SourceTextClaim] = {
+    val sha = prepared.facts.gitBlobSha
+    for {
+      generation <- UUIDGen.randomUUID[IO]
+      candidate   = ObjectKeys.sourceText(repo.value, sha, generation)
+      claim      <- writer.claimSourceText(repo, sha, objects.uriOf(candidate).render)
+      _          <- IO.unlessA(claim.stored) {
+             for {
+               // Upload to the claimed row's own URI, not `candidate`: a racing
+               // worker that created the row won with its generation UUID, and
+               // every writer for that row must write to that key.
+               key <- IO.fromEither(
+                        ObjectUri.parse(claim.uri).bimap(ObjectStoreException(_), _.key)
+                      )
+               _ <- objects.put(key, prepared.compressed)
+               _ <- writer.markSourceTextStored(claim.id)
+             } yield ()
+           }
+    } yield claim
+  }
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
     * dropping the bulk is what makes a release cheap enough to keep forever.
+    *
+    * Nor does a document without occurrences, which is every file `horizon upload` added
+    * because the index did not name it (ADR 0033): a document without a blob answers with
+    * its definitions, and it has none, so the blob would only say the same thing again.
     */
   private def storeBlob(
       kind: SnapshotKind,
       snapshot: SnapshotId,
       document: ScipDocument
   ): IO[Option[String]] =
-    if kind == SnapshotKind.Release then IO.pure(None)
+    if kind == SnapshotKind.Release || document.occurrences.isEmpty then IO.pure(None)
     else
       objects
         .put(
@@ -528,28 +553,6 @@ private object ParsedDocument {
       (if relationship.isImplementation then 2 else 0) |
       (if relationship.isTypeDefinition then 4 else 0) |
       (if relationship.isDefinition then 8 else 0)
-
-  /** Collapses `./`, doubled slashes, backslashes and resolvable `..` segments out of a
-    * document's reported relative path, so the same file reported two different ways by
-    * two indexer runs becomes one `document` row and one git blob lookup, not two.
-    *
-    * Deliberately conservative: a leading `..` that would escape the root is kept rather
-    * than dropped, because guessing what it should resolve to is worse than passing the
-    * oddity through to the "missing git blob" warning path.
-    */
-  def normalizePath(path: String): String =
-    path
-      .replace('\\', '/')
-      .split('/')
-      .toVector
-      .foldLeft(Vector.empty[String]) { (acc, segment) =>
-        segment match {
-          case "" | "."                                 => acc
-          case ".." if acc.nonEmpty && acc.last != ".." => acc.init
-          case other                                    => acc :+ other
-        }
-      }
-      .mkString("/")
 
   /** `(name, version)` for a real package, or nothing for the sentinel. */
   def coordinates(symbol: ScipSymbol.Global): Option[(String, String)] =
