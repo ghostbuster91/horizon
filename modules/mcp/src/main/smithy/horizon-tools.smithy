@@ -232,9 +232,10 @@ operation SymbolsAt {
     }
 }
 
-/// Read a file from an indexed repository at an indexed commit, with line numbers. Files
-/// in other repositories (dependencies, other services) are not on your disk; this is how
-/// to read them.
+/// Read a file from an indexed repository at an indexed commit, with line numbers. Covers
+/// all tracked text files (sources, build files, configs, docs, migrations, ...), not only
+/// compiled code. Files in other repositories (dependencies, other services) are not on
+/// your disk; this is how to read them.
 @mcpTool(name: "read_file")
 @readonly
 operation ReadFile {
@@ -287,8 +288,8 @@ operation ReadFile {
     }
 }
 
-/// List one directory of an indexed repository: the files and subdirectories directly in
-/// it.
+/// List one directory of an indexed repository: the tracked text files and subdirectories
+/// directly in it (sources, build files, configs, docs, migrations, ...).
 @mcpTool(name: "list_files")
 @readonly
 operation ListFiles {
@@ -315,10 +316,11 @@ operation ListFiles {
     }
 }
 
-/// Find files of an indexed repository by path: every indexed file whose path contains the
-/// query, case-insensitively, shortest paths first. E.g. `FooService.java`, `Codecs`,
-/// `src/main/resources/`. Only the files the indexer read are known (sources, mostly), the
-/// same ones read_file and list_files show.
+/// Find files of an indexed repository by path: every tracked text file in the snapshot
+/// whose path contains the query, case-insensitively, shortest paths first. E.g.
+/// `FooService.java`, `build.sbt`, `src/main/resources/`. Includes sources, build files,
+/// configs, docs, migrations, and other tracked text files — the same ones read_file and
+/// list_files show; binaries and files over 1 MiB are omitted.
 @mcpTool(name: "find_files")
 @readonly
 operation FindFiles {
