@@ -14,7 +14,7 @@ import org.http4s.headers.{Accept, Authorization, `Content-Length`}
 import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
 
 import horizon.db.SnapshotKind
-import horizon.ingest.PackageCoordinate
+import horizon.ingest.ResolvedDependency
 
 final case class UploadRequest(
     endpoint: Uri,
@@ -35,7 +35,7 @@ final case class UploadRequest(
       * has no list; the argument is left out of the mutation then, so a server older than
       * it still takes the upload.
       */
-    dependencies: Option[Vector[PackageCoordinate]] = None
+    dependencies: Option[Vector[ResolvedDependency]] = None
 )
 
 /** `isIndexed`: the upload [[UploadRequest]] would make, less the index (ADR 0030). */
@@ -295,7 +295,14 @@ object UploadClient {
         "gheToken"      -> request.gheToken.asJson
       )
       val dependencies = request.dependencies.map(list =>
-        Json.arr(list.map(d => Json.obj("name" -> d.name.asJson, "version" -> d.version.asJson))*)
+        Json.arr(list.map { d =>
+          Json.obj(
+            "name"    -> d.name.asJson,
+            "version" -> d.version.asJson,
+            // The GraphQL enum's values are the wire names upper-cased.
+            "scope" -> d.scope.map(_.wireName.toUpperCase).asJson
+          )
+        }*)
       )
       postGraphQL[CreatedUploadResponse](
         request.endpoint,

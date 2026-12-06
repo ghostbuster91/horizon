@@ -250,14 +250,15 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     */
   def recordDependencies(
       snapshot: SnapshotId,
-      dependencies: Vector[PackageCoordinate]
+      dependencies: Vector[ResolvedDependency]
   ): IO[Unit] = {
-    val sorted  = dependencies.distinct.sortBy(d => (d.name, d.version))
+    val sorted  = ResolvedDependency.merge(dependencies)
     val names   = Arr.fromFoldable(sorted.map(_.name))
     val version = Arr.fromFoldable(sorted.map(_.version))
+    val scopes  = Arr.fromFoldable(sorted.map(ResolvedDependency.scopeColumn))
     IO.whenA(sorted.nonEmpty)(
       run(SnapshotWriterStatements.insertPackages, (names, version)) *>
-        run(SnapshotWriterStatements.insertDependencies, (snapshot, names, version)).void
+        run(SnapshotWriterStatements.insertDependencies, (snapshot, names, version, scopes)).void
     )
   }
 
@@ -611,10 +612,11 @@ private object SnapshotWriterStatements {
           SELECT name, version FROM unnest(${_text}, ${_text}) AS d(name, version)
           ON CONFLICT (name, version) DO NOTHING""".command
 
-  val insertDependencies: Command[(SnapshotId, Arr[String], Arr[String])] =
-    sql"""INSERT INTO snapshot_dependency (snapshot_id, package_id)
-          SELECT ${Codecs.snapshotId}, p.id
-            FROM unnest(${_text}, ${_text}) AS d(name, version)
+  /** `scope` arrives as text, `''` for none: Skunk's arrays carry no nulls. */
+  val insertDependencies: Command[(SnapshotId, Arr[String], Arr[String], Arr[String])] =
+    sql"""INSERT INTO snapshot_dependency (snapshot_id, package_id, scope)
+          SELECT ${Codecs.snapshotId}, p.id, NULLIF(d.scope, '')
+            FROM unnest(${_text}, ${_text}, ${_text}) AS d(name, version, scope)
             JOIN package p ON p.name = d.name AND p.version = d.version
           ON CONFLICT DO NOTHING""".command
 

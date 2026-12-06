@@ -549,27 +549,36 @@ object SnapshotIngestSuite extends IOSuite {
   }
 
   test("a snapshot records its build's dependency list, and whether it had one (ADR 0036)") {
-    val log4j                                                                       = PackageCoordinate("maven/org.apache.logging.log4j/log4j-core", "2.14.1")
-    val jackson                                                                     = PackageCoordinate("maven/com.fasterxml.jackson.core/jackson-databind", "2.15.2")
-    def listed(harness: IngestHarness): IO[List[(String, Boolean, String, String)]] =
+    val log4j                                                                               = ResolvedDependency("maven/org.apache.logging.log4j/log4j-core", "2.14.1")
+    val jackson                                                                             = ResolvedDependency("maven/com.fasterxml.jackson.core/jackson-databind", "2.15.2")
+    def listed(harness: IngestHarness): IO[List[(String, Boolean, String, String, String)]] =
       harness.query(
-        sql"""SELECT s.ref, s.has_dependency_list, p.name, p.version
+        sql"""SELECT s.ref, s.has_dependency_list, p.name, p.version, sd.scope
                 FROM snapshot s
                 LEFT JOIN snapshot_dependency sd ON sd.snapshot_id = s.id
                 LEFT JOIN package p ON p.id = sd.package_id
                ORDER BY s.ref, p.name"""
-          .query(text *: bool *: text.opt *: text.opt)
-          .map { case (ref, has, name, version) =>
-            (ref, has, name.getOrElse(""), version.getOrElse(""))
+          .query(text *: bool *: text.opt *: text.opt *: text.opt)
+          .map { case (ref, has, name, version, scope) =>
+            (ref, has, name.getOrElse(""), version.getOrElse(""), scope.getOrElse("-"))
           }
       )
     for {
       harness <- IngestHarness.create("ingest_dependencies")
-      // Listed twice: a package two projects of one build both resolve.
+      // Listed twice: a package two projects of one build both resolve, one only in its
+      // tests; the build ships it. jackson's build tool gave no scope.
       _ <- harness.ingest(
              IngestHarness
                .request(name = "deps", ref = "refs/heads/a")
-               .copy(dependencies = Some(Vector(log4j, jackson, log4j))),
+               .copy(dependencies =
+                 Some(
+                   Vector(
+                     log4j.copy(scope = Some(DependencyScope.Test)),
+                     jackson,
+                     log4j.copy(scope = Some(DependencyScope.Runtime))
+                   )
+                 )
+               ),
              index.documents.take(1)
            )
       _ <- harness.ingest(
@@ -585,11 +594,11 @@ object SnapshotIngestSuite extends IOSuite {
       rows <- listed(harness)
     } yield expect.same(
       List(
-        ("refs/heads/a", true, jackson.name, jackson.version),
-        ("refs/heads/a", true, log4j.name, log4j.version),
+        ("refs/heads/a", true, jackson.name, jackson.version, "-"),
+        ("refs/heads/a", true, log4j.name, log4j.version, "runtime"),
         // An empty list is a build that resolved nothing; no list is not knowing.
-        ("refs/heads/b", true, "", ""),
-        ("refs/heads/c", false, "", "")
+        ("refs/heads/b", true, "", "", "-"),
+        ("refs/heads/c", false, "", "", "-")
       ),
       rows
     )
@@ -603,7 +612,7 @@ object SnapshotIngestSuite extends IOSuite {
              IngestHarness
                .request(name = "apart")
                .copy(dependencies =
-                 Some(Vector(PackageCoordinate("maven/org.example/only-listed", "1.0")))
+                 Some(Vector(ResolvedDependency("maven/org.example/only-listed", "1.0")))
                ),
              index.documents.take(1)
            )

@@ -10,7 +10,7 @@ import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, PreparedSource, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
-import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
+import horizon.scip.{RepoId, ResolvedDependencys, ScipSymbol, SymbolKeys}
 
 /** Ingest: one aggregated index becomes one snapshot (spec §4).
   *
@@ -558,7 +558,7 @@ private object ParsedDocument {
   /** `(name, version)` for a real package, or nothing for the sentinel. */
   def coordinates(symbol: ScipSymbol.Global): Option[(String, String)] =
     symbol.coordinates match {
-      case PackageCoordinates.Unknown => None
-      case other                      => Some((other.packageName, other.packageVersion))
+      case ResolvedDependencys.Unknown => None
+      case other                       => Some((other.packageName, other.packageVersion))
     }
 }

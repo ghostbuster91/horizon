@@ -21,7 +21,7 @@ object ScipSymbolSuite extends SimpleIOSuite {
       expect.same("31.1-jre", g.packageVersion) and
       expect.same("com/google/common/collect/ImmutableList#", g.descriptors) and
       expect.same(
-        PackageCoordinates.Maven("com.google.guava", "guava", "31.1-jre"),
+        ResolvedDependencys.Maven("com.google.guava", "guava", "31.1-jre"),
         g.coordinates
       ) and
       expect(!g.isSentinelPackage)
@@ -30,7 +30,7 @@ object ScipSymbolSuite extends SimpleIOSuite {
   pureTest("the manager is always 'maven', so the package name is the discriminator") {
     // notes §9: `maven jdk 17` is a JDK symbol despite the manager field.
     expect.same(
-      PackageCoordinates.Jdk("17"),
+      ResolvedDependencys.Jdk("17"),
       global("scip-java maven jdk 17 java/lang/String#").coordinates
     )
   }
@@ -38,7 +38,7 @@ object ScipSymbolSuite extends SimpleIOSuite {
   pureTest("'. .' is the unknown-package sentinel") {
     val g = global("scip-java maven . . minimized/Methods#")
     expect(g.isSentinelPackage) and
-      expect.same(PackageCoordinates.Unknown, g.coordinates)
+      expect.same(ResolvedDependencys.Unknown, g.coordinates)
   }
 
   pureTest("a missing package name is sentinel regardless of what the version says") {
@@ -49,25 +49,25 @@ object ScipSymbolSuite extends SimpleIOSuite {
 
   pureTest("an unrecognised package name is preserved, not guessed at") {
     expect.same(
-      PackageCoordinates.Other("react", "18.2.0"),
+      ResolvedDependencys.Other("react", "18.2.0"),
       global("scip-java npm react 18.2.0 Component#").coordinates
     ) and
       // Three slash-separated parts are required; anything else is not a maven coordinate.
       expect.same(
-        PackageCoordinates.Other("maven/onlygroup", "1.0"),
+        ResolvedDependencys.Other("maven/onlygroup", "1.0"),
         global("scip-java maven maven/onlygroup 1.0 Foo#").coordinates
       )
   }
 
   pureTest("coordinates round-trip back to the wire fields") {
     val coords = List(
-      PackageCoordinates.Unknown,
-      PackageCoordinates.Jdk("25"),
-      PackageCoordinates.Maven("com.example", "mylib", "1.2.3"),
-      PackageCoordinates.Other("react", "18.2.0")
+      ResolvedDependencys.Unknown,
+      ResolvedDependencys.Jdk("25"),
+      ResolvedDependencys.Maven("com.example", "mylib", "1.2.3"),
+      ResolvedDependencys.Other("react", "18.2.0")
     )
     forEach(coords)(c =>
-      expect.same(c, PackageCoordinates.classify(c.packageName, c.packageVersion))
+      expect.same(c, ResolvedDependencys.classify(c.packageName, c.packageVersion))
     )
   }
 

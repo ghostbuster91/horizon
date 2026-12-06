@@ -100,3 +100,36 @@ private object WireNames {
   def unknown(value: String, expected: Array[String]): String =
     s"unknown value `$value`, expected one of ${expected.sorted.mkString(", ")}"
 }
+
+/** Where a build puts a dependency it resolved (ADR 0036), in Maven's words: the narrowest
+  * of the classpaths it is on. `snapshot_dependency.scope`, null where the build tool did
+  * not say (scip-java's `*dependencies.txt` carries no scope).
+  */
+enum DependencyScope(val wireName: String) {
+
+  /** On the compile and the runtime classpath: shipped. */
+  case Compile extends DependencyScope("compile")
+
+  /** On the runtime classpath only: shipped, though the code does not compile against it. */
+  case Runtime extends DependencyScope("runtime")
+
+  /** On the compile classpath only: the environment the build ships into supplies it. */
+  case Provided extends DependencyScope("provided")
+
+  /** On the test classpath only: never shipped. */
+  case Test extends DependencyScope("test")
+}
+
+object DependencyScope {
+  def fromWireName(value: String): Either[String, DependencyScope] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+
+  /** Of two scopes one build gives a package, the one closer to shipping it: declaration
+    * order, `Compile` first. No scope at all ranks first, since nothing says it is not shipped.
+    */
+  def widest(a: Option[DependencyScope], b: Option[DependencyScope]): Option[DependencyScope] =
+    (a, b) match {
+      case (Some(x), Some(y)) => Some(if x.ordinal <= y.ordinal then x else y)
+      case _                  => None
+    }
+}

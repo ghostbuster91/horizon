@@ -473,6 +473,7 @@ object AgentTools {
 
       def findDependents(
           pkg: String,
+          excludeTestOnly: Boolean,
           limit: Int,
           version: Option[String],
           atLeast: Option[String],
@@ -489,7 +490,9 @@ object AgentTools {
                 "version" -> version.asJson,
                 "atLeast" -> atLeast.asJson,
                 "below"   -> below.asJson,
-                "first"   -> limit.max(1).min(PageSize).asJson
+                // Test only: the one scope the tool lets an agent leave out.
+                "excludeScopes" -> Option.when(excludeTestOnly)(List("TEST")).asJson,
+                "first"         -> limit.max(1).min(PageSize).asJson
               )
             )
             .flatMap { data =>
@@ -1050,12 +1053,17 @@ object AgentTools {
 
   private given Decoder[TreeEntry] = Decoder.forProduct2("path", "isDirectory")(TreeEntry.apply)
 
+  private given Decoder[ResolvedVersion] = Decoder.instance { c =>
+    (c.get[String]("version"), c.get[Option[String]]("scope"))
+      .mapN((version, scope) => ResolvedVersion(version, scope.map(_.toLowerCase)))
+  }
+
   private given Decoder[DependentInfo] = Decoder.instance { c =>
     (
       c.get[String]("repoOwner"),
       c.get[String]("repoName"),
       c.get[String]("commitSha"),
-      c.get[List[String]]("versions")
+      c.get[List[ResolvedVersion]]("resolved")
     ).mapN((owner, name, commit, versions) => DependentInfo(s"$owner/$name", commit, versions))
   }
 

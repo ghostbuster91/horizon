@@ -1,12 +1,13 @@
 package horizon.api
 
 import cats.effect.IO
+import skunk.Fragment
 import skunk.codec.all.*
 import skunk.data.Arr
 import skunk.implicits.*
 import zio.query.ZQuery
 
-import horizon.db.Codecs
+import horizon.db.{Codecs, DependencyScope}
 import horizon.resolution.VersionOrder
 
 /** `packageDependents` (ADR 0036): which repositories' builds resolve a package at the
@@ -68,11 +69,14 @@ object DependentsResolver {
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(0L)
     validate(args) *> env.resources.pool.use { session =>
       for {
-        rows         <- session.execute(Statements.versions)(packageName(args.name))
-        wanted        = matching(rows.map(_._2), args).toSet
-        ids           = Arr.fromFoldable(rows.collect { case (id, v) if wanted(v) => id })
-        page         <- session.execute(Statements.page)((ids, access, after, pageSize + 1))
-        counts       <- session.unique(Statements.counts)((ids, access, access))
+        rows    <- session.execute(Statements.versions)(packageName(args.name))
+        wanted   = matching(rows.map(_._2), args).toSet
+        ids      = Arr.fromFoldable(rows.collect { case (id, v) if wanted(v) => id })
+        excluded = Arr.fromFoldable(
+                     args.excludeScopes.getOrElse(Nil).map(Mappings.dependencyScope(_).wireName)
+                   )
+        page         <- session.execute(Statements.page)((ids, excluded, access, after, pageSize + 1))
+        counts       <- session.unique(Statements.counts)((ids, excluded, access, access))
         (nodes, more) = Pagination.splitOverfetch(page, pageSize)
       } yield PackageDependentConnection(
         nodes = nodes.map(_.dependent),
@@ -94,15 +98,25 @@ object DependentsResolver {
     val versions: skunk.Query[String, (Long, String)] =
       sql"SELECT id, version FROM package WHERE name = $text".query(int8 *: text)
 
-    /** One row per default-branch snapshot, keyed by its id for the cursor. */
-    val page: skunk.Query[(Arr[Long], RepoAccess, Long, Int), Row] =
+    /** A dependency in an excluded scope is left out; one with no scope never is, since
+      * nothing says where the build put it.
+      */
+    private val NotExcluded: Fragment[Arr[String]] =
+      sql"(sd.scope IS NULL OR sd.scope <> ALL(${_text}))"
+
+    /** One row per default-branch snapshot, keyed by its id for the cursor. The versions
+      * and their scopes are two arrays in one order, `''` for no scope.
+      */
+    val page: skunk.Query[(Arr[Long], Arr[String], RepoAccess, Long, Int), Row] =
       sql"""SELECT s.id, r.ghe_org, r.ghe_name, s.commit_sha, s.ref, s.indexed_at,
-                   array_agg(p.version ORDER BY p.version)
+                   array_agg(p.version ORDER BY p.version),
+                   array_agg(coalesce(sd.scope, '') ORDER BY p.version)
               FROM snapshot_dependency sd
               JOIN package p  ON p.id = sd.package_id
               JOIN snapshot s ON s.id = sd.snapshot_id
               JOIN repo r     ON r.id = s.repo_id
              WHERE sd.package_id = ANY(${_int8})
+               AND $NotExcluded
                AND s.status = 'ready'
                AND #$DefaultBranchHead
                AND ${RepoAccess.visible("r")}
@@ -110,21 +124,29 @@ object DependentsResolver {
              GROUP BY s.id, r.ghe_org, r.ghe_name, s.commit_sha, s.ref, s.indexed_at
              ORDER BY s.id
              LIMIT $int4"""
-        .query(int8 *: text *: text *: text *: text *: Codecs.instant.opt *: _text)
-        .map { case (id, owner, name, commit, ref, indexedAt, versions) =>
-          Row(id, PackageDependent(owner, name, commit, ref, indexedAt, versions.flattenTo(List)))
+        .query(int8 *: text *: text *: text *: text *: Codecs.instant.opt *: _text *: _text)
+        .map { case (id, owner, name, commit, ref, indexedAt, versions, scopes) =>
+          val resolved =
+            versions.flattenTo(List).zip(scopes.flattenTo(List)).map { (version, scope) =>
+              ResolvedVersion(
+                version,
+                DependencyScope.fromWireName(scope).toOption.map(Mappings.dependencyScope)
+              )
+            }
+          Row(id, PackageDependent(owner, name, commit, ref, indexedAt, resolved))
         }
 
     /** `(repositories that depend, repositories without a list)`, both as the viewer sees
       * them.
       */
-    val counts: skunk.Query[(Arr[Long], RepoAccess, RepoAccess), (Int, Int)] =
+    val counts: skunk.Query[(Arr[Long], Arr[String], RepoAccess, RepoAccess), (Int, Int)] =
       sql"""SELECT
               (SELECT count(DISTINCT r.id)::int
                  FROM snapshot_dependency sd
                  JOIN snapshot s ON s.id = sd.snapshot_id
                  JOIN repo r     ON r.id = s.repo_id
                 WHERE sd.package_id = ANY(${_int8})
+                  AND $NotExcluded
                   AND s.status = 'ready'
                   AND #$DefaultBranchHead
                   AND ${RepoAccess.visible("r")}),

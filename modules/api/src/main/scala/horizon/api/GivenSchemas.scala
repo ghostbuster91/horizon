@@ -52,6 +52,7 @@ given symbolConnectionSchema: Schema[ViewerContext, SymbolConnection]           
 given unprovidedPackageSchema: Schema[ViewerContext, UnprovidedPackage]                     = Schema.gen
 given unprovidedPackageConnectionSchema: Schema[ViewerContext, UnprovidedPackageConnection] =
   Schema.gen
+given resolvedVersionSchema: Schema[ViewerContext, ResolvedVersion]                       = Schema.gen
 given packageDependentSchema: Schema[ViewerContext, PackageDependent]                     = Schema.gen
 given packageDependentConnectionSchema: Schema[ViewerContext, PackageDependentConnection] =
   Schema.gen

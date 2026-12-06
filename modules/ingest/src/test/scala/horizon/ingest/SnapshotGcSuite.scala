@@ -534,7 +534,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
 
   test("GC drops a staged dependency list once its job is finished, and keeps a queued one's") {
     val repo = RepoCoordinates("acme", "deps", "main", Visibility.Internal)
-    val list = Some(Vector(PackageCoordinate("maven/org.example/lib", "1.0")))
+    val list = Some(Vector(ResolvedDependency("maven/org.example/lib", "1.0")))
     for {
       harness <- IngestHarness.create("gc_dependency_lists")
       ids     <- Sessions.single(harness.database.config).use { session =>

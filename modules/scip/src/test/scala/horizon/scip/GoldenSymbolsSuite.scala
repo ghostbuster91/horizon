@@ -76,14 +76,14 @@ object GoldenSymbolsSuite extends SimpleIOSuite {
 
   pureTest("the corpus covers the package shapes the design branches on") {
     // notes §8 and §9. If a scip-java upgrade stops producing one of these, the
-    // corresponding branch in PackageCoordinates has lost its only real-data coverage.
+    // corresponding branch in ResolvedDependencys has lost its only real-data coverage.
     val shapes = globals
       .map(_.coordinates)
       .map {
-        case PackageCoordinates.Unknown        => "sentinel"
-        case PackageCoordinates.Jdk(_)         => "jdk"
-        case PackageCoordinates.Maven(_, _, _) => "maven"
-        case PackageCoordinates.Other(_, _)    => "other"
+        case ResolvedDependencys.Unknown        => "sentinel"
+        case ResolvedDependencys.Jdk(_)         => "jdk"
+        case ResolvedDependencys.Maven(_, _, _) => "maven"
+        case ResolvedDependencys.Other(_, _)    => "other"
       }
     expect.same(Set("sentinel", "jdk"), shapes.toSet)
   }

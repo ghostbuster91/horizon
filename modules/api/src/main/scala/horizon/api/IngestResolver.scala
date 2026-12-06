@@ -22,7 +22,7 @@ import horizon.auth.{
   UploadTokens
 }
 import horizon.db.*
-import horizon.ingest.{IndexUploads, PackageCoordinate, RepoCoordinates, UploadRow}
+import horizon.ingest.{IndexUploads, RepoCoordinates, ResolvedDependency, UploadRow}
 import horizon.scip.RepoId
 
 final case class IngestJob(
@@ -132,7 +132,9 @@ object IngestResolver {
                    PresignTtl,
                    fromProtectedRef = described.fromProtectedRef,
                    dependencies = input.dependencies.map(
-                     _.map(d => PackageCoordinate(d.name, d.version)).toVector
+                     _.map(d =>
+                       ResolvedDependency(d.name, d.version, d.scope.map(Mappings.dependencyScope))
+                     ).toVector
                    )
                  )
     } yield IndexUpload(

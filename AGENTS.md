@@ -277,8 +277,8 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    attempt count the claim already incremented.
 
 A build's resolved dependency list (ADR 0036) travels as `createIndexUpload`'s
-`dependencies`, read by the CLI from scip-java's `*dependencies.txt` files
-(`cli.DependencyLists`), staged in `index_upload_dependency` and recorded by ingest as
+`dependencies`, read by the CLI from scip-java's `*.dependency-scopes.txt` (sbt, with each
+dependency's `DependencyScope`) or else `*dependencies.txt` files (`cli.DependencyLists`), staged in `index_upload_dependency` and recorded by ingest as
 `snapshot_dependency`, which `packageDependents` (and the `find_dependents` tool) read from
 each repository's default branch. It is not `package_consumed_by`, which is what the code
 references, and "no list" (`has_dependency_list = false`) is unknown, never "depends on

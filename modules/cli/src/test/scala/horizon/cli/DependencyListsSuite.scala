@@ -5,7 +5,8 @@ import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 import weaver.SimpleIOSuite
 
-import horizon.ingest.PackageCoordinate
+import horizon.db.DependencyScope
+import horizon.ingest.ResolvedDependency
 
 /** Reading scip-java's `*dependencies.txt` files (ADR 0036), from real files on disk. */
 object DependencyListsSuite extends SimpleIOSuite {
@@ -54,13 +55,57 @@ object DependencyListsSuite extends SimpleIOSuite {
           expect.same(
             Some(
               List(
-                PackageCoordinate("maven/com.acme/app_3", "1.4.0-SNAPSHOT"),
-                PackageCoordinate("maven/org.apache.logging.log4j/log4j-core", "2.14.1"),
-                PackageCoordinate("maven/org.slf4j/slf4j-api", "2.0.9")
+                ResolvedDependency("maven/com.acme/app_3", "1.4.0-SNAPSHOT"),
+                ResolvedDependency("maven/org.apache.logging.log4j/log4j-core", "2.14.1"),
+                ResolvedDependency("maven/org.slf4j/slf4j-api", "2.0.9")
               )
             ),
             deps
-          ) and expect(read.exists(_.files.size == 2)) and expect(read.exists(_.own == 1))
+          ) and expect(read.exists(_.sources.size == 2)) and expect(read.exists(_.own == 1))
+        }
+      }
+      .compile
+      .lastOrError
+  }
+
+  test("a targetroot with sbt's scoped files is read from them alone, with their scopes") {
+    checkout
+      .evalMap { root =>
+        val targetroot = root / "target" / "scip-targetroot"
+        for {
+          // As scip-java's sbt plugin writes them, from a real run.
+          _ <- write(
+                 targetroot / "scoped-8233e97c.dependency-scopes.txt",
+                 "org.typelevel\tcats-effect_3\t3.7.1\tcompile",
+                 "com.github.luben\tzstd-jni\t1.5.7-29\tprovided",
+                 "ch.qos.logback\tlogback-classic\t1.5.38\truntime",
+                 "org.typelevel\tweaver-cats_3\t0.13.1\ttest",
+                 "org.example\tfuture\t1.0\tsomething-new"
+               )
+          _ <- write(
+                 targetroot / "other-1a2b.dependency-scopes.txt",
+                 "org.typelevel\tweaver-cats_3\t0.13.1\tcompile"
+               )
+          // The same build's plain file: not read, since the scoped ones say more.
+          _ <- write(
+                 targetroot / "scoped-8233e97c.dependencies.txt",
+                 "org.example\tonly-plain\t9.9\t/cache/only-plain.jar"
+               )
+          read <- DependencyLists.read(Nil, root)
+        } yield {
+          val byName = read.toList.flatMap(_.dependencies).map(d => d.name -> d.scope).toMap
+          expect.same(
+            Map(
+              "maven/org.typelevel/cats-effect_3"    -> Some(DependencyScope.Compile),
+              "maven/com.github.luben/zstd-jni"      -> Some(DependencyScope.Provided),
+              "maven/ch.qos.logback/logback-classic" -> Some(DependencyScope.Runtime),
+              // Tests only in one project, shipped by the other.
+              "maven/org.typelevel/weaver-cats_3" -> Some(DependencyScope.Compile),
+              // A scope this does not know hides nothing.
+              "maven/org.example/future" -> None
+            ),
+            byName
+          ) and expect(read.exists(r => r.scoped == 2 && r.sources.size == 2))
         }
       }
       .compile
@@ -83,7 +128,7 @@ object DependencyListsSuite extends SimpleIOSuite {
           byFile  <- DependencyLists.read(List(file), root)
           byDir   <- DependencyLists.read(List(file.parent.get), root)
           missing <- DependencyLists.read(List(root / "nope"), root).attempt
-          expected = Some(Vector(PackageCoordinate("maven/junit/junit", "4.13.2")))
+          expected = Some(Vector(ResolvedDependency("maven/junit/junit", "4.13.2")))
         } yield expect.all(
           byFile.map(_.dependencies) == expected,
           byDir.map(_.dependencies) == expected,

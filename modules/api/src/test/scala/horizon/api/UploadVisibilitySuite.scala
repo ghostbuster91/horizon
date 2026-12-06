@@ -607,14 +607,14 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       )
     )
 
-  /** `(has_dependency_list, staged name@version, sorted)` of the upload of `commit`. */
+  /** `(has_dependency_list, staged name@version:scope, sorted)` of the upload of `commit`. */
   private def stagedDependencies(commit: Int): IO[Option[(Boolean, List[String])]] =
     IO(
       database.withConnection { connection =>
         connection
           .query(
             s"""SELECT iu.has_dependency_list,
-                       coalesce(string_agg(d.name || '@' || d.version, ' ' ORDER BY d.name, d.version), '')
+                       coalesce(string_agg(d.name || '@' || d.version || ':' || coalesce(d.scope, '-'), ' ' ORDER BY d.name, d.version), '')
                   FROM index_upload iu
                   LEFT JOIN index_upload_dependency d ON d.upload_id = iu.id
                  WHERE iu.commit_sha = '${Rows.sha(commit)}'
@@ -627,9 +627,10 @@ object UploadVisibilitySuite extends SimpleIOSuite {
   test("an upload's dependency list is staged with it, and no list stays apart from an empty one") {
     val token  = (commit: Int) => bearer(actionsToken("acme/deps", "internal", 951L, commit))
     val listed =
-      """[{ name: "maven/org.slf4j/slf4j-api", version: "2.0.9" },
+      // slf4j twice, as two projects of one build list it: the shipping scope stands.
+      """[{ name: "maven/org.slf4j/slf4j-api", version: "2.0.9", scope: TEST },
            { name: "maven/org.apache.logging.log4j/log4j-core", version: "2.14.1" },
-           { name: "maven/org.slf4j/slf4j-api", version: "2.0.9" }]"""
+           { name: "maven/org.slf4j/slf4j-api", version: "2.0.9", scope: COMPILE }]"""
     for {
       withList <- create(token(961), "acme", "deps", commit = 961, dependencies = Some(listed))
       empty    <- create(token(962), "acme", "deps", commit = 962, dependencies = Some("[]"))
@@ -650,8 +651,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       staged == List(
         Some(
           true -> List(
-            "maven/org.apache.logging.log4j/log4j-core@2.14.1",
-            "maven/org.slf4j/slf4j-api@2.0.9"
+            "maven/org.apache.logging.log4j/log4j-core@2.14.1:-",
+            "maven/org.slf4j/slf4j-api@2.0.9:compile"
           )
         ),
         Some(true  -> Nil),

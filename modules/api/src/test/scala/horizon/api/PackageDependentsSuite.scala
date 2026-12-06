@@ -16,8 +16,9 @@ import horizon.scip.RepoId
   *
   * The data, all on `refs/heads/main` (every repository's default branch) unless said:
   *
-  *   - `acme/old`: log4j-core 2.14.1
-  *   - `acme/two`: log4j-core 2.14.1 and 2.17.1 (two projects of one build)
+  *   - `acme/old`: log4j-core 2.14.1, no scope
+  *   - `acme/two`: log4j-core 2.14.1 in tests only and 2.17.1 shipped (two projects of one
+  *     build)
   *   - `acme/new`: log4j-core 2.17.1
   *   - `acme/branch`: nothing on main; 2.14.1 on a feature branch only
   *   - `acme/secret`: private, 2.14.1
@@ -52,8 +53,8 @@ object PackageDependentsSuite extends SimpleIOSuite {
     val (_, emp)  = main("empty")
     rows.dependsOn(old214, old)
     rows.dependsOn(other, old)
-    rows.dependsOn(old214, two)
-    rows.dependsOn(new217, two)
+    rows.dependsOn(old214, two, "test")
+    rows.dependsOn(new217, two, "compile")
     rows.dependsOn(new217, nw)
     rows.dependsOn(old214, onBranch)
     rows.dependsOn(old214, sS)
@@ -89,7 +90,7 @@ object PackageDependentsSuite extends SimpleIOSuite {
   private def dependents(arguments: String, as: ViewerContext = viewer()): IO[String] =
     execute(
       s"""{ packageDependents($arguments) {
-             nodes { repoOwner repoName ref versions }
+             nodes { repoOwner repoName ref resolved { version scope } }
              repositoryCount repositoriesWithoutDependencyList } }""",
       as
     ).map(_.toResponseValue.toString)
@@ -114,7 +115,8 @@ object PackageDependentsSuite extends SimpleIOSuite {
         expect(out.contains("\"repositoryCount\":2")) and
           expect(
             out.contains(
-              "\"repoName\":\"two\",\"ref\":\"refs/heads/main\",\"versions\":[\"2.14.1\"]"
+              "\"repoName\":\"two\",\"ref\":\"refs/heads/main\"," +
+                "\"resolved\":[{\"version\":\"2.14.1\",\"scope\":\"TEST\"}]"
             )
           )
       }
@@ -123,7 +125,26 @@ object PackageDependentsSuite extends SimpleIOSuite {
   test("no version: every version") {
     dependents(s"""name: "$Log4j"""").map { out =>
       expect(out.contains("\"repositoryCount\":3")) and
-        expect(out.contains("\"versions\":[\"2.14.1\",\"2.17.1\"]"))
+        expect(
+          out.contains(
+            "\"resolved\":[{\"version\":\"2.14.1\",\"scope\":\"TEST\"}," +
+              "{\"version\":\"2.17.1\",\"scope\":\"COMPILE\"}]"
+          )
+        ) and
+        expect(
+          out.contains(
+            "\"repoName\":\"old\",\"ref\":\"refs/heads/main\"," +
+              "\"resolved\":[{\"version\":\"2.14.1\",\"scope\":null}]"
+          )
+        )
+    }
+  }
+
+  test("excluding test scope drops a build that only tests with it, never one with no scope") {
+    dependents(s"""name: "$Log4j", version: "2.14.1", excludeScopes: [TEST]""").map { out =>
+      expect(out.contains("\"repoName\":\"old\"")) and
+        expect(!out.contains("\"repoName\":\"two\"")) and
+        expect(out.contains("\"repositoryCount\":1"))
     }
   }
 
@@ -169,7 +190,7 @@ object PackageDependentsSuite extends SimpleIOSuite {
 
   pureTest("the version filter uses Maven ordering") {
     val all  = List("2.9.1", "2.14.1", "2.17.0", "2.17.1", "3.0.0-beta1")
-    val args = PackageDependentsArgs(Log4j, None, Some("2.10"), Some("2.17.1"), None, None)
+    val args = PackageDependentsArgs(Log4j, None, Some("2.10"), Some("2.17.1"), None, None, None)
     expect.same(List("2.14.1", "2.17.0"), DependentsResolver.matching(all, args)) and
       expect.same(
         List("2.17.1"),

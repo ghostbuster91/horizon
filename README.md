@@ -197,9 +197,11 @@ content, so later snapshots reuse a file that hasn't changed
 ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)).
 
 It also sends the build's resolved dependencies, transitive ones included, read from the
-`*dependencies.txt` files scip-java's build plugins leave in the targetroot
-(`target/scip-targetroot` or `build/scip-targetroot` under the source root, or
-`--dependencies <path>`). That list is what "which repositories use library X at version
+files scip-java's build plugins leave in the targetroot (`target/scip-targetroot` or
+`build/scip-targetroot` under the source root, or `--dependencies <path>`). For sbt,
+scip-java's plugin records each dependency's scope (compile, runtime, provided, test), so
+a search can leave out libraries only tests use; other builds fall back to
+`*dependencies.txt`, which has no scope. That list is what "which repositories use library X at version
 Y" is answered from (`find_dependents` below). Without it, the snapshot has no list and
 counts as unknown, never as unaffected.
 
@@ -368,7 +370,7 @@ result, for a script to read line by line.
 | `find_files` | Files of an indexed repository whose path contains a query |
 | `list_repositories` | What is indexed |
 | `list_snapshots` | The indexed commits of a repository, newest first, and which one answers your checkout |
-| `find_dependents` | Which repositories' default branches resolve a library at a version or in a range (e.g. a security advisory's), and how many have no dependency list |
+| `find_dependents` | Which repositories' default branches resolve a library at a version or in a range (e.g. a security advisory's), in which scope, and how many have no dependency list |
 
 When started inside a git checkout, calls about that repository without a `revision` are
 answered from its newest indexed ancestor, with line numbers mapped to your checkout.

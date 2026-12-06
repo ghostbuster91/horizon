@@ -487,8 +487,10 @@ operation ListRepositories {
 /// Find the repositories that depend on a library, for example to see which ones a
 /// security advisory affects. Answered from each repository's default branch and its
 /// build's full resolved dependency list: transitive and runtime-only dependencies count,
-/// and so do test-only ones. Give `version` for one version, or `atLeast` and `below` for
-/// an advisory's affected range; neither, for every version. `unknownCount` repositories
+/// and so do test-only ones unless `excludeTestOnly` is set. Give `version` for one
+/// version, or `atLeast` and `below` for an advisory's affected range; neither, for every
+/// version. Each version comes with the scope the build put it in, where the build tool
+/// said: compile, runtime, provided or test. `unknownCount` repositories
 /// have no dependency list: they may be affected too, Horizon cannot tell. To see whether
 /// a dependent actually calls the vulnerable code, use find_references on that symbol.
 @mcpTool(name: "find_dependents")
@@ -509,6 +511,10 @@ operation FindDependents {
 
         /// The first version not affected: only versions below it count.
         below: String
+
+        /// Leave out a library the build uses only in tests. One whose scope the build
+        /// tool did not record is never left out.
+        excludeTestOnly: Boolean = false
 
         /// How many repositories to return, at most 200.
         limit: Integer = 200
@@ -543,15 +549,26 @@ structure DependentInfo {
     /// The versions of the library its build resolves, of those asked about. Several
     /// projects of one build can resolve different ones.
     @required
-    versions: Versions
+    versions: ResolvedVersions
+}
+
+/// A version of the library a build resolves.
+structure ResolvedVersion {
+    @required
+    version: String
+
+    /// `compile` and `runtime`: shipped. `provided`: compiled against, supplied by
+    /// whatever runs it. `test`: only tests use it. Absent when the build tool did not say,
+    /// which is not the same as test.
+    scope: String
+}
+
+list ResolvedVersions {
+    member: ResolvedVersion
 }
 
 list Dependents {
     member: DependentInfo
-}
-
-list Versions {
-    member: String
 }
 
 /// An indexed commit.

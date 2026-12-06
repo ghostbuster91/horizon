@@ -39,14 +39,24 @@ Three ways to get it to the server were considered:
 `createIndexUpload(input: { dependencies })`. Ingest records it on the snapshot, and
 `Query.packageDependents` answers from it alone.**
 
-1. **The CLI reads scip-java's files.** `--dependencies <path>` (repeatable) names a
-   `*dependencies.txt` file, or a directory whose top-level `*dependencies.txt` files are
-   read. Without the flag, the CLI reads the default targetroots, `target/scip-targetroot`
-   and `build/scip-targetroot` under the source root. Every line becomes a package in
+1. **The CLI reads scip-java's files, scoped ones first.** For sbt, scip-java's sbt
+   plugin (the one `scip-java index` injects with `-Dsbt.global.plugins`) also writes
+   `<project>.dependency-scopes.txt`: `group ⇥ artifact ⇥ version ⇥ scope`, the project's
+   external dependencies only, each with the narrowest Maven scope sbt puts it in
+   (`compile`: compile and runtime classpaths; `provided`: compile only; `runtime`;
+   `test`: test only). It is named so that it does not end in `dependencies.txt`, which
+   scip-java's own readers glob for. A targetroot that has scoped files is read from them
+   alone. Otherwise (Maven, Gradle, an upstream scip-java) the CLI falls back to the
+   `*dependencies.txt` files, which carry no scope. `--dependencies <path>` (repeatable)
+   names a file of either kind, or a targetroot. Without the flag, the CLI reads the default
+   targetroots, `target/scip-targetroot` and `build/scip-targetroot` under the source
+   root. Every line becomes a package in
    Horizon's own naming, `maven/<group>/<artifact>` with its version, the same `package`
-   row a symbol's coordinates name. The build's own coordinates are left out: any
-   `group/artifact` that some file pairs with a directory is the build's own output, at
-   whatever version a sibling project lists it.
+   row a symbol's coordinates name. From `*dependencies.txt`, the build's own coordinates
+   are left out: any `group/artifact` that some file pairs with a directory is the build's
+   own output, at whatever version a sibling project lists it. A package several projects
+   resolve in different scopes keeps the one closest to shipping it, and no scope at all
+   ranks first, since nothing says it is not shipped.
 2. **No list is not an empty list.** An upload that sends no `dependencies` (an older CLI,
    an upload that bypassed the CLI, a build with no dependency files) has no list, and
    its snapshot says so (`snapshot.has_dependency_list = false`). An empty list is a
@@ -65,7 +75,9 @@ Three ways to get it to the server were considered:
    atLeast/below)` counts the `ready` head of `refs/heads/<default_branch>`, the one
    snapshot per repository that ADR 0027 takes for cross-repository references. It
    reports the visible repositories whose list names the package at a matching version,
-   and how many visible repositories have no such snapshot with a list. Those are unknown,
+   each version with its scope, and how many visible repositories have no such snapshot
+   with a list. `excludeScopes` leaves out a dependency in those scopes, never one without
+   a scope. Those are unknown,
    never "not affected". Versions are compared with `VersionOrder`. The name is
    Horizon's `maven/<group>/<artifact>` or Maven's `<group>:<artifact>`. ACL filtering is
    in SQL, counts included (ADR 0013).
@@ -78,9 +90,12 @@ Three ways to get it to the server were considered:
 - An advisory's blast radius is one query, including transitive and runtime-only
   dependencies. `package_consumed_by` keeps its meaning, "the code references it", which
   is what reachability triage (find the call sites with `find_references`) builds on.
-- **Test-only dependencies count.** The files carry no scope, so a library used only by
-  tests is reported like a shipped one. That errs toward listing a repository, the safe
-  direction for an advisory. Scope would need scip-java to write a fifth column.
+- **Scope is known for sbt builds only.** Maven's and Gradle's dependency files carry
+  none, so there a library used only by tests is reported like a shipped one, and
+  excluding the test scope does not hide it. That errs toward listing a repository, the
+  safe direction for an advisory. Their plugins could write the same scoped file.
+- **The scoped file needs Horizon's scip-java.** Upstream scip-java writes only
+  `*dependencies.txt`, and the CLI falls back to it.
 - **Only what scip-java's plugins write.** A non-JVM indexer, or a build that bypasses
   them, uploads no list until a reader for its own lockfile is added to the CLI. The
   server takes `name`/`version` pairs and does not care where they came from.

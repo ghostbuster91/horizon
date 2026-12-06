@@ -1,6 +1,6 @@
 package horizon.api
 
-import horizon.db.{JobStatus, SnapshotKind, Visibility}
+import horizon.db.{DependencyScope, JobStatus, SnapshotKind, Visibility}
 import horizon.resolution.ResolutionPrecision
 
 /** The GraphQL-facing enums of spec §6, kept separate from the ones the schema and the
@@ -16,6 +16,14 @@ enum GqlVisibility {
 
 enum GqlSnapshotKind {
   case BRANCH_HEAD, RELEASE
+}
+
+/** `horizon.db.DependencyScope` (ADR 0036), named for the schema as a persisted query
+  * declares its variables.
+  */
+@caliban.schema.Annotations.GQLName("DependencyScope")
+enum GqlDependencyScope {
+  case COMPILE, RUNTIME, PROVIDED, TEST
 }
 
 enum GqlResolutionPrecision {
@@ -46,6 +54,20 @@ object Mappings {
   def snapshotKind(domain: SnapshotKind): GqlSnapshotKind = domain match {
     case SnapshotKind.BranchHead => GqlSnapshotKind.BRANCH_HEAD
     case SnapshotKind.Release    => GqlSnapshotKind.RELEASE
+  }
+
+  def dependencyScope(gql: GqlDependencyScope): DependencyScope = gql match {
+    case GqlDependencyScope.COMPILE  => DependencyScope.Compile
+    case GqlDependencyScope.RUNTIME  => DependencyScope.Runtime
+    case GqlDependencyScope.PROVIDED => DependencyScope.Provided
+    case GqlDependencyScope.TEST     => DependencyScope.Test
+  }
+
+  def dependencyScope(domain: DependencyScope): GqlDependencyScope = domain match {
+    case DependencyScope.Compile  => GqlDependencyScope.COMPILE
+    case DependencyScope.Runtime  => GqlDependencyScope.RUNTIME
+    case DependencyScope.Provided => GqlDependencyScope.PROVIDED
+    case DependencyScope.Test     => GqlDependencyScope.TEST
   }
 
   def resolutionPrecision(domain: ResolutionPrecision): GqlResolutionPrecision = domain match {

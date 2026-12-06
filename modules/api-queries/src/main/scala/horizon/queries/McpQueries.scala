@@ -236,12 +236,14 @@ object McpQueries {
   val PackageDependents: PersistedQuery = PersistedQuery(
     "McpPackageDependents",
     """query McpPackageDependents(
-      |  $name: String!, $version: String, $atLeast: String, $below: String, $first: Int
+      |  $name: String!, $version: String, $atLeast: String, $below: String,
+      |  $excludeScopes: [DependencyScope!], $first: Int
       |) {
       |  packageDependents(
-      |    name: $name, version: $version, atLeast: $atLeast, below: $below, first: $first
+      |    name: $name, version: $version, atLeast: $atLeast, below: $below,
+      |    excludeScopes: $excludeScopes, first: $first
       |  ) {
-      |    nodes { repoOwner repoName commitSha versions }
+      |    nodes { repoOwner repoName commitSha resolved { version scope } }
       |    repositoryCount
       |    repositoriesWithoutDependencyList
       |  }

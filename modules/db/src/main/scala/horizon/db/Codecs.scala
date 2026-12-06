@@ -32,7 +32,9 @@ object Codecs {
   val ingestJobId: Codec[IngestJobId]   = int8.imap(IngestJobId(_))(_.value)
   val gheRepoId: Codec[GheRepoId]       = int8.imap(GheRepoId(_))(_.value)
 
-  val snapshotKind: Codec[SnapshotKind]     = text.eimap(SnapshotKind.fromWireName)(_.wireName)
+  val snapshotKind: Codec[SnapshotKind]       = text.eimap(SnapshotKind.fromWireName)(_.wireName)
+  val dependencyScope: Codec[DependencyScope] =
+    text.eimap(DependencyScope.fromWireName)(_.wireName)
   val snapshotStatus: Codec[SnapshotStatus] = text.eimap(SnapshotStatus.fromWireName)(_.wireName)
   val visibility: Codec[Visibility]         = text.eimap(Visibility.fromWireName)(_.wireName)
   val uploadState: Codec[UploadState]       = text.eimap(UploadState.fromWireName)(_.wireName)

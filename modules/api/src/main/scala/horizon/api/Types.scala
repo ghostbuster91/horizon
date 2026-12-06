@@ -78,6 +78,11 @@ final case class UnprovidedPackage(
 
 final case class UnprovidedPackageConnection(nodes: List[UnprovidedPackage], pageInfo: PageInfo)
 
+/** One version of the package a build resolves, and where the build put it: `scope` is
+  * null when the build tool did not say, which is not "only tests use it".
+  */
+final case class ResolvedVersion(version: String, scope: Option[GqlDependencyScope])
+
 /** A repository whose default branch's build resolves a package at a version asked about
   * (ADR 0036): the snapshot that says so, and which of the asked-about versions its list
   * names. A build of several projects can resolve more than one.
@@ -88,7 +93,7 @@ final case class PackageDependent(
     commitSha: String,
     ref: String,
     indexedAt: Option[Instant],
-    versions: List[String]
+    resolved: List[ResolvedVersion]
 )
 
 final case class PackageDependentConnection(
@@ -111,13 +116,15 @@ final case class RepositoryArgs(owner: String, name: String)
 
 /** `packageDependents`: `name` is `maven/<group>/<artifact>` or `<group>:<artifact>`.
   * `version` asks for one version; `atLeast` (inclusive) and `below` (exclusive) for a
-  * range, either end open; none of them for every version.
+  * range, either end open; none of them for every version. `excludeScopes` leaves out a
+  * dependency the build put in one of those scopes, never one it gave no scope.
   */
 final case class PackageDependentsArgs(
     name: String,
     version: Option[String],
     atLeast: Option[String],
     below: Option[String],
+    excludeScopes: Option[List[GqlDependencyScope]],
     first: Option[Int],
     after: Option[String]
 )
@@ -239,7 +246,12 @@ final case class CreateIndexUploadInput(
 )
 
 /** A package as `Package` names it: `maven/<group>/<artifact>` and a version. */
-final case class PackageInput(name: String, version: String)
+final case class PackageInput(
+    name: String,
+    version: String,
+    /** Where the build put it; omitted when the build tool does not say. */
+    scope: Option[GqlDependencyScope] = None
+)
 
 final case class CreateIndexUploadArgs(input: CreateIndexUploadInput)
 

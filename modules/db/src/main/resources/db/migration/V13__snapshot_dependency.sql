@@ -9,6 +9,12 @@
 -- existed before has none, and neither does any upload that did not send one (an older
 -- CLI, an upload that bypassed it). A query over dependencies reports such a snapshot's
 -- repository as unknown, never as unaffected.
+--
+-- `scope` is where the build put the dependency, in Maven's words, as the build tool said:
+-- scip-java's sbt plugin writes it (`*.dependency-scopes.txt`); its `*dependencies.txt`,
+-- all Maven and Gradle have, does not, and the scope is then null. Null is not "test":
+-- nothing says the package is not shipped. A text CHECK, not an enum type (ADR 0006),
+-- matching `horizon.db.DependencyScope`.
 ALTER TABLE index_upload ADD COLUMN has_dependency_list boolean NOT NULL DEFAULT false;
 
 ALTER TABLE snapshot ADD COLUMN has_dependency_list boolean NOT NULL DEFAULT false;
@@ -22,12 +28,14 @@ CREATE TABLE index_upload_dependency (
     upload_id uuid NOT NULL REFERENCES index_upload ON DELETE CASCADE,
     name      text NOT NULL CHECK (name <> '.' AND name <> ''),
     version   text NOT NULL CHECK (version <> '.' AND version <> ''),
+    scope     text CHECK (scope IN ('compile', 'runtime', 'provided', 'test')),
     PRIMARY KEY (upload_id, name, version)
 );
 
 CREATE TABLE snapshot_dependency (
     snapshot_id bigint NOT NULL REFERENCES snapshot ON DELETE CASCADE,
     package_id  bigint NOT NULL REFERENCES package,
+    scope       text CHECK (scope IN ('compile', 'runtime', 'provided', 'test')),
     PRIMARY KEY (snapshot_id, package_id)
 );
 

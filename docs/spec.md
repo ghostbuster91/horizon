@@ -221,8 +221,8 @@ symbol_relationship(snapshot_id, from_symbol_id, to_symbol_id, flags)  -- 4 bool
 package(id, name, version, UNIQUE(name, version))  -- manager is always 'maven'
 package_provided_by(package_id, snapshot_id)
 package_consumed_by(package_id, snapshot_id)
-snapshot_dependency(snapshot_id, package_id)  -- the build's resolved dependencies (ADR 0036)
-index_upload_dependency(upload_id, name, version)  -- staged until the worker records it
+snapshot_dependency(snapshot_id, package_id, scope)  -- the build's resolved dependencies (ADR 0036)
+index_upload_dependency(upload_id, name, version, scope)  -- staged until the worker records it
 
 snapshot_warning(id, snapshot_id, kind, detail)
 rejected_range(id, snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
@@ -513,7 +513,10 @@ type Query {
   # Repositories whose default branch's build resolves the package (ADR 0036): `name` is
   # `maven/<group>/<artifact>` or `<group>:<artifact>`; `version`, or a range
   # `atLeast`..`below`. Also counts visible repositories with no dependency list.
+  # Each version comes with its DependencyScope (COMPILE | RUNTIME | PROVIDED | TEST),
+  # null where the build tool gave none; `excludeScopes` never hides a null one.
   packageDependents(name: String!, version: String, atLeast: String, below: String,
+                    excludeScopes: [DependencyScope!],
                     first: Int, after: String): PackageDependentConnection!
 
   # Packages that indexed repos depend on but no indexed snapshot provides,

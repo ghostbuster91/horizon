@@ -150,11 +150,12 @@ final class Rows(connection: Connection) {
   }
 
   /** A build-resolved dependency (ADR 0036). The snapshot then has a dependency list. */
-  def dependsOn(packageId: Long, snapshotId: Long): Unit = {
+  def dependsOn(packageId: Long, snapshotId: Long, scope: String = ""): Unit = {
     val _ = connection.exec(
-      "INSERT INTO snapshot_dependency (snapshot_id, package_id) VALUES (?, ?)",
+      "INSERT INTO snapshot_dependency (snapshot_id, package_id, scope) VALUES (?, ?, NULLIF(?, ''))",
       snapshotId,
-      packageId
+      packageId,
+      scope
     )
     hasDependencyList(snapshotId)
   }

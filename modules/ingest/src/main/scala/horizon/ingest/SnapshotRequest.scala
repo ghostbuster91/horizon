@@ -1,6 +1,6 @@
 package horizon.ingest
 
-import horizon.db.{GheRepoId, SnapshotId, SnapshotKind, Visibility}
+import horizon.db.{DependencyScope, GheRepoId, SnapshotId, SnapshotKind, Visibility}
 import horizon.scip.index.ScipMetadata
 
 /** The repository an index belongs to, as GHE describes it.
@@ -47,7 +47,7 @@ final case class SnapshotRequest(
     kind: SnapshotKind,
     metadata: ScipMetadata,
     fromProtectedRef: Boolean = false,
-    dependencies: Option[Vector[PackageCoordinate]] = None
+    dependencies: Option[Vector[ResolvedDependency]] = None
 ) {
 
   /** A tag's upload: how a release is cut, whether or not GHE protects the tag. */
@@ -65,10 +65,37 @@ final case class SnapshotRequest(
   def replacesProtected: Boolean = fromProtectedRef || fromTag
 }
 
-/** A package as a `package` row names it: `maven/<group>/<artifact>` and its version, the
-  * same name and version a SCIP symbol's coordinates carry (scip-notes §9).
+/** A package a build resolved (ADR 0036), as a `package` row names it:
+  * `maven/<group>/<artifact>` and its version, the same name and version a SCIP symbol's
+  * coordinates carry (scip-notes §9). `scope` is where the build put it, when the build tool
+  * said.
   */
-final case class PackageCoordinate(name: String, version: String)
+final case class ResolvedDependency(
+    name: String,
+    version: String,
+    scope: Option[DependencyScope] = None
+)
+
+object ResolvedDependency {
+
+  /** One entry per package and version: several projects of one build resolve the same
+    * one, perhaps in different scopes, and the one closest to shipping it stands.
+    */
+  def merge(dependencies: Vector[ResolvedDependency]): Vector[ResolvedDependency] =
+    dependencies
+      .groupMapReduce(d => (d.name, d.version))(identity)((a, b) =>
+        a.copy(scope = DependencyScope.widest(a.scope, b.scope))
+      )
+      .values
+      .toVector
+      .sortBy(d => (d.name, d.version))
+
+  /** A scope as the set-based inserts pass it: Skunk's text arrays carry no nulls, so none
+    * is `''`, which the statement turns back into null.
+    */
+  def scopeColumn(dependency: ResolvedDependency): String =
+    dependency.scope.fold("")(_.wireName)
+}
 
 /** Where an ingest's snapshot row came from ([[SnapshotWriter.replaceSnapshot]]). */
 enum SnapshotPlacement {

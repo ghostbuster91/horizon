@@ -49,7 +49,7 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
       sizeBytes: Long,
       ttl: FiniteDuration,
       fromProtectedRef: Boolean = false,
-      dependencies: Option[Vector[PackageCoordinate]] = None
+      dependencies: Option[Vector[ResolvedDependency]] = None
   ): IO[CreatedUpload] =
     for {
       id       <- IO(UploadId(UUID.randomUUID()))
@@ -80,14 +80,16 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
                             dependencies.isDefined
                           )
                         )
-                   _ <- dependencies.filter(_.nonEmpty).traverse_ { list =>
-                          session.execute(IndexUploadsStatements.insertDependencies)(
-                            (
-                              id,
-                              Arr.fromFoldable(list.map(_.name)),
-                              Arr.fromFoldable(list.map(_.version))
+                   _ <- dependencies.map(ResolvedDependency.merge).filter(_.nonEmpty).traverse_ {
+                          list =>
+                            session.execute(IndexUploadsStatements.insertDependencies)(
+                              (
+                                id,
+                                Arr.fromFoldable(list.map(_.name)),
+                                Arr.fromFoldable(list.map(_.version)),
+                                Arr.fromFoldable(list.map(ResolvedDependency.scopeColumn))
+                              )
                             )
-                          )
                         }
                  } yield ()
                }
@@ -106,7 +108,7 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     * upload that sent an empty list and for one that sent none:
     * [[UploadRow.hasDependencyList]] tells the two apart.
     */
-  def dependencies(id: UploadId): IO[Vector[PackageCoordinate]] =
+  def dependencies(id: UploadId): IO[Vector[ResolvedDependency]] =
     sessions.use(_.execute(IndexUploadsStatements.dependencies)(id)).map(_.toVector)
 
   /** Nullable variant for callers handling untrusted client-supplied upload ids. */
@@ -304,17 +306,17 @@ private object IndexUploadsStatements {
   /** One statement however long the list: two parallel arrays, unnested. A list naming a
     * package twice keeps it once.
     */
-  val insertDependencies: Command[(UploadId, Arr[String], Arr[String])] =
-    sql"""INSERT INTO index_upload_dependency (upload_id, name, version)
-          SELECT ${Codecs.uploadId}, name, version
-            FROM unnest(${_text}, ${_text}) AS d(name, version)
+  val insertDependencies: Command[(UploadId, Arr[String], Arr[String], Arr[String])] =
+    sql"""INSERT INTO index_upload_dependency (upload_id, name, version, scope)
+          SELECT ${Codecs.uploadId}, name, version, NULLIF(scope, '')
+            FROM unnest(${_text}, ${_text}, ${_text}) AS d(name, version, scope)
           ON CONFLICT DO NOTHING""".command
 
-  val dependencies: Query[UploadId, PackageCoordinate] =
-    sql"""SELECT name, version FROM index_upload_dependency
+  val dependencies: Query[UploadId, ResolvedDependency] =
+    sql"""SELECT name, version, scope FROM index_upload_dependency
            WHERE upload_id = ${Codecs.uploadId}"""
-      .query(text *: text)
-      .map { case (name, version) => PackageCoordinate(name, version) }
+      .query(text *: text *: Codecs.dependencyScope.opt)
+      .map { case (name, version, scope) => ResolvedDependency(name, version, scope) }
 
   private val statusDecoder: Decoder[UploadStatusRow] =
     (Codecs.uploadState *: text *: int8 *: bool).map {

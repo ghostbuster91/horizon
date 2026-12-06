@@ -14,6 +14,7 @@ import horizon.mcp.tools.{
   Location,
   PackageInfo,
   RelatedSymbol,
+  ResolvedVersion,
   SnapshotInfo,
   SnapshotKind
 }
@@ -326,19 +327,36 @@ object AgentToolsSuite extends SimpleIOSuite {
       case ("McpPackageDependents", vars)
           if str(vars, "name").contains("org.apache.logging.log4j:log4j-core") &&
             str(vars, "atLeast").contains("2.0") && str(vars, "below").contains("2.17.1") &&
-            vars("version").exists(_.isNull) && int(vars, "first").contains(200) =>
+            vars("version").exists(_.isNull) && int(vars, "first").contains(200) &&
+            vars("excludeScopes")
+              .flatMap(_.asArray)
+              .exists(_.flatMap(_.asString) == Vector("TEST")) =>
         """{"packageDependents":{"nodes":[
-          |  {"repoOwner":"acme","repoName":"billing","commitSha":"h1","versions":["2.14.1","2.16.0"]}],
+          |  {"repoOwner":"acme","repoName":"billing","commitSha":"h1","resolved":[
+          |    {"version":"2.14.1","scope":"COMPILE"},{"version":"2.16.0","scope":null}]}],
           |  "repositoryCount":1,"repositoriesWithoutDependencyList":4}}""".stripMargin
     }
     AgentTools
       .instance(api, None)
-      .findDependents("org.apache.logging.log4j:log4j-core", 500, None, Some("2.0"), Some("2.17.1"))
+      .findDependents(
+        "org.apache.logging.log4j:log4j-core",
+        true,
+        500,
+        None,
+        Some("2.0"),
+        Some("2.17.1")
+      )
       .map { found =>
         expect.same(1, found.repositoryCount) and
           expect.same(4, found.unknownCount) and
           expect.same(
-            List(DependentInfo("acme/billing", "h1", List("2.14.1", "2.16.0"))),
+            List(
+              DependentInfo(
+                "acme/billing",
+                "h1",
+                List(ResolvedVersion("2.14.1", Some("compile")), ResolvedVersion("2.16.0", None))
+              )
+            ),
             found.dependents
           )
       }
@@ -347,7 +365,7 @@ object AgentToolsSuite extends SimpleIOSuite {
   test("find_dependents refuses a version and a range together") {
     AgentTools
       .instance(StubGraphQL(PartialFunction.empty), None)
-      .findDependents("g:a", 10, Some("1.0"), None, Some("2.0"))
+      .findDependents("g:a", false, 10, Some("1.0"), None, Some("2.0"))
       .attempt
       .map(result => expect(result.left.exists(_.isInstanceOf[ToolInputError])))
   }

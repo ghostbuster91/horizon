@@ -20,7 +20,7 @@ import zio.{Runtime, Task, Unsafe}
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{ApiHarness, Env}
 import horizon.db.{Sessions, SnapshotKind, Visibility}
-import horizon.ingest.{IngestWorker, PackageCoordinate}
+import horizon.ingest.{IngestWorker, ResolvedDependency}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.index.Fixtures
 
@@ -142,8 +142,12 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             gheToken = Some("ghp_ci"),
                             dependencies = Some(
                               Vector(
-                                PackageCoordinate("maven/org.slf4j/slf4j-api", "2.0.9"),
-                                PackageCoordinate(
+                                ResolvedDependency(
+                                  "maven/org.slf4j/slf4j-api",
+                                  "2.0.9",
+                                  Some(horizon.db.DependencyScope.Provided)
+                                ),
+                                ResolvedDependency(
                                   "maven/org.apache.logging.log4j/log4j-core",
                                   "2.14.1"
                                 )
@@ -174,14 +178,15 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         .query(text)
                                     )
                                   )
-                      dependencies <- resources.pool.use(
-                                        _.unique(
-                                          sql"""SELECT s.has_dependency_list, count(sd.package_id)
+                      dependencies <-
+                        resources.pool.use(
+                          _.unique(
+                            sql"""SELECT s.has_dependency_list, count(sd.package_id), string_agg(sd.scope, ',')
                                                   FROM snapshot s
                                                   LEFT JOIN snapshot_dependency sd ON sd.snapshot_id = s.id
-                                                 GROUP BY s.id""".query(bool *: int8)
-                                        )
-                                      )
+                                                 GROUP BY s.id""".query(bool *: int8 *: text.opt)
+                          )
+                        )
                       after  <- uploader.isIndexed(indexed(endpoint, bearerToken, commitSha))
                       tagged <- uploader.isIndexed(
                                   indexed(endpoint, bearerToken, commitSha)
@@ -217,7 +222,8 @@ object CliEndToEndSuite extends SimpleIOSuite {
           // Registered private; the upload recorded what GHE says, through `--ghe-token`.
           recorded == "internal",
           // ADR 0036: the list the CLI sent is the snapshot's.
-          dependencies == (true, 2L)
+          // The scope crosses the wire as the GraphQL enum's value.
+          dependencies == (true, 2L, Some("provided"))
         )
       }
     }

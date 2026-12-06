@@ -42,8 +42,8 @@ object ScipSymbol {
       descriptors: String
   ) extends ScipSymbol {
 
-    def coordinates: PackageCoordinates =
-      PackageCoordinates.classify(packageName, packageVersion)
+    def coordinates: ResolvedDependencys =
+      ResolvedDependencys.classify(packageName, packageVersion)
 
     /** True when the indexer could not attribute this symbol to a package (notes §8).
       *
@@ -53,7 +53,7 @@ object ScipSymbol {
       * link, whereas treating a repo-local symbol as joinable sends the user into another
       * team's service (spec §7, requirement 1). So the looser test is the safe one.
       */
-    def isSentinelPackage: Boolean = packageName == PackageCoordinates.SentinelName
+    def isSentinelPackage: Boolean = packageName == ResolvedDependencys.SentinelName
 
     def descriptorList: Either[ScipSymbolError, List[Descriptor]] =
       Descriptor.parseAll(descriptors)
@@ -120,7 +120,7 @@ object ScipSymbol {
   /** `readField` happily returns an empty string for two adjacent spaces — "the field
     * ends where it started" is a valid read, not a parse failure — so emptiness has to be
     * checked separately. Only `name` and `version` call this: they are the fields
-    * [[PackageCoordinates]] classifies, and nothing downstream can do anything sound with
+    * [[ResolvedDependencys]] classifies, and nothing downstream can do anything sound with
     * an empty one. `.` (the sentinel) is a real, non-empty string, so it passes through.
     */
   private def nonEmpty(text: String, field: String, value: String): Either[ScipSymbolError, Unit] =
