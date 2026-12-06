@@ -340,26 +340,34 @@ object SnapshotGcSuite extends SimpleIOSuite {
   }
 
   test("a stored text no document names is deleted after its grace period, a shared one kept") {
-    // ADR 0033: `shared` is in both snapshots, `dropped` only in the one GC drops, `fresh`
-    // only in the one it keeps.
+    // ADR 0033: `shared` is in both snapshots, `dropped` and `recentDropped` only in the
+    // one GC drops, and `fresh` only in the one it keeps. Leaving `recentDropped` inside
+    // the grace period verifies an unreferenced text is kept until its grace elapses.
     def doc(path: String, text: String): ScipDocument =
       ScipDocument(path, None, Vector.empty, Vector.empty, Some(text))
-    val shared  = doc("Shared.md", "in both\n")
-    val dropped = doc("Dropped.md", "only in the first\n")
-    val fresh   = doc("Fresh.md", "only in the second\n")
+    val shared        = doc("Shared.md", "in both\n")
+    val dropped       = doc("Dropped.md", "only in the first\n")
+    val recentDropped = doc("RecentDropped.md", "only in the first, claimed recently\n")
+    val fresh         = doc("Fresh.md", "only in the second\n")
     for {
       harness <- IngestHarness.create("gc_source_texts")
-      _       <- harness.ingest(IngestHarness.request(commitSha = "1" * 40), Vector(shared, dropped))
-      _       <- harness.ingest(IngestHarness.request(commitSha = "2" * 40), Vector(shared, fresh))
-      before  <- harness.objects.keys
-      // Claimed long ago, but for `fresh`'s, which shows the grace period still applies.
+      _       <-
+        harness.ingest(
+          IngestHarness.request(commitSha = "1" * 40),
+          Vector(shared, dropped, recentDropped)
+        )
+      _      <- harness.ingest(IngestHarness.request(commitSha = "2" * 40), Vector(shared, fresh))
+      before <- harness.objects.keys
+      // Backdate every row except `recentDropped` past the grace period so `shared` and
+      // `fresh` are kept only because documents still name them, `recentDropped` only
+      // because its grace period has not elapsed, and `dropped` is deleted.
       _ <- Sessions
              .single(harness.database.config)
              .use(
                _.execute(
                  sql"""UPDATE source_text SET last_used_at = now() - interval '2 days'
-                      WHERE uri NOT LIKE '%' || $text || '%'""".command
-               )(SourceText.factsOf("only in the second\n").gitBlobSha)
+                      WHERE git_blob_sha <> $text""".command
+               )(SourceText.factsOf("only in the first, claimed recently\n").gitBlobSha)
              )
       unused <-
         harness.count(
@@ -384,12 +392,13 @@ object SnapshotGcSuite extends SimpleIOSuite {
         unused == 0L,
         report.branchHeadDropped == 1,
         report.sourceTextsDeleted == 1,
-        before.count(_.startsWith(ObjectKeys.Repos)) == 3,
-        texts.size == 2,
+        before.count(_.startsWith(ObjectKeys.Repos)) == 4,
+        texts.size == 3,
         texts.exists(_.startsWith(shaPrefixOf(shared))),
+        texts.exists(_.startsWith(shaPrefixOf(recentDropped))),
         texts.exists(_.startsWith(shaPrefixOf(fresh))),
         !texts.exists(_.startsWith(shaPrefixOf(dropped))),
-        rows.size == 2,
+        rows.size == 3,
         rows.forall(uri => texts.exists(uri.endsWith))
       )
     }

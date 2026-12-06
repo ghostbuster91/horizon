@@ -37,7 +37,7 @@ CREATE TABLE source_text (
     UNIQUE (repo_id, git_blob_sha)
 );
 
-CREATE INDEX source_text_by_last_used ON source_text (last_used_at);
+CREATE INDEX source_text_by_last_used ON source_text (last_used_at, id);
 
 -- `source_uri` (V6) stays what the API reads: for a document written from now on it is the
 -- uri of its `source_text` row; for one written before, the per-snapshot object

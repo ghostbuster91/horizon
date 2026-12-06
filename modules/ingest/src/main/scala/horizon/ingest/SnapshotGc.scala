@@ -360,10 +360,10 @@ private object SnapshotGcStatements {
 
   /** Stored source texts (ADR 0033) no document names, unclaimed for the grace period.
     *
-    * The age is checked twice on purpose. A row ingest claims while this runs is locked by
-    * the claim's `UPDATE`; this `DELETE` waits for it and then re-checks its own `WHERE`
-    * against the claimed row, which only the outer condition is part of: the subquery's
-    * answer was taken before the claim. So a row claimed meanwhile is kept.
+    * `FOR UPDATE OF c SKIP LOCKED` skips rows a concurrent claim or another worker's GC
+    * pass already holds rather than blocking the batch, and ordering by `(last_used_at, id)`
+    * matches `source_text_by_last_used`. The outer `last_used_at` check still guards against
+    * a claim that committed right before `FOR UPDATE` acquired the row lock.
     */
   val deleteUnusedSourceTexts: Query[(Double, Int, Double), String] =
     sql"""DELETE FROM source_text st
@@ -372,8 +372,9 @@ private object SnapshotGcStatements {
                      FROM source_text c
                     WHERE c.last_used_at < now() - make_interval(secs => $float8)
                       AND NOT EXISTS (SELECT 1 FROM document d WHERE d.source_text_id = c.id)
-                    ORDER BY c.id
+                    ORDER BY c.last_used_at, c.id
                     LIMIT $int4
+                      FOR UPDATE OF c SKIP LOCKED
                  )
              AND st.last_used_at < now() - make_interval(secs => $float8)
        RETURNING st.uri""".query(text)

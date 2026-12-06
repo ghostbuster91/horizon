@@ -76,14 +76,16 @@ object Main extends IOApp {
                  report <- gc.runOnce
                  _      <-
                    IO.whenA(
-                     report.totalDroppedSnapshots > 0 || report.uploadsAbandoned > 0 ||
-                       report.oauthAttemptsDeleted > 0 || report.sessionsDeleted > 0
+                     report.totalDroppedSnapshots > 0 || report.sourceTextsDeleted > 0 ||
+                       report.uploadsAbandoned > 0 || report.oauthAttemptsDeleted > 0 ||
+                       report.sessionsDeleted > 0
                    ) {
                      logger.info(
                        s"GC sweep complete: idleRetired=${report.idleRetired} " +
                          s"branchHeads=${report.branchHeadDropped} " +
                          s"releases=${report.releaseDropped} failed=${report.failedDropped} " +
-                         s"blobs=${report.blobsDeleted} uploadsAbandoned=${report.uploadsAbandoned} " +
+                         s"blobs=${report.blobsDeleted} sourceTexts=${report.sourceTextsDeleted} " +
+                         s"uploadsAbandoned=${report.uploadsAbandoned} " +
                          s"oauthDeleted=${report.oauthAttemptsDeleted} sessionsDeleted=${report.sessionsDeleted}"
                      )
                    }
