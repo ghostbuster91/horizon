@@ -55,9 +55,9 @@ Log in once with `horizon login --url https://horizon.example.com`.
   directory it is in, with the cursor on the file. In a directory, `-` opens its parent
   with that directory expanded as it was, so going up from a file shows more and more of
   the repository around it. Only the files Horizon indexed are there: sources, mostly, not
-  the build files or the README. `mappings` renames the two keys, or leaves one unmapped
-  with `false` (`require("horizon").open_parent()` and `.open_entry()` are what they
-  call). Directory buffers have the filetype `horizon`.
+  the build files or the README. `mappings` renames the two keys, or leaves one (or both,
+  with `mappings = false`) unmapped (`require("horizon").open_parent()` and `.open_entry()`
+  are what they call). Directory buffers have the filetype `horizon`.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.

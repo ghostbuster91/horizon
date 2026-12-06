@@ -22,7 +22,8 @@ final case class HorizonUri(repo: RepoSlug, commitSha: String, path: String) {
   */
 final case class HorizonDirectory(repo: RepoSlug, commitSha: String, path: Option[String]) {
   def render: String =
-    HorizonUri.root(repo, commitSha) + path.fold("")(p => HorizonUri.encodePath(p) + "/")
+    HorizonUri.root(repo, commitSha) +
+      path.filter(_.nonEmpty).fold("")(p => HorizonUri.encodePath(p) + "/")
 }
 
 object HorizonDirectory {

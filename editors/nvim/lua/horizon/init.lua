@@ -117,13 +117,43 @@ local function start(bufnr)
   }, { bufnr = bufnr })
 end
 
+-- A directory's URI ends in a slash, `horizon://owner/name@sha/dir/`, and the repository
+-- root's is `horizon://owner/name@sha/`. A file's never ends in one.
+local function is_directory(uri)
+  return uri:sub(-1) == "/"
+end
+
+-- Server-rendered URIs lowercase the commit SHA; normalize before comparing against a
+-- buffer name the user may have opened with uppercase hex.
+local function canonical_uri(uri)
+  return (uri:gsub("^(horizon://[^/]+/[^/@]+@)([0-9a-fA-F]+)(/)", function(head, sha, slash)
+    return head .. sha:lower() .. slash
+  end, 1))
+end
+
+-- On Neovim 0.10 `vim.lsp.start` ignores `attach = false` and attaches to the directory
+-- buffer; detach it so tree renders do not send `didChange` and user `on_attach` skips it.
+local function on_attach_detached(client, bufnr)
+  if is_directory(vim.api.nvim_buf_get_name(bufnr)) then
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_valid(bufnr) and vim.lsp.buf_is_attached(bufnr, client.id) then
+        vim.lsp.buf_detach_client(bufnr, client.id)
+      end
+    end)
+    return
+  end
+  if config.on_attach then
+    config.on_attach(client, bufnr)
+  end
+end
+
 -- A client with no workspace, for reading a `horizon://` document when no client runs:
 -- that takes no checkout, as in `nvim horizon://owner/name@sha/path` from any directory.
 -- `read_remote` attaches it once the buffer has its text. Neovim 0.10 has no `attach` and
--- attaches now, which only opens the document on the server before its text is there.
+-- attaches now, which only opens a file on the server before its text is there.
 local function start_detached(bufnr)
   local id = launch(
-    { name = "horizon", cmd = config.cmd, on_attach = config.on_attach },
+    { name = "horizon", cmd = config.cmd, on_attach = on_attach_detached },
     { bufnr = bufnr, attach = false }
   )
   return id and vim.lsp.get_client_by_id(id) or nil
@@ -136,24 +166,18 @@ local function fail(uri, why)
   vim.notify("horizon: cannot open " .. uri .. ": " .. why, vim.log.levels.ERROR)
 end
 
--- A directory's URI ends in a slash, `horizon://owner/name@sha/dir/`, and the repository
--- root's is `horizon://owner/name@sha/`. A file's never ends in one.
-local function is_directory(uri)
-  return uri:sub(-1) == "/"
-end
-
 -- The directory a `horizon://` URI is in: a file's own, a directory's parent, and nil for
 -- the repository's root. Path segments are percent-encoded, so a slash always separates two.
 local function parent_of(uri)
   local parent = uri:gsub("[^/]+/?$", "")
-  if not parent:match("^horizon://[^/]+/[^/]+/") then
+  if parent == uri or not parent:match("^horizon://[^/]+/[^/]+/") then
     return nil
   end
   return parent
 end
 
 local function map(bufnr, key, action, desc)
-  if key then
+  if type(key) == "string" and key ~= "" then
     vim.keymap.set("n", key, action, { buffer = bufnr, silent = true, desc = desc })
   end
 end
@@ -213,20 +237,27 @@ end
 
 -- The line a node is drawn on, by its URI.
 local function row_of(tree, uri)
+  local wanted = canonical_uri(uri)
   for row, node in ipairs(tree.rows) do
-    if node.uri == uri then
+    if canonical_uri(node.uri) == wanted then
       return row
     end
   end
   return nil
 end
 
-local function put_cursor(bufnr, tree, uri)
+local function put_cursor(bufnr, tree, uri, win)
   local row = row_of(tree, uri)
-  if row then
-    for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-      vim.api.nvim_win_set_cursor(win, { row, tree.cols[row] })
-    end
+  if not row then
+    return
+  end
+  if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == bufnr then
+    vim.api.nvim_win_set_cursor(win, { row, tree.cols[row] })
+    return
+  end
+  local current = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_buf(current) == bufnr then
+    vim.api.nvim_win_set_cursor(current, { row, tree.cols[row] })
   end
 end
 
@@ -278,29 +309,37 @@ local came_from = {}
 
 -- Finishes `open_parent` in the directory buffer it opened. The directory that was left is
 -- shown expanded as it was, so going up widens the tree rather than starting it over, and
--- the cursor goes back on the entry it was on.
-local function arrive(bufnr)
+-- the cursor goes back on the entry it was on. Returns true when it rendered `bufnr`.
+local function arrive(bufnr, force_render)
   local uri = vim.api.nvim_buf_get_name(bufnr)
   local from, tree = came_from[uri], trees[bufnr]
   if not from or not tree then
-    return
+    return false
   end
   came_from[uri] = nil
+  local wanted = canonical_uri(from.uri)
+  local changed = false
   for _, node in ipairs(tree.nodes) do
-    if node.uri == from.uri and node.directory and from.nodes then
+    if canonical_uri(node.uri) == wanted and node.directory and from.nodes then
       node.children, node.expanded = from.nodes, true
+      changed = true
     end
   end
-  render(bufnr)
-  put_cursor(bufnr, tree, from.uri)
-  if from.focus then
-    put_cursor(bufnr, tree, from.focus)
+  local rendered = changed or force_render == true
+  if rendered then
+    render(bufnr)
   end
+  put_cursor(bufnr, tree, from.uri, from.win)
+  if from.focus then
+    put_cursor(bufnr, tree, from.focus, from.win)
+  end
+  return rendered
 end
 
 -- Opens the directory the current `horizon://` buffer is in, a directory's parent included.
 function M.open_parent()
   local bufnr = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
   local uri = vim.api.nvim_buf_get_name(bufnr)
   local parent = vim.startswith(uri, SCHEME) and parent_of(uri) or nil
   if not parent then
@@ -310,6 +349,7 @@ function M.open_parent()
   local focus = tree and tree.rows[vim.api.nvim_win_get_cursor(0)[1]]
   came_from[parent] = {
     uri = uri,
+    win = win,
     -- A copy: this buffer keeps its own tree, to come back to.
     nodes = tree and vim.deepcopy(tree.nodes) or nil,
     focus = focus and focus.uri or nil,
@@ -320,7 +360,7 @@ function M.open_parent()
     error(err)
   end
   -- A directory that was still loaded is not read again, so nothing else finishes this.
-  arrive(vim.api.nvim_get_current_buf())
+  arrive(vim.api.nvim_get_current_buf(), false)
 end
 
 -- Asks a Horizon client for a directory, starting one if none runs, without waiting for it.
@@ -404,14 +444,15 @@ end
 -- Puts a `horizon/listFiles` answer in the buffer, as a tree with nothing expanded yet.
 local function show_directory(bufnr, uri, _, result)
   trees[bufnr] = { nodes = nodes_of(result), rows = {}, cols = {}, pending = {} }
-  render(bufnr)
+  if not arrive(bufnr, true) then
+    render(bufnr)
+  end
   vim.bo[bufnr].filetype = "horizon"
   map(bufnr, config.mappings.open, M.open_entry, "horizon: open the file, or expand the directory")
   map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the parent directory")
   if #trees[bufnr].nodes == 0 then
     fail(uri, "Horizon has no indexed files there")
   end
-  arrive(bufnr)
 end
 
 -- Hands a server's answer for a buffer to `show`, or reports why there is none.

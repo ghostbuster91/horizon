@@ -39,6 +39,7 @@ object PureSuite extends FunSuite {
       HorizonDirectory.parse(dir.render).contains(dir),
       root.render == s"horizon://sbt/zinc@$sha/",
       HorizonDirectory.parse(root.render).contains(root),
+      HorizonDirectory(zinc, sha, Some("")).render == root.render,
       // Neither reads the other's: the slash is the whole difference.
       HorizonUri.parse(dir.render).isEmpty,
       HorizonDirectory.parse(s"horizon://sbt/zinc@$sha/internal/File.scala").isEmpty,
