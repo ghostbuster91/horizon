@@ -50,13 +50,15 @@ tracked file calls for it in advance.
    A document without a blob is answered from its definitions, and such a document has
    none, so the blob would say nothing. Most added files are of this kind.
 6. **Texts are stored once per repository and content.** The object is
-   `repos/<repo_id>/sources/<git_blob_sha>.zst`, recorded in a `source_text` row
+   `repos/<repo_id>/sources/<git_blob_sha>/<uuid>.zst`, recorded in a `source_text` row
    (`UNIQUE (repo_id, git_blob_sha)`). Each document names its row (`source_text_id`) and,
    as before, the object's uri (`source_uri`), which is still what the API reads.
-   Ingest claims the row (an upsert that also sets `last_used_at`), writes the object
-   only when the row is not yet `stored`, and then writes the document in its own
-   transaction. A repository's unchanged file is therefore neither compressed nor
-   written again.
+   Ingest claims the row (an upsert that also sets `last_used_at` and keeps the existing
+   row's `uri`), writes the object to the claimed row's key only when the row is not yet
+   `stored`, and then writes the document in its own transaction. A repository's unchanged
+   file is therefore neither compressed nor written again. The generation UUID gives each
+   row lifecycle a distinct object key so that deleting an old row's object cannot race
+   with a concurrent re-claim of the same content.
 7. **Per repository, not across repositories.** Sharing across repositories would save
    more (vendored and forked files), but whether a text is already stored would then tell
    an upload for one repository something about another's files. Per repository it never
@@ -75,8 +77,10 @@ tracked file calls for it in advance.
    - The foreign key turns the remaining case, a claim older than the grace period, into
      a failed document write that the job retries, never a document pointing at nothing.
    - Rows go before objects, because the reverse order could hand a concurrent claim a
-     `stored` row whose object is gone. The cost is that a failed object delete leaves an
-     unreferenced object behind, which is overwritten if that text is stored again.
+     `stored` row whose object is gone. Because each row lifecycle has its own generation
+     UUID in its object key, a concurrent claim after the row is deleted creates a new
+     row with a new key that the old row's delayed object delete cannot touch. The cost is
+     that a failed object delete leaves an unreferenced object behind.
 
 ## Consequences
 
@@ -85,8 +89,8 @@ tracked file calls for it in advance.
 - Storage grows per repository with the number of *distinct* texts it has ever had in
   a retained snapshot, not with the number of snapshots. A `release` costs only the
   texts no other retained snapshot shares.
-- Uploads grow by the repository's tracked text files (compressed on the wire as part of
-  the index), up to 1 MiB each. Every upload sends them again.
+- Uploads grow by the repository's tracked text files (as uncompressed protobuf documents
+  in the uploaded index), up to 1 MiB each. Every upload sends them again.
 - Snapshots ingested before this change keep their per-snapshot texts under
   `snapshots/<id>/sources/`, which their prefix delete removes as before. Their documents
   have no `source_text_id`. Nothing is migrated.

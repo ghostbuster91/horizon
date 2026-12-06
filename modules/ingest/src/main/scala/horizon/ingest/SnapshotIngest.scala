@@ -1,12 +1,13 @@
 package horizon.ingest
 
+import cats.effect.std.UUIDGen
 import cats.effect.{IO, Outcome, Resource}
 import cats.syntax.all.*
 import fs2.Stream
 import skunk.Session
 
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
-import horizon.objects.{ObjectKeys, ObjectStore}
+import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, PreparedSource, SourceText}
 import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
@@ -217,12 +218,23 @@ final class SnapshotIngest private (
       prepared: PreparedSource
   ): IO[SourceTextClaim] = {
     val sha = prepared.facts.gitBlobSha
-    val key = ObjectKeys.sourceText(repo.value, sha)
-    writer.claimSourceText(repo, sha, objects.uriOf(key).render).flatTap { claim =>
-      IO.unlessA(claim.stored)(
-        objects.put(key, prepared.compressed) >> writer.markSourceTextStored(claim.id)
-      )
-    }
+    for {
+      generation <- UUIDGen.randomUUID[IO]
+      candidate   = ObjectKeys.sourceText(repo.value, sha, generation)
+      claim      <- writer.claimSourceText(repo, sha, objects.uriOf(candidate).render)
+      _          <- IO.unlessA(claim.stored) {
+             for {
+               // Upload to the claimed row's own URI, not `candidate`: a racing
+               // worker that created the row won with its generation UUID, and
+               // every writer for that row must write to that key.
+               key <- IO.fromEither(
+                        ObjectUri.parse(claim.uri).bimap(ObjectStoreException(_), _.key)
+                      )
+               _ <- objects.put(key, prepared.compressed)
+               _ <- writer.markSourceTextStored(claim.id)
+             } yield ()
+           }
+    } yield claim
   }
 
   /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and

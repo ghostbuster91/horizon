@@ -195,9 +195,10 @@ object SnapshotGc {
       *
       * Not the other way around: between an object's delete and its row's, ingest could
       * claim the row, find it `stored` and name an object that is gone. Deleting the row
-      * first makes the next claim of that text a new row, whose object is written again.
-      * What this order can leave behind instead is an object whose row went when deleting
-      * it failed: unreferenced, and overwritten if its text is ever stored again.
+      * first makes the next claim of that text a new row with a fresh generation UUID in
+      * its object key ([[ObjectKeys.sourceText]]), so this pass's delayed `objects.delete`
+      * removes only the deleted row's object and can never clobber the new row's. What this
+      * order can leave behind instead is an unreferenced object if deleting it fails.
       */
     private def sweepSourceTexts(deletedSoFar: Int): IO[Int] = {
       val grace = secondsOf(policy.sourceTextGracePeriod)

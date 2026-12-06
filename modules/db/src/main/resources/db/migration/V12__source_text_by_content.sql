@@ -4,7 +4,10 @@
 -- ones, each snapshot would otherwise store its own copy of nearly the whole repository,
 -- and a `release` keeps its copy indefinitely. Consecutive snapshots of a repository share
 -- almost every file, so a text is stored once per repository and git blob id, at
--- `repos/<repo_id>/sources/<git_blob_sha>.zst`, and every document with that content points at it.
+-- `repos/<repo_id>/sources/<git_blob_sha>/<uuid>.zst`, and every document with that
+-- content points at it. The generation UUID gives each row lifecycle its own object key
+-- so a delayed GC object delete after the row is removed can never delete a re-claimed
+-- row's object.
 --
 -- Per repository, not across them: whether a text is already stored must not tell an
 -- upload for one repository anything about another's files, and per repository it never

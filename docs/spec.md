@@ -312,7 +312,7 @@ retention for its releases.
   prefix, so the expiring and permanent ones live under different prefixes: a rule whose
   prefix stops matching the keys does not fail, it just never fires.
 - **Source text in S3, one zstd object per repository and content**
-  (`repos/<repo_id>/sources/<git_blob_sha>.zst`, a `source_text` row, and
+  (`repos/<repo_id>/sources/<git_blob_sha>/<uuid>.zst`, a `source_text` row, and
   `document.source_text_id`/`source_uri`), for both snapshot kinds (ADR 0033).
   Indexes embed text only partially *(notes §4)*, so `horizon upload` fills in the rest
   from the CI checkout before uploading (ADR 0014). It also adds every other file git

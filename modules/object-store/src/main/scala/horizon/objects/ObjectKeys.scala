@@ -67,9 +67,15 @@ object ObjectKeys {
     * it, from whichever snapshot. Not under a snapshot's prefix, so a snapshot's prefix
     * delete leaves it; `SnapshotGc` deletes it once its `source_text` row names it no more.
     *
+    * `generation` distinguishes one `source_text` row's lifecycle from a later row for the
+    * same `(repoId, gitBlobSha)`: after GC deletes an unused row and before it deletes that
+    * row's object, a concurrent ingest claiming the same text inserts a new row with a
+    * fresh generation, so GC's delayed object delete can never remove the newly written
+    * object.
+    *
     * Snapshots ingested before ADR 0033 have theirs at `snapshots/<id>/sources/<path>.zst`,
     * which their prefix delete still removes.
     */
-  def sourceText(repoId: Long, gitBlobSha: String): String =
-    s"$Repos$repoId/sources/$gitBlobSha.zst"
+  def sourceText(repoId: Long, gitBlobSha: String, generation: UUID): String =
+    s"$Repos$repoId/sources/$gitBlobSha/$generation.zst"
 }

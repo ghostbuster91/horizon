@@ -149,14 +149,14 @@ object S3ObjectStoreSuite extends IOSuite {
 
   test("deleting keys deletes exactly those, in batches, and a missing key is no error") { stored =>
     // deleteBatchSize = 3 in `withBatching` below: seven keys take three requests.
-    val doomed   = (1 to 7).toList.map(n => ObjectKeys.sourceText(20L, f"$n%040x"))
-    val survivor = ObjectKeys.sourceText(20L, "f" * 40)
+    val doomed   = (1 to 7).toList.map(n => ObjectKeys.sourceText(20L, f"$n%040x", UUID.randomUUID()))
+    val survivor = ObjectKeys.sourceText(20L, "f" * 40, UUID.randomUUID())
     for {
       _       <- (survivor :: doomed).traverse_(key => stored.store.put(key, ByteVector(1)))
       deleted <-
         S3ObjectStore
           .withBatching(stored.config, listPageSize = 2, deleteBatchSize = 3)
-          .use(_.delete(doomed :+ ObjectKeys.sourceText(20L, "0" * 40)))
+          .use(_.delete(doomed :+ ObjectKeys.sourceText(20L, "0" * 40, UUID.randomUUID())))
       gone <- doomed.traverse(stored.store.stat)
       kept <- stored.store.stat(survivor)
     } yield expect(deleted >= 7)
@@ -257,7 +257,7 @@ object S3ObjectStoreSuite extends IOSuite {
   }
 
   test("get refuses an object larger than maxGetBytes without reading it whole") { stored =>
-    val key = ObjectKeys.sourceText(99L, "a" * 40)
+    val key = ObjectKeys.sourceText(99L, "a" * 40, UUID.randomUUID())
     for {
       uri <- stored.store.put(key, ByteVector.fill(200)(0x41.toByte))
       res <-

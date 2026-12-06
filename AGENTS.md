@@ -219,7 +219,7 @@ millions of individually-uninteresting rows:
   Fetched only when a file is opened. Definitions stay fully precise in Postgres (at most
   one per symbol, so it's cheap). A document with no occurrences has no blob.
 - **Source texts, in object storage, once per repository and content** (ADR 0033):
-  `repos/<repo_id>/sources/<git_blob_sha>.zst`, one `source_text` row each, named by every
+  `repos/<repo_id>/sources/<git_blob_sha>/<uuid>.zst`, one `source_text` row each, named by every
   document with that text in any of the repository's snapshots. Not under a snapshot's
   prefix: `SnapshotGc` deletes one once no document names it and its grace period has
   passed. Ingest claims the row before writing the object, and both before the document,

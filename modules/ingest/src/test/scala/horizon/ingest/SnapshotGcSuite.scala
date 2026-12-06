@@ -9,7 +9,7 @@ import skunk.implicits.*
 import weaver.SimpleIOSuite
 
 import horizon.db.*
-import horizon.objects.{ObjectKeys, RawUploadRetention}
+import horizon.objects.{ObjectKeys, ObjectUri, RawUploadRetention}
 import horizon.occurrence.SourceText
 import horizon.scip.index.{ScipDocument, ScipOccurrence, ScipRange}
 
@@ -377,19 +377,53 @@ object SnapshotGcSuite extends SimpleIOSuite {
       after <- harness.objects.keys
       rows  <- harness.query(sql"SELECT uri FROM source_text ORDER BY id".query(text))
     } yield {
-      def keyOf(document: ScipDocument): String =
-        ObjectKeys.sourceText(1L, SourceText.factsOf(document.text.getOrElse("")).gitBlobSha)
+      def shaPrefixOf(document: ScipDocument): String =
+        s"${ObjectKeys.Repos}1/sources/${SourceText.factsOf(document.text.getOrElse("")).gitBlobSha}/"
       val texts = after.filter(_.startsWith(ObjectKeys.Repos))
       expect.all(
         unused == 0L,
         report.branchHeadDropped == 1,
         report.sourceTextsDeleted == 1,
         before.count(_.startsWith(ObjectKeys.Repos)) == 3,
-        texts.toSet == Set(keyOf(shared), keyOf(fresh)),
+        texts.size == 2,
+        texts.exists(_.startsWith(shaPrefixOf(shared))),
+        texts.exists(_.startsWith(shaPrefixOf(fresh))),
+        !texts.exists(_.startsWith(shaPrefixOf(dropped))),
         rows.size == 2,
         rows.forall(uri => texts.exists(uri.endsWith))
       )
     }
+  }
+
+  test(
+    "re-ingesting a text after GC deletes its row uses a new object key so GC's delayed object delete leaves it intact"
+  ) {
+    val doc = ScipDocument("Reuse.md", None, Vector.empty, Vector.empty, Some("reused content\n"))
+    for {
+      harness <- IngestHarness.create("gc_source_text_aba")
+      _       <- harness.ingest(IngestHarness.request(commitSha = "1" * 40), Vector(doc))
+      oldUri  <- harness.one(sql"SELECT uri FROM source_text".query(text))
+      oldKey   = ObjectUri.parse(oldUri).fold(err => unexpected(err.message), _.key)
+      // Simulate GC having dropped the snapshot and committed DELETE FROM source_text,
+      // before its `objects.delete(List(oldKey))` call executes.
+      _ <- Sessions.single(harness.database.config).use { session =>
+             session.execute(sql"DELETE FROM snapshot".command) *>
+               session.execute(sql"DELETE FROM source_text".command)
+           }
+      // Concurrent ingest re-claims and re-uploads the exact same content.
+      _      <- harness.ingest(IngestHarness.request(commitSha = "2" * 40), Vector(doc))
+      newUri <- harness.one(sql"SELECT uri FROM source_text".query(text))
+      newKey  = ObjectUri.parse(newUri).fold(err => unexpected(err.message), _.key)
+      // Now GC's delayed S3 delete for the old row runs.
+      _       <- harness.objects.delete(List(oldKey))
+      oldStat <- harness.objects.stat(oldKey)
+      bytes   <-
+        harness.objects.get(ObjectUri.parse(newUri).fold(err => unexpected(err.message), identity))
+    } yield expect.all(
+      oldKey != newKey,
+      oldStat.isEmpty,
+      SourceText.decode(bytes) == Right("reused content\n")
+    )
   }
 
   test("GC marks expired uploads abandoned and prunes expired oauth attempts and old sessions") {
