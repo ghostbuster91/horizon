@@ -56,16 +56,26 @@ given resolvedVersionSchema: Schema[ViewerContext, ResolvedVersion]             
 given packageDependentSchema: Schema[ViewerContext, PackageDependent]                     = Schema.gen
 given packageDependentConnectionSchema: Schema[ViewerContext, PackageDependentConnection] =
   Schema.gen
-given pageInfoSchema: Schema[ViewerContext, PageInfo]                             = Schema.gen
-given packageInputSchema: Schema[ViewerContext, PackageInput]                     = Schema.gen
-given repoInputSchema: Schema[ViewerContext, RepoInput]                           = Schema.gen
-given repositoryRefInputSchema: Schema[ViewerContext, RepositoryRefInput]         = Schema.gen
-given createIndexUploadInputSchema: Schema[ViewerContext, CreateIndexUploadInput] = Schema.gen
-given isIndexedInputSchema: Schema[ViewerContext, IsIndexedInput]                 = Schema.gen
-given indexUploadSchema: Schema[ViewerContext, IndexUpload]                       = Schema.gen
-given symbolSchema: Schema[ViewerContext, Symbol]                                 = Schema.gen
-given documentSchema: Schema[ViewerContext, Document]                             = Schema.gen
-given occurrenceSchema: Schema[ViewerContext, Occurrence]                         = Schema.gen
-given snapshotSchema: Schema[ViewerContext, Snapshot]                             = Schema.gen
-given repositorySchema: Schema[ViewerContext, Repository]                         = Schema.gen
-given ingestJobSchema: Schema[ViewerContext, IngestJob]                           = Schema.gen
+given pageInfoSchema: Schema[ViewerContext, PageInfo]                                 = Schema.gen
+given packageInputSchema: Schema[ViewerContext, PackageInput]                         = Schema.gen
+given repoInputSchema: Schema[ViewerContext, RepoInput]                               = Schema.gen
+given repositoryRefInputSchema: Schema[ViewerContext, RepositoryRefInput]             = Schema.gen
+given createIndexUploadInputSchema: Schema[ViewerContext, CreateIndexUploadInput]     = Schema.gen
+given isIndexedInputSchema: Schema[ViewerContext, IsIndexedInput]                     = Schema.gen
+given indexUploadSchema: Schema[ViewerContext, IndexUpload]                           = Schema.gen
+given symbolSchema: Schema[ViewerContext, Symbol]                                     = Schema.gen
+given documentSchema: Schema[ViewerContext, Document]                                 = Schema.gen
+given occurrenceSchema: Schema[ViewerContext, Occurrence]                             = Schema.gen
+given snapshotSchema: Schema[ViewerContext, Snapshot]                                 = Schema.gen
+given repositorySchema: Schema[ViewerContext, Repository]                             = Schema.gen
+given ingestJobSchema: Schema[ViewerContext, IngestJob]                               = Schema.gen
+given unindexedArtifactVersionSchema: Schema[ViewerContext, UnindexedArtifactVersion] =
+  Schema.gen
+given unindexedArtifactSchema: Schema[ViewerContext, UnindexedArtifact]                           = Schema.gen
+given approvedArtifactSchema: Schema[ViewerContext, ApprovedArtifact]                             = Schema.gen
+given artifactIndexClaimSchema: Schema[ViewerContext, ArtifactIndexClaim]                         = Schema.gen
+given artifactIndexUploadedSchema: Schema[ViewerContext, ArtifactIndexUploaded]                   = Schema.gen
+given createArtifactIndexUploadInputSchema: Schema[ViewerContext, CreateArtifactIndexUploadInput] =
+  Schema.gen
+given artifactIndexFailureInputSchema: Schema[ViewerContext, ArtifactIndexFailureInput] =
+  Schema.gen

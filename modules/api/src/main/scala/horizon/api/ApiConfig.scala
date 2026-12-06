@@ -39,7 +39,11 @@ final case class ApiConfig(
     /** Horizon's own two GHE Apps (ADR 0029). Without them no repository uploads for
       * another.
       */
-    syncApps: Option[SyncApps]
+    syncApps: Option[SyncApps],
+    /** `HORIZON_ADMIN_LOGINS`: the GHE logins that may approve libraries for indexing
+      * (ADR 0037), comma-separated. Lower-cased here, as GHE compares logins.
+      */
+    adminLogins: Set[String]
 )
 
 object ApiConfig {
@@ -167,6 +171,9 @@ object ApiConfig {
       positiveInt("HORIZON_ADHOC_RATE_LIMIT_BURST", AdHocRateLimiter.DefaultBurst),
       env("HORIZON_INSECURE_COOKIES").as[Boolean].default(false),
       gheWebhookSecret,
-      syncApps
+      syncApps,
+      env("HORIZON_ADMIN_LOGINS")
+        .default("")
+        .map(_.split(',').map(_.trim.toLowerCase).filter(_.nonEmpty).toSet)
     ).parMapN(ApiConfig.apply)
 }

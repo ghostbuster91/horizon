@@ -30,7 +30,13 @@ final case class Query(
       PackageDependentConnection
     ],
     ingestJob: IngestJobArgs => ZQuery[ViewerContext, Throwable, Option[IngestJob]],
-    isIndexed: IsIndexedArgs => ZQuery[ViewerContext, Throwable, Boolean]
+    isIndexed: IsIndexedArgs => ZQuery[ViewerContext, Throwable, Boolean],
+    unindexedArtifacts: UnindexedArtifactsArgs => ZQuery[
+      ViewerContext,
+      Throwable,
+      List[UnindexedArtifact]
+    ],
+    approvedArtifacts: ZQuery[ViewerContext, Throwable, List[ApprovedArtifact]]
 )
 
 /** Spec §6's ingest control plane mutations — the only two fields in this schema that
@@ -39,7 +45,24 @@ final case class Query(
   */
 final case class Mutation(
     createIndexUpload: CreateIndexUploadArgs => ZQuery[ViewerContext, Throwable, IndexUpload],
-    finalizeIndexUpload: FinalizeIndexUploadArgs => ZQuery[ViewerContext, Throwable, IngestJob]
+    finalizeIndexUpload: FinalizeIndexUploadArgs => ZQuery[ViewerContext, Throwable, IngestJob],
+    // An admin's (ADR 0037).
+    approveArtifact: ArtifactArgs => ZQuery[ViewerContext, Throwable, Boolean],
+    revokeArtifactApproval: ArtifactArgs => ZQuery[ViewerContext, Throwable, Boolean],
+    retryArtifactIndex: ArtifactVersionArgs => ZQuery[ViewerContext, Throwable, Boolean],
+    // An artifact indexer's.
+    claimArtifactIndex: ZQuery[ViewerContext, Throwable, Option[ArtifactIndexClaim]],
+    createArtifactIndexUpload: CreateArtifactIndexUploadArgs => ZQuery[
+      ViewerContext,
+      Throwable,
+      IndexUpload
+    ],
+    finalizeArtifactIndexUpload: FinalizeArtifactIndexUploadArgs => ZQuery[
+      ViewerContext,
+      Throwable,
+      ArtifactIndexUploaded
+    ],
+    failArtifactIndex: FailArtifactIndexArgs => ZQuery[ViewerContext, Throwable, Boolean]
 )
 
 object Roots {
@@ -54,13 +77,22 @@ object Roots {
       unprovidedPackages = args => PackageResolver.unprovidedPackages(args, env),
       packageDependents = args => DependentsResolver.packageDependents(args, env),
       ingestJob = args => IngestResolver.ingestJob(args, env),
-      isIndexed = args => IngestResolver.isIndexed(args, env)
+      isIndexed = args => IngestResolver.isIndexed(args, env),
+      unindexedArtifacts = args => ArtifactResolver.unindexed(args, env),
+      approvedArtifacts = ArtifactResolver.approved(env)
     )
 
   def mutation(env: Env): Mutation =
     Mutation(
       createIndexUpload = args => IngestResolver.createIndexUpload(args, env),
-      finalizeIndexUpload = args => IngestResolver.finalizeIndexUpload(args, env)
+      finalizeIndexUpload = args => IngestResolver.finalizeIndexUpload(args, env),
+      approveArtifact = args => ArtifactResolver.approve(args, env),
+      revokeArtifactApproval = args => ArtifactResolver.revoke(args, env),
+      retryArtifactIndex = args => ArtifactResolver.retry(args, env),
+      claimArtifactIndex = ArtifactResolver.claim(env),
+      createArtifactIndexUpload = args => ArtifactResolver.createUpload(args, env),
+      finalizeArtifactIndexUpload = args => ArtifactResolver.finalizeUpload(args, env),
+      failArtifactIndex = args => ArtifactResolver.fail(args, env)
     )
 
   private def viewerQuery: ZQuery[ViewerContext, Throwable, User] =

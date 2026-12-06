@@ -29,6 +29,10 @@ API.
 - **An onboarding queue.** Horizon lists the packages that indexed repositories depend
   on but that no indexed repository provides, ranked by how many repositories consume
   them. That is the list of repositories to onboard next.
+- **Libraries nobody uploads, indexed from Maven.** An admin approves a library from that
+  queue, and `horizon indexer` indexes each version in use from what it published: Java
+  from its sources jar, Scala 3 from the TASTy in its jar. See
+  [Third-party libraries](#3-third-party-libraries).
 - **Three ways to use it:**
   - `horizon lsp`, a language server that runs next to Metals or jdtls in your editor.
   - `horizon mcp`, an MCP server for Claude Code and other coding agents.
@@ -63,7 +67,9 @@ other repositories linking into it.
 ### 1. Run the server
 
 Horizon is one binary with two server roles. Both need PostgreSQL 16 and an
-S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state.
+S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state. (A third role,
+`horizon indexer`, is optional and needs neither: see
+[Third-party libraries](#3-third-party-libraries).)
 
 ```sh
 horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
@@ -287,7 +293,52 @@ can upload any repository of the organization, so protect that branch. Its uploa
 never treated as from a protected ref, so they do not replace what a repository's own
 protected `main` indexed, unless they name a tag (ADR 0026, 0029).
 
-### 3. In your editor
+### 3. Third-party libraries
+
+A jump into a library ends where the index ends. For a library whose repository will
+never upload (a third-party one), Horizon can index what it published to a Maven
+repository instead ([ADR 0037](docs/adr/0037-maven-artifacts-indexed-from-what-they-published.md)).
+
+1. **Name the admins.** Set `HORIZON_ADMIN_LOGINS` on the `api` to a comma-separated list
+   of GHE logins.
+2. **Approve libraries**, signed in as one of them, in GraphiQL:
+
+   ```graphql
+   { unindexedArtifacts(first: 50) {        # used by indexed code, provided by nothing
+       groupId artifactId approved consumerRepos
+       versions { version state detail } } }
+
+   mutation { approveArtifact(groupId: "com.google.guava", artifactId: "guava") }
+   ```
+
+   An approval is for the artifact: every version in use now, and every version your code
+   moves to later. `revokeArtifactApproval` withdraws it, and `retryArtifactIndex` tries a
+   version that failed again. The list covers every repository, private ones included, so
+   an admin sees which libraries each uses.
+3. **Run an indexer** wherever there is a JDK, scip-java, and a way to Maven Central. It
+   needs nothing of Horizon's but a token:
+
+   ```sh
+   horizon token issue --name indexer --artifacts          # prints HORIZON_INDEXER_TOKEN
+   HORIZON_INDEXER_TOKEN=… JAVA_HOME=… horizon indexer --url https://horizon.example.com
+   ```
+
+   It asks for work every `--poll-interval` (30s), or with `--once` stops when there is
+   none, which suits a scheduled job. Several can run at once.
+
+Each library becomes a repository named `maven:<group>/<artifact>` that every signed-in
+person can read, with one release per version (`revision: "33.0.0-jre"`). A version is
+dropped again when nothing indexed depends on it.
+
+- **Java** artifacts are compiled from their sources jar; files that do not compile are
+  left out. **Scala 3** artifacts are read from their TASTy, nothing is compiled.
+  **Scala 2** artifacts, artifacts with no sources jar, and the JDK show as `UNSUPPORTED`.
+- **The indexer reads Maven Central and nothing else** unless you pass `--repository`.
+  The queue also lists your own libraries whose repositories are not indexed yet. Do not
+  point the indexer at a repository that serves those unless you mean every signed-in
+  person to read them: index their repositories instead.
+
+### 4. In your editor
 
 `horizon lsp` is a language server that runs *next to* your language's own server
 (Metals, jdtls) and adds what that server can't see: other repositories
@@ -315,7 +366,7 @@ Other editors need a small handler for the `horizon:` scheme, which uses the cus
 `horizon/readFile` request, and `horizon/listFiles` for a URI ending in a slash: a
 directory of that commit, which is how the Neovim plugin browses from an open file.
 
-### 4. For coding agents
+### 5. For coding agents
 
 `horizon mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout. It
 gives Claude Code, or any other MCP client, the same cross-repository index as tools
@@ -378,7 +429,7 @@ Symbols are SCIP symbol strings, and lines and columns are 1-based. The tools ar
 in [`horizon-tools.smithy`](modules/mcp/src/main/smithy/horizon-tools.smithy). Their doc
 comments there are the descriptions the model reads.
 
-### 5. In the browser
+### 6. In the browser
 
 A Chrome/Firefox extension makes GHE's file view navigable from the same index
 ([ADR 0035](docs/adr/0035-browser-extension-for-ghe-file-views.md)). Hover a token for its
@@ -396,7 +447,7 @@ Horizon's and GHE's addresses, grant access to those two sites, and sign in. Tha
 same device flow `horizon login` uses, so GHE's OAuth app needs device flow enabled. The
 session is kept in the extension, and GHE pages never see it.
 
-### 6. The GraphQL API
+### 7. The GraphQL API
 
 `/api/graphql` serves navigation (repositories, snapshots, file trees and text,
 occurrences, definition/references/implementations/hover by position, symbol search,
@@ -491,6 +542,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_S3_PROVISION_BUCKET` | `worker` | `true`: create the bucket and its lifecycle rule at startup |
 | `HORIZON_HTTP_PORT`, `HORIZON_CORS_ALLOWED_ORIGINS`, `HORIZON_INSECURE_COOKIES` | `api` | `8080`, empty (disabled), `false` |
 | `HORIZON_ADHOC_RATE_LIMIT_PER_MINUTE`, `HORIZON_ADHOC_RATE_LIMIT_BURST` | `api` | `60`, `20` |
+| `HORIZON_ADMIN_LOGINS` | `api` | empty: nobody. The GHE logins, comma-separated, that may approve [third-party libraries](#3-third-party-libraries) for indexing and see which libraries every repository uses |
 | `HORIZON_GHE_HOST`, `HORIZON_GHE_OAUTH_*` | `api` | required |
 | `HORIZON_SESSION_CIPHER_KMS_KEY_ID`, `HORIZON_SESSION_CIPHER_KMS_REGION` | `api`, `session-key` | the AWS KMS key (id, ARN or alias) that wraps the session cipher's keys; the region defaults to the instance's. See [Session cipher keys](#session-cipher-keys) |
 | `HORIZON_SESSION_CIPHER_KEY` | `api`, `session-key` | without KMS: the master key itself, base64 of 32 bytes (`openssl rand -base64 32`). Exactly one of this and the KMS key is required |
@@ -505,7 +557,8 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
 | `HORIZON_GC_SOURCE_TEXT_GRACE_PERIOD` | `worker` | `24h`. How long a stored file text no snapshot uses any more is kept before it is deleted. Texts are stored once per repository and content ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)) |
-| `HORIZON_URL` | `upload`, `indexed`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
+| `HORIZON_URL` | `upload`, `indexed`, `indexer`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
+| `HORIZON_INDEXER_TOKEN`, `JAVA_HOME` | `indexer` | required: the token from `horizon token issue --artifacts`, and a JDK (for `javac`). `scip-java` is found on `PATH`, or named with `--scip-java` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 | `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, and an ingest job's `job_id`, `upload_id`, `repo` and `commit` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
 | `HORIZON_OTEL_ENABLED` | `api`, `worker` | `false`. `true` sends traces and metrics through the OpenTelemetry SDK, configured by the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, ...). It exports OTLP over `http/protobuf`, the only protocol it ships a sender for. The service name is `horizon-api` or `horizon-worker` unless `OTEL_SERVICE_NAME` says otherwise |
@@ -727,7 +780,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | `modules/api` | Caliban GraphQL API with ZQuery batching, depth/field/cost limits, persisted queries, per-user ad-hoc rate limiting, CORS, the editor device-flow login, and `/healthz` / `/readyz` probes *(spec §6)* |
 | `modules/lsp` | The language server: cross-repository navigation over the GraphQL API, next to the language's own server, with the LSP model from lsp-smithy *(ADR 0010, 0012)* |
 | `modules/mcp` | The MCP server: the same navigation as tools for coding agents, defined in Smithy *(ADR 0011)* |
-| `modules/cli` | The single `horizon` binary (`api`, `worker`, `upload`, `repo register`, `token issue\|list\|revoke`, `session-key rotate\|list\|retire`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
+| `modules/cli` | The single `horizon` binary (`api`, `worker`, `indexer`, `upload`, `repo register`, `token issue\|list\|revoke`, `session-key rotate\|list\|retire`, `login`, `logout`, `lsp`, `mcp`) *(spec §4, §5, §6)* |
 
 ## Documents
 

@@ -49,6 +49,8 @@ object Main
     case CliCommand.Indexed(options)                     => runIndexed(options)
     case CliCommand.RegisterRepo(opts)                   => runRegisterRepo(opts)
     case CliCommand.IssueToken(options)                  => runIssueToken(options)
+    case CliCommand.IssueArtifactToken(name, expiresIn)  => runIssueArtifactToken(name, expiresIn)
+    case CliCommand.Indexer(options)                     => runIndexer(options)
     case CliCommand.ListTokens                           => runListTokens
     case CliCommand.RevokeToken(id)                      => runRevokeToken(id)
     case CliCommand.RotateSessionKey                     => SessionKeyCommands.rotate
@@ -257,6 +259,52 @@ object Main
              "Store this token securely now — it is hashed at rest and cannot be recovered later."
            )
     } yield ExitCode.Success
+
+  private def runIssueArtifactToken(
+      name: String,
+      expiresIn: Option[scala.concurrent.duration.FiniteDuration]
+  ): IO[ExitCode] =
+    for {
+      dbConfig <- AdminDbConfig.fromEnv.load[IO]
+      issued   <- Sessions.single(dbConfig).use { session =>
+                  AdminSql.sql(session).issueArtifactToken(name, expiresIn)
+                }
+      (id, secret) = issued
+      _           <- Console[IO].println(s"Issued artifact indexer token id=${id.value} name=$name")
+      _           <- Console[IO].println(s"HORIZON_INDEXER_TOKEN=$secret")
+      _           <- Console[IO].errorln(
+             "Store this token securely now — it is hashed at rest and cannot be recovered later."
+           )
+    } yield ExitCode.Success
+
+  /** The artifact indexer role (ADR 0037). It finds scip-java and a JDK before it asks for
+    * work, so that one that cannot index says so here and takes no job.
+    */
+  private def runIndexer(options: IndexerOptions): IO[ExitCode] =
+    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
+      for {
+        tools  <- ArtifactIndexBuilder.locate(options.scipJava, options.scipJavaLib, sys.env)
+        indexer = ArtifactIndexer.instance(
+                    ArtifactIndexerApi.instance(
+                      httpClient,
+                      UploadClient.graphqlEndpoint(options.url),
+                      options.token
+                    ),
+                    ArtifactSource.coursier(options.repositories.toList),
+                    ArtifactIndexBuilder.instance(tools, options.buildTimeout)
+                  )
+        _ <- Console[IO].println(
+               s"artifact indexer: scip-java at ${tools.scipJava}, JDK at ${tools.javaHome}, " +
+                 s"fetching from ${options.repositories.toList.mkString(", ")}"
+             )
+        exit <-
+          if options.once then
+            indexer.drain
+              .flatMap(taken => Console[IO].println(s"$taken job(s) taken"))
+              .as(ExitCode.Success)
+          else indexer.forever(options.pollInterval)
+      } yield exit
+    }
 
   private val runListTokens: IO[ExitCode] =
     for {

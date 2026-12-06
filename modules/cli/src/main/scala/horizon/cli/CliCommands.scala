@@ -34,6 +34,7 @@ enum CliCommand {
   case Indexed(options: IndexedOptions)
   case RegisterRepo(options: RegisterRepoOptions)
   case IssueToken(options: IssueTokenOptions)
+  case IssueArtifactToken(name: String, expiresIn: Option[FiniteDuration])
   case ListTokens
   case RevokeToken(id: UploadTokenId)
   case RotateSessionKey
@@ -43,6 +44,9 @@ enum CliCommand {
   case Logout(url: Uri)
   case Lsp(url: Option[Uri])
   case Mcp(url: Option[Uri])
+
+  /** The artifact indexer role (ADR 0037). */
+  case Indexer(options: IndexerOptions)
 
   /** One MCP tool call from the command line (`horizon mcp <tool> ...`), arguments as the
     * tool's input schema shapes them. `jsonl` names the result's list member to print one
@@ -126,6 +130,18 @@ final case class IndexedOptions(
 final case class RegisterRepoOptions(
     repo: RepoSlug,
     defaultBranch: String
+)
+
+/** `horizon indexer`. `repositories` are the only Maven repositories it fetches from. */
+final case class IndexerOptions(
+    url: Uri,
+    token: String,
+    repositories: NonEmptyList[String],
+    scipJava: Option[Path],
+    scipJavaLib: Option[Path],
+    pollInterval: FiniteDuration,
+    buildTimeout: FiniteDuration,
+    once: Boolean
 )
 
 final case class IssueTokenOptions(
@@ -462,20 +478,45 @@ object CliCommands {
 
   private val tokenCmd: Opts[CliCommand] =
     Opts.subcommand("token", "Manage fallback scoped CI upload tokens in Postgres.") {
-      val issue = Opts.subcommand("issue", "Issue a new upload token scoped to one or more repos.") {
+      val issue = Opts.subcommand(
+        "issue",
+        "Issue a new upload token: scoped to one or more repos, or, with --artifacts, an " +
+          "artifact indexer's."
+      ) {
         (
           Opts.option[String]("name", short = "n", help = "Human-readable token label."),
-          Opts.options[RepoSlug](
-            "repo",
-            short = "r",
-            help = "Repository in org/name format (repeatable)."
-          ),
+          Opts
+            .options[RepoSlug](
+              "repo",
+              short = "r",
+              help = "Repository in org/name format (repeatable)."
+            )
+            .orEmpty,
+          Opts
+            .flag(
+              "artifacts",
+              help = "An artifact indexer's token (`horizon indexer`): it claims the Maven " +
+                "artifacts an admin approved and uploads their indexes, and nothing else."
+            )
+            .orFalse,
           Opts
             .option[FiniteDuration]("expires-in", help = "Optional lifetime (e.g. 90d, 24h).")
             .orNone
-        ).mapN((name, repos, expiresIn) =>
-          CliCommand.IssueToken(IssueTokenOptions(name, repos, expiresIn))
-        )
+        ).tupled.mapValidated {
+          case (name, Nil, true, expiresIn) =>
+            Validated.validNel(CliCommand.IssueArtifactToken(name, expiresIn))
+          case (name, first :: rest, false, expiresIn) =>
+            Validated.validNel(
+              CliCommand.IssueToken(IssueTokenOptions(name, NonEmptyList(first, rest), expiresIn))
+            )
+          case (_, Nil, false, _) =>
+            Validated.invalidNel("Give the token its repositories (--repo), or --artifacts.")
+          case (_, _, true, _) =>
+            Validated.invalidNel(
+              "--artifacts and --repo do not go together: an artifact indexer's token is " +
+                "bound to no repository."
+            )
+        }
       }
       val list = Opts.subcommand("list", "List all upload tokens (secrets are never displayed).")(
         Opts(CliCommand.ListTokens)
@@ -486,6 +527,53 @@ object CliCommands {
           .map(id => CliCommand.RevokeToken(UploadTokenId(id)))
       }
       issue.orElse(list).orElse(revoke)
+    }
+
+  private val indexerCmd: Opts[CliCommand] =
+    Opts.subcommand(
+      "indexer",
+      "Run the artifact indexer role: index the Maven artifacts an admin approved, from " +
+        "what they published, and upload the indexes. Needs scip-java and a JDK."
+    ) {
+      (
+        uploadUrl,
+        Opts
+          .option[String](
+            "token",
+            help = "The indexer's token, from `horizon token issue --artifacts`."
+          )
+          .orElse(Opts.env[String]("HORIZON_INDEXER_TOKEN", help = "The indexer's token.")),
+        Opts
+          .options[String](
+            "repository",
+            help = "A Maven repository to fetch from (repeatable). Only these are read, and " +
+              "what is fetched becomes readable by every signed-in person, so name one that " +
+              s"serves private libraries only on purpose. Default: ${ArtifactSource.MavenCentral}."
+          )
+          .withDefault(NonEmptyList.one(ArtifactSource.MavenCentral)),
+        Opts.option[Path]("scip-java", help = "The scip-java launcher (default: on PATH).").orNone,
+        Opts
+          .option[Path](
+            "scip-java-lib",
+            help = "The directory of scip-java's jars (default: found next to the launcher)."
+          )
+          .orNone,
+        Opts
+          .option[FiniteDuration]("poll-interval", help = "How often to ask for work when idle.")
+          .withDefault(30.seconds),
+        Opts
+          .option[FiniteDuration](
+            "build-timeout",
+            help = "How long one scip-java run may take. Keep it under the server's lease " +
+              "on a job (30 minutes)."
+          )
+          .withDefault(20.minutes),
+        Opts.flag("once", help = "Stop when nothing is waiting, instead of asking again.").orFalse
+      ).mapN((url, token, repositories, scipJava, lib, interval, timeout, once) =>
+        CliCommand.Indexer(
+          IndexerOptions(url, token, repositories, scipJava, lib, interval, timeout, once)
+        )
+      )
     }
 
   private val sessionKeyCmd: Opts[CliCommand] =
@@ -560,6 +648,7 @@ object CliCommands {
       .orElse(logoutCmd)
       .orElse(lspCmd)
       .orElse(mcpCmd)
+      .orElse(indexerCmd)
 
   val command: Command[CliCommand] =
     Command(

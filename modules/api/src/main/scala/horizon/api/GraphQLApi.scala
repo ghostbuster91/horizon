@@ -45,8 +45,20 @@ object GraphQLApi {
     */
   val MaxCost: Double = 10000.0
 
+  /** The last four are an artifact indexer's (ADR 0037), whose token `ArtifactResolver`
+    * checks as `IngestResolver` checks the others'.
+    */
   private val CiAllowedRootFields: Set[String] =
-    Set("createIndexUpload", "finalizeIndexUpload", "ingestJob", "isIndexed")
+    Set(
+      "createIndexUpload",
+      "finalizeIndexUpload",
+      "ingestJob",
+      "isIndexed",
+      "claimArtifactIndex",
+      "createArtifactIndexUpload",
+      "finalizeArtifactIndexUpload",
+      "failArtifactIndex"
+    )
 
   private def fieldCost(field: Field): Double =
     if field.name == "text" then 50.0 else 1.0

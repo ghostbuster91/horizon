@@ -4,6 +4,7 @@
 #   podman run ... horizon worker   # ingest worker, stale-job reaper, snapshot GC
 #
 # (and the admin commands: `repo register`, `token issue|list|revoke`, `upload`).
+# Not `horizon indexer` (ADR 0037): it needs a JDK and scip-java, which this image has not.
 # Configuration is HORIZON_* environment variables, as in the README; JVM flags go in
 # JDK_JAVA_OPTIONS (the runtime image has no shell, so there is no launcher script).
 #

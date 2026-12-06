@@ -43,5 +43,9 @@ final case class AppResources(
     gheRepositories: GheRepositoryLookup[IO],
     syncRepositories: SyncRepositories[IO],
     runner: Bridge.Runner,
-    requests: http.RequestTelemetry
+    requests: http.RequestTelemetry,
+    /** The GHE logins, in lower case, of those who may approve libraries for indexing
+      * (ADR 0037). Nobody, unless `HORIZON_ADMIN_LOGINS` names them.
+      */
+    admins: Set[String] = Set.empty
 )

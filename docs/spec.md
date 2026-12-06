@@ -296,6 +296,10 @@ compact in object storage, and cheap compared to re-running CI on an old tag). A
 ingested before ADR 0038 has no occurrences, says so (`Document.definitionsOnly`), and
 gets them when it is uploaded again.
 
+**A library nobody uploads is a release too.** A Maven artifact an admin approved is
+indexed from what it published, as a repository named `maven:<group>/<artifact>` whose
+versions are its releases (ADR 0037, §7).
+
 ### Supporting stores
 
 - **Object storage, S3-compatible** — occurrence blobs; plus the raw uploaded
@@ -506,6 +510,11 @@ type Query {
   repository(owner: String!, name: String!): Repository
   repositories(first: Int, after: String, query: String): RepositoryConnection!
   symbol(text: String!): Symbol                        # raw SCIP symbol string
+  # An admin's (ADR 0037): Maven libraries indexed code uses and nothing provides, and
+  # the ones approved for indexing.
+  unindexedArtifacts(query: String, first: Int): [UnindexedArtifact!]!
+  approvedArtifacts: [ApprovedArtifact!]!
+
   # includeUndefined: also symbols no snapshot defines (the JDK's, a third-party
   # library's) that a snapshot the viewer can read references. Off by default.
   searchSymbols(query: String!, first: Int, includeUndefined: Boolean): SymbolConnection!
@@ -643,6 +652,26 @@ options, less the index, to skip the build when the commit is already indexed. T
 goes straight to object storage over the presigned URL; GraphQL only performs the
 handshake. Job status is polled, not subscribed.
 
+An artifact indexer (ADR 0037) has its own four, opened by an upload token of the
+`artifacts` scope and by nothing else:
+
+```graphql
+mutation claimArtifactIndex: ArtifactIndexClaim   # the oldest job, held for 30 minutes; or null
+                                                  # → { claimId, groupId, artifactId, version, attempt }
+mutation createArtifactIndexUpload(
+  input: { claimId: String!, commitSha: String!,  # the SHA-1 of the jar that was indexed
+           sizeBytes: Int!, toolName: String! }
+): IndexUpload!                 # the repository, ref and kind come from the claim
+mutation finalizeArtifactIndexUpload(claimId: String!): ArtifactIndexUploaded!
+mutation failArtifactIndex(
+  input: { claimId: String!, outcome: RETRY | FAILED | UNSUPPORTED, detail: String! }
+): Boolean!
+```
+
+And an admin, to say which libraries are indexed at all: `approveArtifact`,
+`revokeArtifactApproval` (`groupId`, `artifactId`) and `retryArtifactIndex` (with a
+`version`).
+
 `sizeBytes` is declared in the mutation but is deliberately **not** part of the URL's
 signature: pinning the content length would make the URL fail for a client whose
 estimate was a byte out, while the check that matters — the bytes that arrived are the
@@ -713,6 +742,17 @@ Two requirements survive this, and the first becomes *more* important rather tha
    It is consumed by everything and provided by nothing by construction, so it would
    otherwise sit permanently at the top of a queue whose whole purpose is to be worked
    through.
+
+**The queue can be worked through without the library's repository** (ADR 0037). For a
+Maven artifact, what it published is enough: its sources jar compiled against its
+dependencies, or for Scala 3 the TASTy in its binary jar. An admin (a GHE login in
+`HORIZON_ADMIN_LOGINS`) sees the queue across all repositories as `unindexedArtifacts` and
+approves artifacts, each approval covering every version in use now and later.
+`horizon indexer`, a third role that holds a token and nothing else of Horizon's, claims
+each version, fetches it from the Maven repositories it was given (Maven Central unless
+told otherwise, since what it fetches becomes readable by every signed-in person), indexes
+it and uploads it as a release of `maven:<group>/<artifact>`. Our own libraries are better
+served by their repositories uploading; this is for the ones that never will.
 
 `sentinel_ratio` is retained per snapshot, but as a **classification** signal (leaf
 versus publishing) rather than a health alarm. It earns its keep in exactly one

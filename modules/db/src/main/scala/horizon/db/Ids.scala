@@ -63,6 +63,16 @@ object IngestJobId {
   extension (id: IngestJobId) def value: Long = id
 }
 
+/** One claim of an artifact job by an indexer (ADR 0037). A `UUID` for the reason
+  * `UploadId` is: it is handed to the indexer and back, and it is all that says the caller
+  * is the one holding the job.
+  */
+opaque type ArtifactClaimId <: UUID = UUID
+object ArtifactClaimId {
+  def apply(value: UUID): ArtifactClaimId         = value
+  extension (id: ArtifactClaimId) def value: UUID = id
+}
+
 /** GHE's own id for a repository (ADR 0023): the one here that Horizon does not mint. It
   * stays the same when a repository is renamed or moved to another owner, and a new
   * repository under an old name gets a new one, so it is what tells two repositories apart

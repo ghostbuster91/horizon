@@ -22,23 +22,27 @@ object Codecs {
   val digest128: Codec[Digest128] =
     bytea.eimap(Digest128.fromBytes)(_.toBytes)
 
-  val repoId: Codec[RepoId]             = int8.imap(RepoId(_))(_.value)
-  val snapshotId: Codec[SnapshotId]     = int8.imap(SnapshotId(_))(_.value)
-  val documentId: Codec[DocumentId]     = int8.imap(DocumentId(_))(_.value)
-  val sourceTextId: Codec[SourceTextId] = int8.imap(SourceTextId(_))(_.value)
-  val symbolId: Codec[SymbolId]         = int8.imap(SymbolId(_))(_.value)
-  val packageId: Codec[PackageId]       = int8.imap(PackageId(_))(_.value)
-  val uploadId: Codec[UploadId]         = uuid.imap(UploadId(_))(_.value)
-  val ingestJobId: Codec[IngestJobId]   = int8.imap(IngestJobId(_))(_.value)
-  val gheRepoId: Codec[GheRepoId]       = int8.imap(GheRepoId(_))(_.value)
+  val repoId: Codec[RepoId]                   = int8.imap(RepoId(_))(_.value)
+  val snapshotId: Codec[SnapshotId]           = int8.imap(SnapshotId(_))(_.value)
+  val documentId: Codec[DocumentId]           = int8.imap(DocumentId(_))(_.value)
+  val sourceTextId: Codec[SourceTextId]       = int8.imap(SourceTextId(_))(_.value)
+  val symbolId: Codec[SymbolId]               = int8.imap(SymbolId(_))(_.value)
+  val packageId: Codec[PackageId]             = int8.imap(PackageId(_))(_.value)
+  val uploadId: Codec[UploadId]               = uuid.imap(UploadId(_))(_.value)
+  val ingestJobId: Codec[IngestJobId]         = int8.imap(IngestJobId(_))(_.value)
+  val gheRepoId: Codec[GheRepoId]             = int8.imap(GheRepoId(_))(_.value)
+  val artifactClaimId: Codec[ArtifactClaimId] = uuid.imap(ArtifactClaimId(_))(_.value)
 
   val snapshotKind: Codec[SnapshotKind]       = text.eimap(SnapshotKind.fromWireName)(_.wireName)
   val dependencyScope: Codec[DependencyScope] =
     text.eimap(DependencyScope.fromWireName)(_.wireName)
-  val snapshotStatus: Codec[SnapshotStatus] = text.eimap(SnapshotStatus.fromWireName)(_.wireName)
-  val visibility: Codec[Visibility]         = text.eimap(Visibility.fromWireName)(_.wireName)
-  val uploadState: Codec[UploadState]       = text.eimap(UploadState.fromWireName)(_.wireName)
-  val jobStatus: Codec[JobStatus]           = text.eimap(JobStatus.fromWireName)(_.wireName)
+  val snapshotStatus: Codec[SnapshotStatus]       = text.eimap(SnapshotStatus.fromWireName)(_.wireName)
+  val visibility: Codec[Visibility]               = text.eimap(Visibility.fromWireName)(_.wireName)
+  val uploadState: Codec[UploadState]             = text.eimap(UploadState.fromWireName)(_.wireName)
+  val jobStatus: Codec[JobStatus]                 = text.eimap(JobStatus.fromWireName)(_.wireName)
+  val artifactJobStatus: Codec[ArtifactJobStatus] =
+    text.eimap(ArtifactJobStatus.fromWireName)(_.wireName)
+  val tokenScope: Codec[TokenScope] = text.eimap(TokenScope.fromWireName)(_.wireName)
 
   /** `timestamptz` as an [[Instant]] rather than an [[OffsetDateTime]], for the columns
     * the application sets from a value it already holds as an `Instant` — a presigned

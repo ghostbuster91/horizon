@@ -9296,6 +9296,7 @@
         ],
         "sources": [
           "modules/api/src/test/scala/horizon/api/ApiHarness.scala",
+          "modules/api/src/test/scala/horizon/api/ArtifactApiSuite.scala",
           "modules/api/src/test/scala/horizon/api/BridgeSuite.scala",
           "modules/api/src/test/scala/horizon/api/CrossRepoEndToEndSuite.scala",
           "modules/api/src/test/scala/horizon/api/CrossRepoFixture.scala",
@@ -23969,6 +23970,14 @@
           "url": "https://repo1.maven.org/maven2/io/circe/circe-testing_3/0.14.8/circe-testing_3-0.14.8.pom"
         },
         {
+          "sha256": "4K2nwpna+B1FQZ0lphVSTeSottbpVYyqD/p/eWpiYlg=",
+          "url": "https://repo1.maven.org/maven2/io/get-coursier/interface/1.0.31/interface-1.0.31.jar"
+        },
+        {
+          "sha256": "AoyGU71dN9fDHpt5VM0EgveI8RE/7P00N2KqTOe+Juw=",
+          "url": "https://repo1.maven.org/maven2/io/get-coursier/interface/1.0.31/interface-1.0.31.pom"
+        },
+        {
           "sha256": "6idsvc1mWGHyeZuuIMfk/BalDpRKRyjw8egGsmRLyA4=",
           "url": "https://repo1.maven.org/maven2/io/github/sbt-doctest/doctest-runtime_3/0.12.4/doctest-runtime_3-0.12.4.jar"
         },
@@ -26447,6 +26456,14 @@
             "url": "https://repo1.maven.org/maven2/io/circe/circe-testing_3/0.14.8/circe-testing_3-0.14.8.pom"
           },
           {
+            "sha256": "4K2nwpna+B1FQZ0lphVSTeSottbpVYyqD/p/eWpiYlg=",
+            "url": "https://repo1.maven.org/maven2/io/get-coursier/interface/1.0.31/interface-1.0.31.jar"
+          },
+          {
+            "sha256": "AoyGU71dN9fDHpt5VM0EgveI8RE/7P00N2KqTOe+Juw=",
+            "url": "https://repo1.maven.org/maven2/io/get-coursier/interface/1.0.31/interface-1.0.31.pom"
+          },
+          {
             "sha256": "6idsvc1mWGHyeZuuIMfk/BalDpRKRyjw8egGsmRLyA4=",
             "url": "https://repo1.maven.org/maven2/io/github/sbt-doctest/doctest-runtime_3/0.12.4/doctest-runtime_3-0.12.4.jar"
           },
@@ -28426,6 +28443,9 @@
         "resourceDirs": [
         ],
         "sources": [
+          "modules/cli/src/test/scala/horizon/cli/ArtifactIndexerEndToEndSuite.scala",
+          "modules/cli/src/test/scala/horizon/cli/ArtifactIndexerSuite.scala",
+          "modules/cli/src/test/scala/horizon/cli/ArtifactSourcesSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CheckoutSourcesSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CliCommandsSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CliEndToEndSuite.scala",
@@ -37417,6 +37437,7 @@
         "resourceDirs": [
         ],
         "sources": [
+          "modules/ingest/src/test/scala/horizon/ingest/ArtifactIndexingSuite.scala",
           "modules/ingest/src/test/scala/horizon/ingest/IndexUploadsSuite.scala",
           "modules/ingest/src/test/scala/horizon/ingest/IngestHarness.scala",
           "modules/ingest/src/test/scala/horizon/ingest/IngestJobsSuite.scala",
@@ -70320,6 +70341,7 @@
     "modules/api/src/main/scala/horizon/api/AdHocRateLimiter.scala",
     "modules/api/src/main/scala/horizon/api/ApiConfig.scala",
     "modules/api/src/main/scala/horizon/api/AppResources.scala",
+    "modules/api/src/main/scala/horizon/api/ArtifactResolver.scala",
     "modules/api/src/main/scala/horizon/api/Bridge.scala",
     "modules/api/src/main/scala/horizon/api/DependentsResolver.scala",
     "modules/api/src/main/scala/horizon/api/DocumentResolver.scala",
@@ -70405,6 +70427,10 @@
     "modules/browser-extension/src/main/scala/horizon/browser/WebExtension.scala",
     "modules/cli/src/main/scala/horizon/cli/ActionsOidcClient.scala",
     "modules/cli/src/main/scala/horizon/cli/AdminDb.scala",
+    "modules/cli/src/main/scala/horizon/cli/ArtifactIndexBuilder.scala",
+    "modules/cli/src/main/scala/horizon/cli/ArtifactIndexer.scala",
+    "modules/cli/src/main/scala/horizon/cli/ArtifactSource.scala",
+    "modules/cli/src/main/scala/horizon/cli/ArtifactSources.scala",
     "modules/cli/src/main/scala/horizon/cli/CheckoutSources.scala",
     "modules/cli/src/main/scala/horizon/cli/CliCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/DependencyLists.scala",
@@ -70425,6 +70451,7 @@
     "modules/db/src/main/scala/horizon/db/ReplyDeadlineSocket.scala",
     "modules/db/src/main/scala/horizon/db/SchemaVocabulary.scala",
     "modules/db/src/main/scala/horizon/db/Sessions.scala",
+    "modules/ingest/src/main/scala/horizon/ingest/ArtifactIndexing.scala",
     "modules/ingest/src/main/scala/horizon/ingest/IndexUploads.scala",
     "modules/ingest/src/main/scala/horizon/ingest/IngestJobs.scala",
     "modules/ingest/src/main/scala/horizon/ingest/IngestWorker.scala",

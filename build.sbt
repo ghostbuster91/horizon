@@ -549,6 +549,9 @@ lazy val cli = (project in file("modules/cli"))
       "co.fs2"        %% "fs2-io"              % fs2Version,
       "org.tpolecat"  %% "skunk-core"          % skunkVersion,
       "org.typelevel" %% "cats-effect"         % catsEffectVersion,
+      // Resolves a Maven artifact's jars for `horizon indexer` (ADR 0037). Coursier's
+      // dependency-free Java interface, not coursier itself, which is a Scala 2.13 library.
+      "io.get-coursier" % "interface" % "1.0.31",
       ciris,
       weaver
     )

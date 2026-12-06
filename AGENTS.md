@@ -112,7 +112,7 @@ scip  →  scipIndex  →  occurrenceBlob
                        ↓                                      ↓
                       api ←───────────────────────────────────┘
                        ↓
-   api-queries  →     cli   (the one binary: api | worker | upload | repo | token | session-key | login | lsp | mcp)
+   api-queries  →     cli   (the one binary: api | worker | indexer | upload | repo | token | session-key | login | lsp | mcp)
         ↓              ↑
    api-client → lsp, mcp ┘  (api-queries feeds api too; lsp and mcp depend on no server module)
 
@@ -227,6 +227,12 @@ scip  →  scipIndex  →  occurrenceBlob
   checkout. In an Actions `pull_request` job it also refuses a checkout that is the job's
   merge commit, or that is not the head commit the event payload names: the server cannot
   check a pull request's commit, so this is the only place it is checked.
+  `horizon indexer` is the artifact indexer role (ADR 0037), a client of the API only:
+  `ArtifactIndexer` claims a job, `ArtifactSource` fetches the artifact with Coursier from
+  exactly the repositories it was given, `ArtifactIndexBuilder` runs scip-java (`javac` over
+  the sources jar, or its TASTy reader over a Scala 3 binary jar), and the index goes up
+  under the claim. scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`),
+  not in the devShell: the suites stand in for both, and a real run needs a real scip-java.
 
 ### Storage model (Postgres + S3, no graph DB)
 
@@ -266,7 +272,8 @@ Two keys per symbol serve two different directions and must not be conflated:
 ### Ingest pipeline and the job queue
 
 One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
-(`horizon.ingest.Main`, which also runs the stale-job reaper and `SnapshotGc`). The flow:
+(`horizon.ingest.Main`, which also runs the stale-job reaper and `SnapshotGc`). A third,
+`indexer`, is a client of the api and feeds the same queue (ADR 0037). The flow:
 
 1. CI calls `createIndexUpload` → gets a presigned PUT → uploads the raw `index.scip`
    directly to object storage → calls `finalizeIndexUpload`.
@@ -395,11 +402,24 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   those only with `includeUndefined`, which `search_symbols` passes and the editor's
   shipped query does not. Ingest names such a symbol from its own string
   (`SymbolRow.fallbackName`), and that name must never replace one an index gave.
+- **A Maven artifact is a `repo` row GHE knows nothing about** (ADR 0037):
+  `maven:<group>/<artifact>`, `internal`, no GHE id, each version a `release` whose commit
+  is the SHA-1 of the jar indexed (`ingest.MavenArtifact`). No GHE credential reaches one:
+  `createIndexUpload` refuses the name and `finalizeIndexUpload` the upload. Which
+  artifacts are indexed is an **admin's** word (`HORIZON_ADMIN_LOGINS`, the only thing in
+  the API some signed-in people may do and others not): `ArtifactResolver`'s
+  `unindexedArtifacts` shows `unprovided_package` across all repositories, and an approval
+  is for the artifact, every version in use now and later. `ingest.ArtifactIndexing` is
+  the queue: nobody files a job, `claim` makes the missing ones, and a claim is a lease
+  held by an upload token of the `artifacts` scope. That token's upload gets its
+  repository, ref and kind from the claim, never from the caller. Anything new a bearer
+  may call goes in `GraphQLApi.CiAllowedRootFields` and checks its own token.
 - **Across repositories, a repository's references are its default branch's** (ADR 0027).
   `GLOBAL` and `ORGANIZATION` count only the `ready` head of `refs/heads/<default_branch>`
   (`SymbolReferencesDataSource`'s `DefaultBranchHead`), because every branch and pull-request
   snapshot repeats most of `main`'s call sites; `REPOSITORY` and `DOCUMENT` read the snapshot
-  asked in. Anything new that adds up postings across repositories takes the same one
+  asked in. A Maven artifact has no branch and is counted by the release indexed last
+  (ADR 0038). Anything new that adds up postings across repositories takes the same one
   snapshot per repository. `repo.default_branch` is GHE's answer for an upload token or a
   human (`GheRepository.defaultBranch`); an Actions token has no claim for it, so an
   Actions upload's declared `defaultBranch` is recorded as it is. `repo register` sets it

@@ -25,10 +25,10 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0017](0017-rds-iam-database-authentication.md) | RDS IAM authentication, with a password made per connection | Accepted |
 | [0018](0018-repository-visibility-from-ghe.md) | A repository's visibility comes from GHE, never from the uploader | Accepted (extended between uploads by 0021; a renamed repository's row by 0023; an Actions upload's commit and ref by 0025; a sync repository's uploads by 0029) |
 | [0019](0019-postgres-connections-fail-on-silence-not-idleness.md) | Postgres connections fail on an unanswered request, never on idleness | Accepted |
-| [0020](0020-upload-credentials-read-job-progress-only.md) | An upload credential reads its job's progress, never the snapshot | Accepted (whether its upload is already indexed by 0030) |
+| [0020](0020-upload-credentials-read-job-progress-only.md) | An upload credential reads its job's progress, never the snapshot | Accepted (whether its upload is already indexed by 0030; an artifact indexer's claims by 0037) |
 | [0021](0021-visibility-between-uploads.md) | Between uploads, a repository's visibility can only tighten | Accepted (a renamed or transferred repository's row superseded by 0023; pull-request and branch-deletion events added by 0028) |
 | [0022](0022-sessions-last-24-hours.md) | A session lasts 24 hours | Accepted |
-| [0023](0023-a-repository-is-ghes-id-not-its-name.md) | A repository is GHE's id for it, not its name | Accepted |
+| [0023](0023-a-repository-is-ghes-id-not-its-name.md) | A repository is GHE's id for it, not its name | Accepted (a Maven artifact has none, 0037) |
 | [0024](0024-session-cipher-keys-in-kms.md) | Session cipher keys wrapped by KMS, versioned, and bound to their row | Accepted |
 | [0025](0025-actions-uploads-bound-to-commit-and-ref.md) | An Actions upload is for the commit and ref its job ran for | Accepted (a sync repository's job by 0029) |
 | [0026](0026-what-may-replace-a-commits-snapshot.md) | What a protected ref uploaded, a branch or a pull request does not replace | Accepted |
@@ -42,6 +42,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0034](0034-client-startup-from-a-build-time-cds-archive.md) | The client commands start from a class-data-sharing archive made at build time | Accepted |
 | [0035](0035-browser-extension-for-ghe-file-views.md) | A browser extension makes GHE's file view navigable | Accepted |
 | [0036](0036-a-snapshots-resolved-dependencies.md) | A snapshot records its build's resolved dependencies, sent by `horizon upload` | Accepted |
+| [0037](0037-maven-artifacts-indexed-from-what-they-published.md) | A library from a Maven repository is indexed from what it published | Accepted |
 | [0038](0038-a-release-keeps-what-a-branch-head-keeps.md) | A release keeps its occurrences and postings | Accepted |
 
 ## Conventions

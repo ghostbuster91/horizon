@@ -67,6 +67,15 @@ final class AdminSql private (session: Session[IO]) {
       issued    <- UploadTokens.sql(session).issue(name, repoIds, expiresAt)
     } yield issued
 
+  /** An artifact indexer's token (ADR 0037): bound to no repository. */
+  def issueArtifactToken(
+      name: String,
+      expiresIn: Option[scala.concurrent.duration.FiniteDuration]
+  ): IO[(UploadTokenId, String)] =
+    expiresIn
+      .traverse(d => Clock[IO].realTimeInstant.map(_.plusMillis(d.toMillis)))
+      .flatMap(UploadTokens.sql(session).issueForArtifacts(name, _))
+
   def listTokens(): IO[List[UploadTokenSummary]] =
     UploadTokens.sql(session).list()
 
@@ -86,7 +95,10 @@ object AdminSql {
           if token.revokedAt.isDefined then "revoked"
           else if token.expiresAt.exists(_.isBefore(now)) then "expired"
           else "active"
-        val repos   = if token.repos.isEmpty then "-" else token.repos.mkString(",")
+        val repos =
+          if token.scope == horizon.db.TokenScope.Artifacts then "(artifact indexer)"
+          else if token.repos.isEmpty then "-"
+          else token.repos.mkString(",")
         val expires = token.expiresAt.map(_.toString).getOrElse("never")
         s"${token.id.value}\t${token.name}\t$status\t$repos\t${token.createdAt}\t$expires"
       }

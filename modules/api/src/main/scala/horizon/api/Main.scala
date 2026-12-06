@@ -242,7 +242,8 @@ object Main extends IOApp {
       GheRepositoryLookup.instance(client, config.gheOAuth.apiBase),
       syncRepositories,
       Bridge.Runner(dispatcher, context, telemetry.tracer),
-      requests
+      requests,
+      config.adminLogins
     )
 
   private def bundled(config: ApiConfig, telemetry: Telemetry): Resource[IO, Resources] =

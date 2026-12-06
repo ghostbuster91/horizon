@@ -38,7 +38,32 @@ enum GqlJobStatus {
   case QUEUED, RUNNING, READY, FAILED
 }
 
+/** Where a version of a library stands on its way to being indexed (ADR 0037). */
+enum GqlArtifactState {
+  case NOT_APPROVED, QUEUED, INDEXING, INGESTING, FAILED, UNSUPPORTED
+}
+
+/** How an indexer's attempt at an artifact ended, when not in an upload (ADR 0037). */
+enum GqlArtifactOutcome {
+  case RETRY, FAILED, UNSUPPORTED
+}
+
 object Mappings {
+
+  def artifactState(domain: horizon.ingest.ArtifactState): GqlArtifactState = domain match {
+    case horizon.ingest.ArtifactState.NotApproved => GqlArtifactState.NOT_APPROVED
+    case horizon.ingest.ArtifactState.Queued      => GqlArtifactState.QUEUED
+    case horizon.ingest.ArtifactState.Indexing    => GqlArtifactState.INDEXING
+    case horizon.ingest.ArtifactState.Ingesting   => GqlArtifactState.INGESTING
+    case horizon.ingest.ArtifactState.Failed      => GqlArtifactState.FAILED
+    case horizon.ingest.ArtifactState.Unsupported => GqlArtifactState.UNSUPPORTED
+  }
+
+  def artifactOutcome(gql: GqlArtifactOutcome): horizon.ingest.ArtifactOutcome = gql match {
+    case GqlArtifactOutcome.RETRY       => horizon.ingest.ArtifactOutcome.Retry
+    case GqlArtifactOutcome.FAILED      => horizon.ingest.ArtifactOutcome.Failed
+    case GqlArtifactOutcome.UNSUPPORTED => horizon.ingest.ArtifactOutcome.Unsupported
+  }
 
   def visibility(domain: Visibility): GqlVisibility = domain match {
     case Visibility.Public   => GqlVisibility.PUBLIC

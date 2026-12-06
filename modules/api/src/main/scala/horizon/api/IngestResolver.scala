@@ -22,7 +22,7 @@ import horizon.auth.{
   UploadTokens
 }
 import horizon.db.*
-import horizon.ingest.{IndexUploads, RepoCoordinates, ResolvedDependency, UploadRow}
+import horizon.ingest.{IndexUploads, MavenArtifact, RepoCoordinates, ResolvedDependency, UploadRow}
 import horizon.scip.RepoId
 
 final case class IngestJob(
@@ -273,6 +273,9 @@ object IngestResolver {
                case None        => IO.raiseError(FinalizeUnauthorized)
              }
       expected = s"${row.repo.org}/${row.repo.name}"
+      // A Maven artifact's upload is its indexer's to finalize, under its claim (ADR 0037).
+      // No credential GHE vouches for reaches one.
+      _ <- IO.raiseWhen(MavenArtifact.isMavenOrg(row.repo.org))(FinalizeUnauthorized)
       // Never leak the upload's owning repository name (or distinguish unknown upload
       // from unauthorized) when authorization fails.
       _ <- authorizeUploader(env, viewer.identity, row.repoId, expected, row.repo.gheId, Some(row))
@@ -649,7 +652,7 @@ object IngestResolver {
       GraphQLError(s"not a valid upload id: $raw")
     }
 
-  private def describe(failure: horizon.ingest.FinalizeError): String = failure match {
+  private[api] def describe(failure: horizon.ingest.FinalizeError): String = failure match {
     case horizon.ingest.FinalizeError.UploadNotFound   => "no such upload"
     case horizon.ingest.FinalizeError.AlreadyAbandoned => "upload expired before it was finalized"
     case horizon.ingest.FinalizeError.Expired          => "upload's presigned URL has expired"

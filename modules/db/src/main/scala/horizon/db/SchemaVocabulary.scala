@@ -91,6 +91,41 @@ object JobStatus {
     values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
 }
 
+/** An `artifact_index_job` row's lifecycle (ADR 0037): one version of an approved Maven
+  * artifact, from waiting for an indexer to handed over to the ingest queue.
+  */
+enum ArtifactJobStatus(val wireName: String) {
+  case Queued  extends ArtifactJobStatus("queued")
+  case Running extends ArtifactJobStatus("running")
+
+  /** The indexer's part is done: its index is an upload in the ingest queue. */
+  case Uploaded extends ArtifactJobStatus("uploaded")
+  case Failed   extends ArtifactJobStatus("failed")
+
+  /** Nothing to index it from, so trying again would find the same. */
+  case Unsupported extends ArtifactJobStatus("unsupported")
+}
+
+object ArtifactJobStatus {
+  def fromWireName(value: String): Either[String, ArtifactJobStatus] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
+
+/** What an `upload_token` is for (ADR 0037). */
+enum TokenScope(val wireName: String) {
+
+  /** Uploads for the repositories it is bound to. */
+  case Repositories extends TokenScope("repositories")
+
+  /** An artifact indexer's: claims artifact jobs and uploads what each names. */
+  case Artifacts extends TokenScope("artifacts")
+}
+
+object TokenScope {
+  def fromWireName(value: String): Either[String, TokenScope] =
+    values.find(_.wireName == value).toRight(WireNames.unknown(value, values.map(_.wireName)))
+}
+
 private object WireNames {
 
   /** The message a decoder returns for a column value outside its type — which means the

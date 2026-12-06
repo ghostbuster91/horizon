@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(13, summary.applied) and
-      expect.same(Some("13"), summary.schemaVersion)
+    expect.same(14, summary.applied) and
+      expect.same(Some("14"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,15 +28,15 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(13, first.applied) and
+    expect.same(14, first.applied) and
       expect.same(0, second.applied) and
-      expect.same(Some("13"), second.schemaVersion)
+      expect.same(Some("14"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    val first    = expect.same(13, Migrations.run(database.dataSource).applied)
+    val first    = expect.same(14, Migrations.run(database.dataSource).applied)
     val second   = expect.same(0, Migrations.run(database.dataSource).applied)
     first and second
   }
@@ -56,6 +56,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     expect.same(
       Vector(
         "app_user",
+        "artifact_approval",
+        "artifact_index_job",
         "definition",
         "document",
         "index_upload",

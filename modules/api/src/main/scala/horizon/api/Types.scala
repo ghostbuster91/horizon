@@ -283,3 +283,74 @@ final case class IsIndexedArgs(input: IsIndexedInput)
 final case class FinalizeIndexUploadArgs(uploadId: String)
 
 final case class IndexUpload(uploadId: String, presignedPutUrl: String, expiresAt: Instant)
+
+// ---- Maven artifacts (ADR 0037) ----
+
+/** One version of a library that indexed code uses and no snapshot provides. `detail` says
+  * why a `FAILED` or `UNSUPPORTED` one ended.
+  */
+final case class UnindexedArtifactVersion(
+    version: String,
+    consumerRepos: Int,
+    state: GqlArtifactState,
+    detail: Option[String]
+)
+
+/** A library with at least one such version. `consumerRepos` is its most used version's. */
+final case class UnindexedArtifact(
+    groupId: String,
+    artifactId: String,
+    approved: Boolean,
+    approvedBy: Option[String],
+    consumerRepos: Int,
+    versions: List[UnindexedArtifactVersion]
+)
+
+final case class ApprovedArtifact(
+    groupId: String,
+    artifactId: String,
+    approvedBy: String,
+    approvedAt: Instant
+)
+
+final case class UnindexedArtifactsArgs(query: Option[String], first: Option[Int])
+final case class ArtifactArgs(groupId: String, artifactId: String)
+final case class ArtifactVersionArgs(groupId: String, artifactId: String, version: String)
+
+/** A job an indexer holds until `leaseExpiresAt`. `claimId` is what it uploads and reports
+  * under.
+  */
+final case class ArtifactIndexClaim(
+    claimId: String,
+    groupId: String,
+    artifactId: String,
+    version: String,
+    attempt: Int,
+    leaseExpiresAt: Instant
+)
+
+/** The upload a claimed job makes. Which repository, ref and kind it is for come from the
+  * claim, not from the indexer. `commitSha` is the SHA-1 of what was indexed (the sources
+  * jar, or the binary jar where there is none): a published artifact has no commit, and
+  * this is what makes indexing the same bytes again replace the same snapshot.
+  */
+final case class CreateArtifactIndexUploadInput(
+    claimId: String,
+    commitSha: String,
+    sizeBytes: Long,
+    toolName: String
+)
+
+final case class CreateArtifactIndexUploadArgs(input: CreateArtifactIndexUploadInput)
+final case class FinalizeArtifactIndexUploadArgs(claimId: String)
+
+final case class ArtifactIndexFailureInput(
+    claimId: String,
+    outcome: GqlArtifactOutcome,
+    detail: String
+)
+
+final case class FailArtifactIndexArgs(input: ArtifactIndexFailureInput)
+
+/** The ingest job an artifact's upload became. */
+final case class ArtifactIndexUploaded(ingestJobId: String)
