@@ -105,8 +105,10 @@ object SnapshotResolver {
   ): IO[List[TreeEntry]] = {
     val prefix = path.map(p => if p.endsWith("/") then p else s"$p/").getOrElse("")
     env.resources.pool
-      .use(session => session.execute(Statements.pathsUnder)((snapshot, s"${escapeLike(prefix)}%")))
-      .map(paths => entriesOf(prefix, paths))
+      .use(session =>
+        session.execute(Statements.treeEntries)((prefix, snapshot, s"${escapeLike(prefix)}%"))
+      )
+      .map(_.map { case (name, isDir) => TreeEntry(prefix + name, isDir) })
   }
 
   /** `Snapshot.files`: a path search over one snapshot's `document` rows, which the
@@ -134,21 +136,10 @@ object SnapshotResolver {
   }
 
   // A literal `%` or `_` inside a directory/file name (e.g. "100%_done/") must match
-  // literally in `pathsUnder`'s LIKE prefix, not act as a wildcard — same escaping
+  // literally in `treeEntries`'s LIKE prefix, not act as a wildcard — same escaping
   // SymbolSearch applies to its own pattern input.
   private def escapeLike(raw: String): String =
     raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-  private def entriesOf(prefix: String, paths: List[String]): List[TreeEntry] =
-    paths
-      .map(_.stripPrefix(prefix))
-      .filter(_.nonEmpty)
-      .map { remainder =>
-        val slash = remainder.indexOf('/')
-        if slash < 0 then TreeEntry(prefix + remainder, isDirectory = false)
-        else TreeEntry(prefix + remainder.take(slash), isDirectory = true)
-      }
-      .distinct
 
   private def fetchDocument(env: Env, snapshot: SnapshotId, path: String): IO[Option[DocumentRow]] =
     env.resources.pool.use(session => session.option(Statements.documentByPath)((snapshot, path)))
@@ -194,12 +185,31 @@ object SnapshotResolver {
               FROM document WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path = $text"""
         .query(documentRowDecoder)
 
-    val pathsUnder: skunk.Query[(SnapshotId, String), String] =
-      sql"""SELECT relative_path FROM document
-             WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path LIKE $text ESCAPE '\'
-             ORDER BY relative_path
-             LIMIT 2000"""
-        .query(text)
+    /** Distinct immediate children under `prefix`, capped after collapsing descendants so a
+      * large subdirectory cannot crowd out siblings that sort after it.
+      */
+    val treeEntries: skunk.Query[(String, SnapshotId, String), (String, Boolean)] =
+      sql"""SELECT DISTINCT
+              CASE
+                WHEN slash = 0 THEN remainder
+                ELSE left(remainder, slash - 1)
+              END AS name,
+              slash > 0 AS is_directory
+            FROM (
+              SELECT
+                remainder,
+                strpos(remainder, '/') AS slash
+              FROM (
+                SELECT substr(relative_path, char_length($text) + 1) AS remainder
+                FROM document
+                WHERE snapshot_id = ${Codecs.snapshotId}
+                  AND relative_path LIKE $text ESCAPE '\'
+              ) under
+              WHERE remainder <> ''
+            ) split
+            ORDER BY name, is_directory
+            LIMIT 2000"""
+        .query(text *: bool)
 
     val pathsMatching: skunk.Query[(SnapshotId, String, Int), String] =
       sql"""SELECT relative_path FROM document

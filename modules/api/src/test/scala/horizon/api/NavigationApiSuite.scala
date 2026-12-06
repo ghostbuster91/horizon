@@ -770,4 +770,56 @@ object NavigationApiSuite extends SimpleIOSuite {
       counts.get(blobUri.render).contains(1)
     )
   }
+
+  test("Snapshot.tree collapses descendants in SQL so a large directory does not hide siblings") {
+    database.withConnection { conn =>
+      val rows = Rows(conn)
+      val repo = rows.repo("tree-org", "monorepo", "public")
+      val snap = rows.snapshot(repo, commitSha = Rows.sha(1701), ref = "refs/heads/main")
+      val _    = conn.exec(
+        """INSERT INTO document (snapshot_id, relative_path)
+           SELECT ?, 'a-large/pkg/File' || i || '.scala' FROM generate_series(1, 2050) AS i""",
+        snap
+      )
+      val _ = rows.document(snap, "100%_done/sub/Special.scala")
+      val _ = rows.document(snap, "100X_done/Other.scala")
+      val _ = rows.document(snap, "build.sbt")
+      val _ = rows.document(snap, "z-sibling/App.scala")
+    }
+
+    for {
+      store <- InMemoryObjectStore.create
+      res   <- withEnv(store) { env =>
+               execute(
+                 env,
+                 """{
+                   |  repository(owner: "tree-org", name: "monorepo") {
+                   |    snapshot {
+                   |      root: tree { path isDirectory }
+                   |      escaped: tree(path: "100%_done") { path isDirectory }
+                   |      sibling: tree(path: "z-sibling") { path isDirectory }
+                   |    }
+                   |  }
+                   |}""".stripMargin
+               )
+             }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty) and
+        expect(
+          s.contains(
+            """"root":[{"path":"100%_done","isDirectory":true},{"path":"100X_done","isDirectory":true},{"path":"a-large","isDirectory":true},{"path":"build.sbt","isDirectory":false},{"path":"z-sibling","isDirectory":true}]"""
+          ),
+          s
+        ) and
+        expect(
+          s.contains(""""escaped":[{"path":"100%_done/sub","isDirectory":true}]"""),
+          s
+        ) and
+        expect(
+          s.contains(""""sibling":[{"path":"z-sibling/App.scala","isDirectory":false}]"""),
+          s
+        )
+    }
+  }
 }

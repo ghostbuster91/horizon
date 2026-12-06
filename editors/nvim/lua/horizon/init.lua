@@ -174,9 +174,9 @@ local METHOD_CALLS = vim.fn.has("nvim-0.11") == 1
 
 local function request(client, method, params, handler, bufnr)
   if METHOD_CALLS then
-    client:request(method, params, handler, bufnr)
+    return client:request(method, params, handler, bufnr)
   else
-    client.request(method, params, handler, bufnr)
+    return client.request(method, params, handler, bufnr)
   end
 end
 
@@ -314,7 +314,11 @@ function M.open_parent()
     nodes = tree and vim.deepcopy(tree.nodes) or nil,
     focus = focus and focus.uri or nil,
   }
-  vim.cmd.edit(vim.fn.fnameescape(parent))
+  local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(parent))
+  if not ok then
+    came_from[parent] = nil
+    error(err)
+  end
   -- A directory that was still loaded is not read again, so nothing else finishes this.
   arrive(vim.api.nvim_get_current_buf())
 end
@@ -326,9 +330,19 @@ local function list_files(bufnr, uri, handler)
     handler({ message = "the Horizon language server could not be started" })
     return
   end
+  local function send()
+    local ok = request(client, "horizon/listFiles", { uri = uri }, handler, bufnr)
+    if not ok then
+      handler({ message = "the Horizon language server is not running" })
+    end
+  end
+  if client.initialized then
+    send()
+    return
+  end
   when_initialized(client, function(ready)
     if ready then
-      request(client, "horizon/listFiles", { uri = uri }, handler, bufnr)
+      send()
     else
       handler({ message = "the Horizon language server did not start" })
     end
@@ -403,10 +417,12 @@ end
 -- Hands a server's answer for a buffer to `show`, or reports why there is none.
 local function answered(bufnr, uri, client, err, result, show)
   if not vim.api.nvim_buf_is_loaded(bufnr) then
+    came_from[uri] = nil
     return
   end
   vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
   if err or type(result) ~= "table" then
+    came_from[uri] = nil
     fail(uri, err and err.message or "not found in Horizon")
     return
   end
@@ -426,6 +442,7 @@ local function read_remote(bufnr, uri)
   vim.bo[bufnr].modifiable = false
   local client = horizon_client() or start_detached(bufnr)
   if not client then
+    came_from[uri] = nil
     fail(uri, "the Horizon language server could not be started")
     return
   end
@@ -433,13 +450,14 @@ local function read_remote(bufnr, uri)
   local show = is_directory(uri) and show_directory or show_file
   local params = { uri = uri }
   if client.initialized then
-    local response
+    local response, sync_err
     if METHOD_CALLS then
-      response = client:request_sync(method, params, 10000, bufnr)
+      response, sync_err = client:request_sync(method, params, 10000, bufnr)
     else
-      response = client.request_sync(method, params, 10000, bufnr)
+      response, sync_err = client.request_sync(method, params, 10000, bufnr)
     end
-    answered(bufnr, uri, client, response and response.err, response and response.result, show)
+    local err = (response and response.err) or (sync_err and { message = sync_err })
+    answered(bufnr, uri, client, err, response and response.result, show)
     return
   end
   vim.api.nvim_buf_set_extmark(bufnr, loading, 0, 0, {
@@ -448,16 +466,28 @@ local function read_remote(bufnr, uri)
   })
   when_initialized(client, function(ready)
     if not vim.api.nvim_buf_is_loaded(bufnr) then
+      came_from[uri] = nil
       return
     end
     if not ready then
+      came_from[uri] = nil
       vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
       fail(uri, "the Horizon language server did not start (its output is in Neovim's LSP log)")
       return
     end
-    request(client, method, params, function(err, result)
+    local ok = request(client, method, params, function(err, result)
       answered(bufnr, uri, client, err, result, show)
     end, bufnr)
+    if not ok then
+      answered(
+        bufnr,
+        uri,
+        client,
+        { message = "the Horizon language server is not running" },
+        nil,
+        show
+      )
+    end
   end)
 end
 
@@ -491,6 +521,7 @@ function M.setup(opts)
     pattern = SCHEME .. "*",
     callback = function(args)
       trees[args.buf] = nil
+      came_from[vim.api.nvim_buf_get_name(args.buf)] = nil
     end,
   })
 end
