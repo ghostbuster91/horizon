@@ -21,10 +21,12 @@ object AgentServer {
       |dependencies of this organization, at the commits CI indexed. Use it for what lies
       |outside the repository you are working in: where a dependency's type is defined and
       |what it looks like, who calls an API in other repositories, which classes implement an
-      |interface elsewhere. Code in your own working copy is better read from disk, since the
-      |index may be behind it. In that repository, a call with no `revision` is answered from
-      |the newest indexed ancestor of your HEAD, and lines you pass to symbols_at or as `at`
-      |are your files' lines; list_snapshots shows which commit that is.
+      |interface elsewhere, or reading another repository's tracked text files (sources, build
+      |files, configs, docs, migrations, schemas) via read_file, list_files and find_files.
+      |Code in your own working copy is better read from disk, since the index may be behind
+      |it. In that repository, a call with no `revision` is answered from the newest indexed
+      |ancestor of your HEAD, and lines you pass to symbols_at or as `at` are your files'
+      |lines; list_snapshots shows which commit that is.
       |
       |Symbols are named by SCIP symbol strings, e.g.
       |`semanticdb maven maven/org.scala-sbt/zinc_2.13 2.1.0 sbt/internal/inc/Incremental#`.
