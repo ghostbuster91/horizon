@@ -31,7 +31,9 @@ The indexers never perform that join themselves: `Index.external_symbols` is emp
 Java sources *(notes §2)*, so a reference to a dependency carries a symbol string and no
 metadata whatsoever — no kind, no display name, no signature. **Horizon is the join.**
 That is the entire product thesis, and it is also why there is no graceful degradation:
-an unresolved symbol can display nothing but its parsed descriptors.
+an unresolved symbol can display nothing but its parsed descriptors. Ingest stores the
+last descriptor's name as such a symbol's `display_name`, until an index that defines it
+gives the real one, so `searchSymbols` can find the JDK's `Date` by name (§6).
 
 ### Scope of v1
 
@@ -508,7 +510,9 @@ type Query {
   repository(owner: String!, name: String!): Repository
   repositories(first: Int, after: String, query: String): RepositoryConnection!
   symbol(text: String!): Symbol                        # raw SCIP symbol string
-  searchSymbols(query: String!, first: Int): SymbolConnection!
+  # includeUndefined: also symbols no snapshot defines (the JDK's, a third-party
+  # library's) that a snapshot the viewer can read references. Off by default.
+  searchSymbols(query: String!, first: Int, includeUndefined: Boolean): SymbolConnection!
 
   # Repositories whose default branch's build resolves the package (ADR 0036): `name` is
   # `maven/<group>/<artifact>` or `<group>:<artifact>`; `version`, or a range

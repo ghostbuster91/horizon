@@ -157,8 +157,28 @@ object McpEndToEndSuite extends IOSuite {
       val hit = out.symbols.find(_.symbol == LibGreeter)
       expect(hit.isDefined, out.toString) and
         expect.same(Some(location(mylib, greeterJava, greeterClass)), hit.flatMap(_.definition)) and
-        expect.same(Some("Greeter"), hit.flatMap(_.displayName))
+        expect.same(Some("Greeter"), hit.flatMap(_.displayName)) and
+        // billing calls 1.1.0, which is not indexed: the indexed version answers for it.
+        expect(!out.symbols.exists(_.symbol == OldGreeter), out.toString)
     }
+  }
+
+  test("search_symbols finds the JDK's class through its caller, and find_references the caller") {
+    agents =>
+      for {
+        found <- ok[SearchSymbolsOutput](agents.human, "search_symbols", """{"query":"String"}""")
+        refs  <- ok[FindReferencesOutput](
+                  agents.human,
+                  "find_references",
+                  s"""{"symbol":${json(JdkString)}}"""
+                )
+      } yield {
+        val hit = found.symbols.find(_.symbol == JdkString)
+        expect(hit.isDefined, found.toString) and
+          expect.same(None, hit.flatMap(_.definition)) and
+          expect.same(Some("String"), hit.flatMap(_.displayName)) and
+          expect.same(List(location(consumer, appJava, consumerString)), refs.locations)
+      }
   }
 
   test("describe_symbol gives the release's definition and package") { agents =>

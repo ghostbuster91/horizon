@@ -153,6 +153,14 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     * without a second round trip. `COALESCE` in the conflict clause is what makes that
     * safe in the other direction too: re-ingesting a reference must not erase a display
     * name some other repository's index provided.
+    *
+    * A second statement then names the symbols that still have no display name, from
+    * their own strings ([[SymbolRow.fallbackName]]). Most of them are another document's
+    * of this snapshot and get their real name when it is ingested. The rest are symbols of
+    * code Horizon has not indexed (the JDK's, a third-party library's), and this name is
+    * the only thing `searchSymbols` can find them by. It is a separate statement because
+    * the upsert cannot tell a name the indexer gave from one read off the string, and the
+    * second must never replace the first.
     */
   def internSymbols(rows: Vector[SymbolRow]): IO[Map[Digest128, SymbolId]] =
     if rows.isEmpty then IO.pure(Map.empty)
@@ -162,7 +170,15 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       // same order — unsorted `Map` iteration order here is exactly what turns two
       // workers' overlapping batches into a deadlock instead of one waiting on the other.
       val distinct = rows.distinctBy(_.hash).sortBy(row => (row.hash.hi, row.hash.lo))
+      // The rows this updates were locked by the upsert just before, in the same
+      // transaction, so it takes no lock a concurrent worker could be waiting behind.
+      val unnamed = distinct.flatMap { row =>
+        if row.displayName.isEmpty then row.fallbackName.map(row.hash -> _) else None
+      }
       batched(distinct)(chunk => run(SnapshotWriterStatements.insertSymbols(chunk.size), chunk)) *>
+        batched(unnamed)(chunk =>
+          run(SnapshotWriterStatements.nameUnnamedSymbols(chunk.size), chunk)
+        ) *>
         batched(distinct.map(_.hash))(chunk =>
           all(SnapshotWriterStatements.selectSymbolIds(chunk.size), chunk)
         )
@@ -339,7 +355,11 @@ final case class SymbolRow(
     descriptors: String,
     isSentinel: Boolean,
     displayName: Option[String],
-    kindNum: Option[Int]
+    kindNum: Option[Int],
+    /** The name read off the symbol string, for a symbol this document has no metadata
+      * for. It only ever fills a `display_name` that is still null.
+      */
+    fallbackName: Option[String] = None
 )
 
 final case class DefinitionRow(
@@ -480,6 +500,16 @@ private object SnapshotWriterStatements {
                 kind_num = COALESCE(EXCLUDED.kind_num, symbol.kind_num)
           WHERE symbol.display_name IS DISTINCT FROM COALESCE(EXCLUDED.display_name, symbol.display_name)
              OR symbol.kind_num IS DISTINCT FROM COALESCE(EXCLUDED.kind_num, symbol.kind_num)""".command
+
+  private val symbolNameEncoder: Encoder[(Digest128, String)] = Codecs.digest128 *: text
+
+  def nameUnnamedSymbols(size: Int): Command[List[(Digest128, String)]] =
+    sql"""UPDATE symbol
+             SET display_name = named.display_name
+            FROM (VALUES ${symbolNameEncoder.values.list(size)})
+                 AS named(symbol_hash, display_name)
+           WHERE symbol.symbol_hash = named.symbol_hash
+             AND symbol.display_name IS NULL""".command
 
   def selectSymbolIds(size: Int): Query[List[Digest128], (Digest128, SymbolId)] =
     sql"""SELECT symbol_hash, id FROM symbol

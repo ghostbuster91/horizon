@@ -81,6 +81,19 @@ object McpQueries {
        |$LocationFields""".stripMargin
   )
 
+  /** What `search_symbols` sends since undefined symbols became searchable: the same
+    * fields as [[SearchSymbols]], which stays registered for the binaries that send it.
+    */
+  val SearchAllSymbols: PersistedQuery = PersistedQuery(
+    "McpSearchAllSymbols",
+    s"""query McpSearchAllSymbols($$query: String!, $$first: Int) {
+       |  searchSymbols(query: $$query, first: $$first, includeUndefined: true) {
+       |    nodes { text displayName kind definition { ...LocationFields } resolution }
+       |  }
+       |}
+       |$LocationFields""".stripMargin
+  )
+
   val Symbol: PersistedQuery = PersistedQuery(
     "McpSymbol",
     s"""query McpSymbol($$text: String!) {
@@ -253,6 +266,7 @@ object McpQueries {
   val all: List[PersistedQuery] =
     List(
       SearchSymbols,
+      SearchAllSymbols,
       Symbol,
       SymbolAt,
       References,

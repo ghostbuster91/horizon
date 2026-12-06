@@ -387,6 +387,13 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's
   `/user/repos` cached per user in `auth.RepoGrants`, failing closed. Every new statement
   over repo data must use the fragment, and every `DataSource` request carries `access`.
+- **A symbol may be named only to a viewer who could read it off a file**: a `ready`
+  snapshot they can read defines it, or references it (`SymbolVisibility`, used by
+  `symbol(text)` and `searchSymbols`). The second is how a symbol of code Horizon has not
+  indexed is reachable at all: the JDK's, a third-party library's. `searchSymbols` returns
+  those only with `includeUndefined`, which `search_symbols` passes and the editor's
+  shipped query does not. Ingest names such a symbol from its own string
+  (`SymbolRow.fallbackName`), and that name must never replace one an index gave.
 - **Across repositories, a repository's references are its default branch's** (ADR 0027).
   `GLOBAL` and `ORGANIZATION` count only the `ready` head of `refs/heads/<default_branch>`
   (`SymbolReferencesDataSource`'s `DefaultBranchHead`), because every branch and pull-request

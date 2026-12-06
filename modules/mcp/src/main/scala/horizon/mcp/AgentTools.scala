@@ -51,7 +51,7 @@ object AgentTools {
       def searchSymbols(query: String, limit: Int): IO[SearchSymbolsOutput] =
         graphql
           .run(
-            McpQueries.SearchSymbols,
+            McpQueries.SearchAllSymbols,
             JsonObject("query" -> query.asJson, "first" -> limit.max(1).min(100).asJson)
           )
           .flatMap(data =>

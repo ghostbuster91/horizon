@@ -121,28 +121,8 @@ object Roots {
                 FROM symbol sym
                WHERE sym.symbol_hash = ${Codecs.digest128}
                  AND (
-                   EXISTS (
-                     SELECT 1
-                       FROM definition d
-                       JOIN snapshot s ON s.id = d.snapshot_id
-                       JOIN repo r ON r.id = s.repo_id
-                      WHERE d.symbol_id = sym.id
-                        AND s.status = 'ready'
-                        AND ${RepoAccess.visible("r")}
-                   )
-                   OR EXISTS (
-                     SELECT 1
-                       FROM symbol_document sd
-                       JOIN snapshot s ON s.id = sd.snapshot_id
-                       JOIN repo r ON r.id = s.repo_id
-                      -- `symbol_document` has no index on `symbol_id` alone; include the
-                      -- denormalized `symbol_key` so Postgres probes `symbol_document_by_key`
-                      -- instead of sequentially scanning all 16 partitions.
-                      WHERE sd.symbol_key = sym.symbol_key
-                        AND sd.symbol_id = sym.id
-                        AND s.status = 'ready'
-                        AND ${RepoAccess.visible("r")}
-                   )
+                   ${SymbolVisibility.defined("sym")}
+                   OR ${SymbolVisibility.referenced("sym")}
                  )
             )"""
         .query(bool)

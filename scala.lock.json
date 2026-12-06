@@ -70341,6 +70341,7 @@
     "modules/api/src/main/scala/horizon/api/SymbolQueries.scala",
     "modules/api/src/main/scala/horizon/api/SymbolResolver.scala",
     "modules/api/src/main/scala/horizon/api/SymbolSearch.scala",
+    "modules/api/src/main/scala/horizon/api/SymbolVisibility.scala",
     "modules/api/src/main/scala/horizon/api/Types.scala",
     "modules/api/src/main/scala/horizon/api/ViewerContext.scala",
     "modules/api/src/main/scala/horizon/api/datasources/DefinitionDataSource.scala",

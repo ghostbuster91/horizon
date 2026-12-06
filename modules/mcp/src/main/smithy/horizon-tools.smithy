@@ -35,7 +35,10 @@ service HorizonTools {
 /// fields, ...) whose name contains the query. Returns each match's SCIP symbol string,
 /// which describe_symbol, find_references and find_implementations take, and where it is
 /// defined. Use it to find where a type or method from another repository or library
-/// lives.
+/// lives. A symbol of code that is not indexed (the JDK, a third-party library) is found
+/// when indexed code uses it. It comes back once, with no `definition` and no `kind`, under
+/// one of the versions its callers were built against; find_references on it lists the
+/// callers of every version.
 @mcpTool(name: "search_symbols")
 @readonly
 operation SearchSymbols {

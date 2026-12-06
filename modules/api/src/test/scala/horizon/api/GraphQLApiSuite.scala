@@ -311,6 +311,69 @@ object GraphQLApiSuite extends SimpleIOSuite {
     }
   }
 
+  test("searchSymbols finds what nothing defines when asked, through a readable caller only") {
+    def lib(version: String, name: String): String =
+      s"scip-java maven maven/com.thirdparty/lib $version com/thirdparty/$name#"
+    val unpackaged = "scip-java maven . . unpackaged/NowhereGhost#"
+
+    database.withConnection { connection =>
+      val rows                                 = Rows(connection)
+      val priv                                 = rows.repo("undefined-org", "priv-caller", "private")
+      val pub                                  = rows.repo("undefined-org", "pub-caller", "public")
+      val privS                                = rows.snapshot(priv, commitSha = Rows.sha(311), status = "ready")
+      val pubS                                 = rows.snapshot(pub, commitSha = Rows.sha(312), status = "ready")
+      val privDoc                              = rows.document(privS, "Hidden.java")
+      val pubDoc                               = rows.document(pubS, "Caller.java")
+      def calledFromPublic(text: String): Unit =
+        rows.posting(rows.symbol(text, pub), pubDoc, pubS, pub)
+      calledFromPublic(lib("1.0.0", "NowhereGadget"))
+      calledFromPublic(lib("1.0.0", "NowhereVersioned"))
+      calledFromPublic(lib("2.0.0", "NowhereVersioned"))
+      calledFromPublic(lib("2.0.0", "NowherePartly"))
+      calledFromPublic(unpackaged)
+      rows.definition(rows.symbol(lib("1.0.0", "NowherePartly"), pub), pubS, pubDoc)
+      rows.posting(rows.symbol(lib("1.0.0", "NowhereSecret"), priv), privDoc, privS, priv)
+    }
+
+    def texts(response: caliban.GraphQLResponse[CalibanError]): List[String] =
+      "\"text\":\"([^\"]*)\"".r
+        .findAllMatchIn(response.toResponseValue.toString)
+        .map(_.group(1))
+        .toList
+    def search(name: String, arguments: String): IO[List[String]] =
+      execute(s"""{ searchSymbols(query: "$name"$arguments) { nodes { text } } }""", human)
+        .map(texts)
+    val asked = ", includeUndefined: true"
+
+    for {
+      unasked <- search("NowhereGadget", "")
+      gadget  <- search("NowhereGadget", asked)
+      located <-
+        execute(
+          s"""{ searchSymbols(query: "NowhereGadget"$asked) { nodes { definition { path } } } }""",
+          human
+        )
+      versioned <- search("NowhereVersioned", asked)
+      partly    <- search("NowherePartly", asked)
+      ghost     <- search("NowhereGhost", asked)
+      secret    <- search("NowhereSecret", asked)
+    } yield expect.all(
+      // The editor's shipped query passes no argument and shows only what has a location.
+      unasked == Nil,
+      gadget == List(lib("1.0.0", "NowhereGadget")),
+      located.toResponseValue.toString.contains("\"definition\":null"),
+      // One hit for the symbol, not one per version its callers pin: the references are
+      // the same either way (spec §2).
+      versioned == List(lib("2.0.0", "NowhereVersioned")),
+      // The version that is defined answers for the one that is not.
+      partly == List(lib("1.0.0", "NowherePartly")),
+      // No package, so no string to look it up by, and no definition to name it by place.
+      ghost == Nil,
+      // Referenced only where this viewer cannot read (spec §5).
+      secret == Nil
+    )
+  }
+
   test(
     "LoginRoutes enforces OAuth CSRF state cookie, handles callback errors, and revokes on POST /logout"
   ) {

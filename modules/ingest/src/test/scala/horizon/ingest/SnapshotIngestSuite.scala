@@ -386,6 +386,45 @@ object SnapshotIngestSuite extends IOSuite {
     }
   }
 
+  test("a symbol nothing here defines is named from its own string") { ingested =>
+    // `java/lang/String#` is the JDK's: no document describes it, and this name is the only
+    // thing `searchSymbols` can find it by.
+    ingested.harness
+      .one(
+        sql"""SELECT display_name, kind_num FROM symbol
+               WHERE symbol_text = 'scip-java maven jdk 21 java/lang/String#'"""
+          .query(text.opt *: int4.opt)
+      )
+      .map(expect.same((Some("String"), None), _))
+  }
+
+  test("a name read off the string never replaces the one the indexer gave") { ingested =>
+    // Every document that references a symbol interns it with no metadata, in an order
+    // nobody controls, and the document that defines it has to win whichever comes first.
+    val indexed: Map[String, String] =
+      index.documents
+        .flatMap(_.symbols.flatMap(info => info.displayName.map(info.symbol -> _)))
+        .filter((symbol, _) => isGlobal(symbol))
+        .toMap
+    val differing = indexed.filter { (symbol, name) =>
+      ScipSymbol.parse(symbol) match {
+        case Right(global: ScipSymbol.Global) => !global.fallbackDisplayName.contains(name)
+        case _                                => false
+      }
+    }
+    ingested.harness
+      .query(sql"SELECT symbol_text, display_name FROM symbol".query(text *: text.opt))
+      .map { rows =>
+        val stored = rows.toMap
+        expect.all(
+          // Without a symbol whose two names differ this would pass for the wrong reason.
+          differing.nonEmpty,
+          indexed.forall((symbol, name) => stored.get(symbol).flatten.contains(name)),
+          stored.values.forall(_.isDefined)
+        )
+      }
+  }
+
   test("ranges the reader dropped are a warning and rows, not a failure") {
     // ADR 0031: the reader dropped what it could not read as text (notes §6). Ingest must
     // still take the document, sum the loss up in one warning, and keep every range as

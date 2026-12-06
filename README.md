@@ -360,7 +360,7 @@ result, for a script to read line by line.
 
 | Tool | What it answers |
 | --- | --- |
-| `search_symbols` | Symbols whose name contains a query, in every repository you can see |
+| `search_symbols` | Symbols whose name contains a query, in every repository you can see, and the JDK's or a third-party library's when indexed code uses them |
 | `describe_symbol` | A symbol's signature, documentation, package and definitions |
 | `find_references` | Who references a symbol, per file and by location, optionally leaving out one repository |
 | `find_implementations` | Implementations and overrides, at any depth |

@@ -214,7 +214,16 @@ final case class ImplementationsArgs(
     excludeRepository: Option[RepositoryRefInput] = None
 )
 final case class SymbolArgs(text: String)
-final case class SearchSymbolsArgs(query: String, first: Option[Int])
+
+/** `includeUndefined` also returns symbols no indexed snapshot defines (the JDK's, a
+  * third-party library's) when a snapshot the viewer can read references them. Off unless
+  * asked for: the editor's shipped query has no use for a hit without a location.
+  */
+final case class SearchSymbolsArgs(
+    query: String,
+    first: Option[Int],
+    includeUndefined: Option[Boolean] = None
+)
 final case class UnprovidedPackagesArgs(first: Option[Int], after: Option[String])
 final case class IngestJobArgs(id: String)
 

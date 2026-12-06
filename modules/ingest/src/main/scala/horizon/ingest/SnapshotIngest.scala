@@ -394,7 +394,8 @@ private final case class ParsedDocument(
         displayName = meta.flatMap(_.displayName),
         // proto3's unset int is 0 ("UnspecifiedKind"), which COALESCE would otherwise
         // treat as real data and use to clobber a kind_num a previous snapshot provided.
-        kindNum = meta.map(_.kindNum).filter(_ != 0)
+        kindNum = meta.map(_.kindNum).filter(_ != 0),
+        fallbackName = symbol.fallbackDisplayName
       )
     }
 

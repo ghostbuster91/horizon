@@ -195,6 +195,12 @@ object CrossRepoFixture {
   val consumerGreet1: Mention = Mention(7, "greet", LibGreet, isDefinition = false)
   val consumerGreet2: Mention = Mention(8, "greet", LibGreet, isDefinition = false)
 
+  /** The JDK's class, which no indexed repository defines: this caller is the only place
+    * Horizon has it from.
+    */
+  val JdkString: String       = "scip-java maven jdk 21 java/lang/String#"
+  val consumerString: Mention = Mention(5, "String", JdkString, isDefinition = false)
+
   val appJava: SourceFile = SourceFile(
     "src/main/java/com/acme/consumer/App.java",
     """package com.acme.consumer;
@@ -212,6 +218,7 @@ object CrossRepoFixture {
     List(
       consumerImport,
       Mention(4, "App", ConsumerApp, isDefinition = true),
+      consumerString,
       Mention(6, "Greeter", LibGreeter, isDefinition = false),
       consumerGreet1,
       consumerGreet2
