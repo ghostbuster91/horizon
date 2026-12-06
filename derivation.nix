@@ -1,4 +1,4 @@
-{ scala-cli-nix, temurin-bin-21 }:
+{ scala-cli-nix, temurin-bin-21, git }:
 
 # `horizon` — the one binary (api | worker | upload | repo | token | login | lsp | mcp),
 # built by running real sbt offline in the sandbox against `scala.lock.json`.
@@ -24,4 +24,23 @@ sbtNix.buildSbtApp {
     "modules/lsp/src/main/smithy"
     "modules/mcp/src/main/smithy"
   ];
+
+  # The launcher starts the JVM with a class-data-sharing archive of what an editor's or
+  # an agent's session loads (`nix/cds-archive.sh`), which halves the startup of
+  # `horizon lsp`, `horizon mcp` and `horizon mcp <tool>`. It is dumped here against the
+  # jars' final paths, and the jars this build made are first given the modification time
+  # the store will give them (1), since the archive checks it.
+  #
+  # The JVM's own log goes to stderr instead of its default, stdout, which is the protocol
+  # of `lsp` and `mcp`: an archive that does not match (a hand-edited classpath, a jar
+  # touched in place) is a warning there, and Horizon then starts without it.
+  attrOverrides = attrs: _platform: attrs // {
+    nativeBuildInputs = (attrs.nativeBuildInputs or [ ]) ++ [ git ];
+    postInstall = (attrs.postInstall or "") + ''
+      touch -d @1 $out/share/horizon/*.jar
+      bash ${./nix/cds-archive.sh} $out/bin/horizon $out/share/horizon/horizon.jsa
+      substituteInPlace $out/bin/horizon --replace-fail ' -cp ' \
+        " -XX:SharedArchiveFile=$out/share/horizon/horizon.jsa -Xlog:disable -Xlog:all=warning:stderr -cp "
+    '';
+  };
 }

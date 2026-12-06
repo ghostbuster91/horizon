@@ -71,6 +71,12 @@ lockfile as `scanKeys`), because smithy4s codegen resolves those itself at task 
 lockfile lists only `.scala` sources, and Smithy4s codegen reads those directories — a new
 codegen input directory has to be added there.
 
+That launcher starts the JVM with a class-data-sharing archive that the build dumps from
+offline `lsp`/`mcp` training sessions (`nix/cds-archive.sh`, ADR 0034). This halves
+editor and agent startup. A failing training run fails `nix build`, so check it when
+changing how those commands start up. The launcher also sends the JVM's own log to
+stderr, since stdout is the protocol of `lsp` and `mcp`.
+
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
 `objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).

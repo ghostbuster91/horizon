@@ -45,8 +45,8 @@ Log in once with `horizon login --url https://horizon.example.com`.
   names a repository Horizon knows.
 - `nvim horizon://owner/name@sha/path` works from any directory, without a checkout: when
   no server is running, opening a `horizon://` buffer starts one with no workspace. Neovim
-  does not wait for it: the buffer opens empty and fills in once the server is up, a
-  couple of seconds later. A line given with it (`nvim +42 horizon://...`) is lost, since
+  does not wait for it: the buffer opens empty and fills in once the server is up, about
+  a second later with the Nix build (twice that without it). A line given with it (`nvim +42 horizon://...`) is lost, since
   the buffer has no lines yet. With a server running, the file is there at once.
 - A URI ending in a slash is a directory of that commit, opened as a tree:
   `horizon://owner/name@sha/src/main/`, and `horizon://owner/name@sha/` for the

@@ -39,6 +39,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0031](0031-ranges-that-describe-no-text.md) | scalac's backwards ranges are decoded; any other range that describes no text is dropped and recorded | Accepted |
 | [0032](0032-logging-context-and-telemetry.md) | Log lines carry their request's or job's context, and telemetry goes through otel4s | Accepted |
 | [0033](0033-every-tracked-file-stored-once-per-content.md) | Every tracked file is uploaded, and a repository's texts are stored once per content | Accepted |
+| [0034](0034-client-startup-from-a-build-time-cds-archive.md) | The client commands start from a class-data-sharing archive made at build time | Accepted |
 
 ## Conventions
 
