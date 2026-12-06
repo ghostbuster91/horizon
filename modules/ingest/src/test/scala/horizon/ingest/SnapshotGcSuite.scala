@@ -271,8 +271,9 @@ object SnapshotGcSuite extends SimpleIOSuite {
       keys <- harness.objects.keys
     } yield expect.all(
       report.releaseDropped == 1,
-      // A release has no occurrence blobs, and its texts are its repository's (ADR 0033).
-      report.blobsDeleted == 0,
+      // Since ADR 0038 a release keeps its occurrence blob, while its text is its
+      // repository's (ADR 0033).
+      report.blobsDeleted == 1,
       remainingReleases == List(v1, v3),
       // v2's text is used by nothing now, but was claimed within the grace period.
       report.sourceTextsDeleted == 0,

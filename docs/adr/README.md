@@ -6,7 +6,7 @@ This directory records the architectural decisions made in Horizon — the conte
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](0001-postgres-and-s3-tiered-storage.md) | Postgres + S3 two-tier storage instead of a graph database | Accepted |
+| [0001](0001-postgres-and-s3-tiered-storage.md) | Postgres + S3 two-tier storage instead of a graph database | Accepted (the `release` profile superseded by 0038) |
 | [0002](0002-streaming-ingest-and-atomic-snapshot-flip.md) | Streaming SCIP ingest with per-document commits and atomic visibility flip | Accepted |
 | [0003](0003-bare-git-mirrors-via-jgit.md) | Bare local git mirrors read via JGit | Superseded by 0014 |
 | [0004](0004-postgres-job-queue-and-worker-lifecycle.md) | Postgres `SKIP LOCKED` job queue, retry backoff, heartbeats, and reaping | Accepted |
@@ -32,7 +32,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0024](0024-session-cipher-keys-in-kms.md) | Session cipher keys wrapped by KMS, versioned, and bound to their row | Accepted |
 | [0025](0025-actions-uploads-bound-to-commit-and-ref.md) | An Actions upload is for the commit and ref its job ran for | Accepted (a sync repository's job by 0029) |
 | [0026](0026-what-may-replace-a-commits-snapshot.md) | What a protected ref uploaded, a branch or a pull request does not replace | Accepted |
-| [0027](0027-references-from-default-branch-heads.md) | Across repositories, a repository's references are its default branch's | Accepted |
+| [0027](0027-references-from-default-branch-heads.md) | Across repositories, a repository's references are its default branch's | Accepted (a Maven artifact's by 0038) |
 | [0028](0028-retiring-the-snapshot-of-a-finished-ref.md) | The last snapshot of a ref that stops uploading is retired | Accepted |
 | [0029](0029-sync-repository-uploads-for-its-organization.md) | A sync repository uploads for the rest of its organization | Accepted |
 | [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
@@ -42,6 +42,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0034](0034-client-startup-from-a-build-time-cds-archive.md) | The client commands start from a class-data-sharing archive made at build time | Accepted |
 | [0035](0035-browser-extension-for-ghe-file-views.md) | A browser extension makes GHE's file view navigable | Accepted |
 | [0036](0036-a-snapshots-resolved-dependencies.md) | A snapshot records its build's resolved dependencies, sent by `horizon upload` | Accepted |
+| [0038](0038-a-release-keeps-what-a-branch-head-keeps.md) | A release keeps its occurrences and postings | Accepted |
 
 ## Conventions
 

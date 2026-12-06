@@ -159,6 +159,31 @@ object McpQueries {
        |$LocationFields""".stripMargin
   )
 
+  /** What `symbols_at` sends since a release keeps its occurrences (ADR 0038): whether a
+    * file has only its definitions is the document's to say, not the snapshot's kind.
+    * [[Occurrences]] stays registered for the binaries that send it.
+    */
+  val DocumentOccurrences: PersistedQuery = PersistedQuery(
+    "McpDocumentOccurrences",
+    s"""query McpDocumentOccurrences($$owner: String!, $$name: String!, $$revision: String,
+       |                             $$path: String!, $$startLine: Int!, $$endLine: Int!) {
+       |  repository(owner: $$owner, name: $$name) {
+       |    snapshot(revision: $$revision) {
+       |      commitSha
+       |      document(path: $$path) {
+       |        definitionsOnly
+       |        occurrences(startLine: $$startLine, endLine: $$endLine) {
+       |          range { startLine startCharacter endLine endCharacter }
+       |          isDefinition
+       |          symbol { text displayName definition { ...LocationFields } resolution }
+       |        }
+       |      }
+       |    }
+       |  }
+       |}
+       |$LocationFields""".stripMargin
+  )
+
   val FileText: PersistedQuery = PersistedQuery(
     "McpFileText",
     """query McpFileText($owner: String!, $name: String!, $revision: String, $path: String!) {
@@ -274,6 +299,7 @@ object McpQueries {
       Implementations,
       ImplementationsAt,
       Occurrences,
+      DocumentOccurrences,
       FileText,
       FileTexts,
       Tree,

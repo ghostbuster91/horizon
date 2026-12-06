@@ -74,7 +74,7 @@ final class SnapshotIngest private (
       tally <- documents.zipWithIndex
                  .evalMap { case (document, idx) =>
                    val count = (idx + 1L).toInt
-                   writeDocument(writer, request, repo, snapshot, document)
+                   writeDocument(writer, repo, snapshot, document)
                      .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
                  }
                  .compile
@@ -112,7 +112,6 @@ final class SnapshotIngest private (
     */
   private def writeDocument(
       writer: SnapshotWriter,
-      request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
       rawDocument: ScipDocument
@@ -157,7 +156,7 @@ final class SnapshotIngest private (
 
     for {
       (blobUri, source) <- (
-                             storeBlob(request.kind, snapshot, document),
+                             storeBlob(snapshot, document),
                              sourceToStore.traverse(storeSource(writer, repo, _))
                            ).parTupled
       tally <- writer.transact {
@@ -170,11 +169,9 @@ final class SnapshotIngest private (
                                    blobUri,
                                    source
                                  )
-                   ids        <- writer.internSymbols(parsed.symbolRows)
-                   definitions = parsed.definitionRows(snapshot, documentId, ids)
-                   postings    =
-                     if request.kind == SnapshotKind.Release then Vector.empty
-                     else parsed.postingRows(snapshot, documentId, repo, ids)
+                   ids          <- writer.internSymbols(parsed.symbolRows)
+                   definitions   = parsed.definitionRows(snapshot, documentId, ids)
+                   postings      = parsed.postingRows(snapshot, documentId, repo, ids)
                    relationships = parsed.relationshipRows(snapshot, ids)
                    _            <- writer.insertDefinitions(definitions)
                    _            <- writer.insertPostings(postings)
@@ -238,19 +235,15 @@ final class SnapshotIngest private (
     } yield claim
   }
 
-  /** Release snapshots get no blobs at all (spec §3): nobody browses files at `v1.2.3`, and
-    * dropping the bulk is what makes a release cheap enough to keep forever.
+  /** Every snapshot gets its blobs, a release too (ADR 0038): a definition in a library is
+    * where navigation arrives, and going on from there needs what that file refers to.
     *
-    * Nor does a document without occurrences, which is every file `horizon upload` added
+    * A document without occurrences gets none, which is every file `horizon upload` added
     * because the index did not name it (ADR 0033): a document without a blob answers with
     * its definitions, and it has none, so the blob would only say the same thing again.
     */
-  private def storeBlob(
-      kind: SnapshotKind,
-      snapshot: SnapshotId,
-      document: ScipDocument
-  ): IO[Option[String]] =
-    if kind == SnapshotKind.Release || document.occurrences.isEmpty then IO.pure(None)
+  private def storeBlob(snapshot: SnapshotId, document: ScipDocument): IO[Option[String]] =
+    if document.occurrences.isEmpty then IO.pure(None)
     else
       objects
         .put(
@@ -267,10 +260,12 @@ final class SnapshotIngest private (
     * both defined and referenced here counts as provided only: "consumes" should mean a
     * dependency, not a repository's own code.
     *
-    * Release snapshots populate `package_provided_by` only (spec §3): recording
+    * Release snapshots populate `package_provided_by` only (spec §3), which is the one
+    * thing a release still stores less of than a branch head (ADR 0038): recording
     * `package_consumed_by` for a release would cause historical releases to pin their own
     * dependencies indefinitely in `droppable_release_snapshot` and pollute
-    * `unprovided_package`.
+    * `unprovided_package`, where every library an indexed library uses would then wait
+    * to be indexed too (ADR 0037).
     */
   private def linkPackages(
       writer: SnapshotWriter,

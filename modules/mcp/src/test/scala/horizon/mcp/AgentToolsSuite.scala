@@ -175,9 +175,9 @@ object AgentToolsSuite extends SimpleIOSuite {
 
   test("symbols_at asks for 0-based lines and leaves out local symbols") {
     val api = StubGraphQL {
-      case ("McpOccurrences", vars)
+      case ("McpDocumentOccurrences", vars)
           if int(vars, "startLine").contains(4) && int(vars, "endLine").contains(6) =>
-        s"""{"repository":{"snapshot":{"commitSha":"abc","kind":"BRANCH_HEAD","document":{"occurrences":[
+        s"""{"repository":{"snapshot":{"commitSha":"abc","document":{"definitionsOnly":false,"occurrences":[
            |  {"range":{"startLine":4,"startCharacter":0,"endLine":4,"endCharacter":3},"isDefinition":true,
            |   "symbol":{"text":"local 0","displayName":null,"definition":null}},
            |  {"range":{"startLine":5,"startCharacter":2,"endLine":5,"endCharacter":13},"isDefinition":false,
@@ -262,10 +262,10 @@ object AgentToolsSuite extends SimpleIOSuite {
     case ("McpFileText", vars) if str(vars, "revision").contains("h1") =>
       s"""{"repository":{"snapshot":{"commitSha":"h1","document":{"language":"java",
          |  "text":${io.circe.Json.fromString(indexedMain).noSpaces}}}}}""".stripMargin
-    case ("McpOccurrences", vars)
+    case ("McpDocumentOccurrences", vars)
         if str(vars, "revision").contains("h1") && int(vars, "startLine").contains(1) &&
           int(vars, "endLine").contains(2) =>
-      s"""{"repository":{"snapshot":{"commitSha":"h1","kind":"BRANCH_HEAD","document":{"occurrences":[
+      s"""{"repository":{"snapshot":{"commitSha":"h1","document":{"definitionsOnly":false,"occurrences":[
          |  {"range":{"startLine":2,"startCharacter":4,"endLine":2,"endCharacter":10},"isDefinition":false,
          |   "symbol":{"text":"$Format","displayName":"format","resolution":"EXACT","definition":null}}
          |]}}}}""".stripMargin
@@ -310,8 +310,8 @@ object AgentToolsSuite extends SimpleIOSuite {
 
   test("other repositories, or a named revision, are answered as asked, untranslated") {
     val api = StubGraphQL {
-      case ("McpOccurrences", vars) if str(vars, "revision").contains("v1") =>
-        """{"repository":{"snapshot":{"commitSha":"c1","kind":"RELEASE","document":{"occurrences":[]}}}}"""
+      case ("McpDocumentOccurrences", vars) if str(vars, "revision").contains("v1") =>
+        """{"repository":{"snapshot":{"commitSha":"c1","document":{"definitionsOnly":true,"occurrences":[]}}}}"""
     }
     val tools = AgentTools.instance(api, Some(checkout))
     (

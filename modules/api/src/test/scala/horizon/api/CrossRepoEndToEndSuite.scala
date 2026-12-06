@@ -216,8 +216,8 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       )
       final case class Doc(refs: References) derives Decoder
 
-      // The release contributes no postings (spec §3: definitions only), so every caller is
-      // a branch head: two calls in the consumer at 1.2.3, one in billing at 1.1.0 — the
+      // A repository is counted by its default branch's head (ADR 0027), never by a release
+      // of its own, so every caller is a branch head: two calls in the consumer at 1.2.3, one in billing at 1.1.0 — the
       // latter joined in by the version-stripped `symbol_key`.
       val expectedGroups = Set(
         Group("consumer", appJava.path, 2),
@@ -464,43 +464,41 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
     }
   }
 
-  test("in a release document, with no blob, a definition's position still finds its references") {
-    ingested =>
-      val query =
-        s"""{
+  test("in a release document, a definition's position finds its references") { ingested =>
+    val query =
+      s"""{
            |  repository(owner: "$Org", name: "mylib") {
            |    snapshot(revision: "v1.2.3") {
            |      document(path: "${greeterJava.path}") {
            |        occurrences { range { startLine } isDefinition symbol { text } }
            |        refs: references(${at(
-            greeterJava,
-            greetMethod
-          )}, first: 10) { $ReferenceFields }
+          greeterJava,
+          greetMethod
+        )}, first: 10) { $ReferenceFields }
            |        hover(${at(greeterJava, greetMethod)}) { displayName }
            |      }
            |    }
            |  }
            |}""".stripMargin
-      final case class Hover(displayName: Option[String]) derives Decoder
-      final case class Doc(occurrences: List[Json], refs: References, hover: Option[Hover])
-          derives Decoder
-      navigate[Doc](ingested, query, DocumentPath*).map { doc =>
-        // A release keeps no occurrence blob (spec §3), so its occurrences are its
-        // definitions, from Postgres …
-        expect.same(
-          List((greeterClass.line, LibGreeter), (greetMethod.line, LibGreet)),
-          doc.occurrences.map(o =>
-            (
-              o.hcursor.downField("range").get[Int]("startLine").toOption.get,
-              o.hcursor.downField("symbol").get[String]("text").toOption.get
-            )
+    final case class Hover(displayName: Option[String]) derives Decoder
+    final case class Doc(occurrences: List[Json], refs: References, hover: Option[Hover])
+        derives Decoder
+    navigate[Doc](ingested, query, DocumentPath*).map { doc =>
+      // This file only defines things, so its occurrences are its definitions …
+      expect.same(
+        List((greeterClass.line, LibGreeter), (greetMethod.line, LibGreet)),
+        doc.occurrences.map(o =>
+          (
+            o.hcursor.downField("range").get[Int]("startLine").toOption.get,
+            o.hcursor.downField("symbol").get[String]("text").toOption.get
           )
-        ) and
-          expect(doc.occurrences.forall(_.hcursor.get[Boolean]("isDefinition").contains(true))) and
-          // … and the definition the editor jumped to answers like an occurrence would.
-          expect.same(3, doc.refs.totalCount) and
-          // … and so does hover, with the definition's name.
-          expect.same(Some(Hover(Some("greet"))), doc.hover)
-      }
+        )
+      ) and
+        expect(doc.occurrences.forall(_.hcursor.get[Boolean]("isDefinition").contains(true))) and
+        // … and the definition the editor jumped to answers like an occurrence would.
+        expect.same(3, doc.refs.totalCount) and
+        // … and so does hover, with the definition's name.
+        expect.same(Some(Hover(Some("greet"))), doc.hover)
+    }
   }
 }

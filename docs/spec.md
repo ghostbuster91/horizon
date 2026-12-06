@@ -275,12 +275,15 @@ good either: it is retired when GHE's webhook says the pull request closed or th
 was deleted, or when nothing newer has arrived for 30 days. The default branch, a
 release, and a ref GHE protects are exempt from that limit (ADR 0028).
 
-**`release` — definition-only, effectively immortal.** A release snapshot exists purely
-to answer "where is this defined", so it needs `symbol` + `definition` +
-`package_provided_by` and nothing else. Nobody browses files at `v1.2.3`, and nobody
-asks what `v1.2.3` references. Dropping the postings and blobs — which are the bulk —
-makes a release snapshot small enough to keep indefinitely, which it must be: you
-cannot GC a release while consumers still point at it.
+**`release` — the same data, kept while it is depended on.** A release exists to answer
+"where is this defined" for the version a caller was built against, and an exact jump
+lands in it. So it keeps what a branch head keeps, definitions, postings, occurrence blobs
+and source text, and navigation goes on from where the jump landed (ADR 0038). It was
+definitions only at first, which made it small and made every such jump a dead end.
+
+What a release does **not** record is `package_consumed_by`: its own dependencies would be
+pinned by it for as long as it is kept, and would fill the onboarding queue (§7) with every
+library an indexed library uses.
 
 **GC for releases is consumption-driven, not count-based.** A release snapshot is
 droppable exactly when no `ready` snapshot's `package_consumed_by` names its package
@@ -289,16 +292,9 @@ last K releases" would break navigation for the one laggard service still pinned
 `1.0.4`.
 
 Retain the raw uploaded `index.scip` for `release` snapshots indefinitely (they are
-compact in object storage, and cheap compared to re-running CI on an old tag). That
-keeps the door open to promoting a release to full data later, if browsing at a tag ever
-turns out to matter.
-
-**Known cliff:** a step-3 exact hit lands in a definition-only snapshot, so you arrive
-at the right file and line — a release keeps its source text (ADR 0014) — but that
-file carries no occurrences and is therefore not itself navigable. Clicking onward
-means jumping to the provider's default-branch HEAD, where full data exists. Accepted
-for v1; the per-repo escape hatch is opting a heavily-browsed library into full
-retention for its releases.
+compact in object storage, and cheap compared to re-running CI on an old tag). A release
+ingested before ADR 0038 has no occurrences, says so (`Document.definitionsOnly`), and
+gets them when it is uploaded again.
 
 ### Supporting stores
 
@@ -355,8 +351,8 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
      symbol dictionary, zstd-compresses it, puts it to object storage, and records the
      `document` row with the git blob sha.
    - Derives `package_provided_by` from defined symbols' coordinates and
-     `package_consumed_by` from referenced ones. For a `release` snapshot the pipeline
-     stops here: no postings, no blobs (§3).
+     `package_consumed_by` from referenced ones. A `release` snapshot records only the
+     first (§3); in everything else it is ingested as a branch head is (ADR 0038).
    - Records the build's resolved dependency list the upload sent, if it sent one, as
      `snapshot_dependency`, for both kinds (ADR 0036).
    - Computes `sentinel_ratio` (§7). A high ratio is informational — an all-sentinel

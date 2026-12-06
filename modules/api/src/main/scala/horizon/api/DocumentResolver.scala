@@ -32,6 +32,11 @@ final case class Document(
     path: String,
     language: Option[String],
     text: ZQuery[ViewerContext, Throwable, String],
+    /** True when only this file's definitions are known, not what it refers to: a release
+      * ingested before releases kept their occurrences (ADR 0038). `occurrences` then lists
+      * the definitions alone.
+      */
+    definitionsOnly: Boolean,
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
     /** The symbol at a position, resolved as `hover`/`definition`/`references` resolve it,
       * so a client can ask everything about it in one query and tell "nothing here" (null)
@@ -62,6 +67,7 @@ object DocumentResolver {
       path = handle.relativePath,
       language = handle.language,
       text = textQuery(handle, env),
+      definitionsOnly = handle.occurrenceBlobUri.isEmpty,
       occurrences = args => occurrencesQuery(handle, args, env),
       symbol = args => withSymbolAt(handle, env, args.line, args.character)(ZQuery.succeed(_)),
       hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),
@@ -119,7 +125,7 @@ object DocumentResolver {
     }
 
   /** The occurrences on `[startLine, endLine]`. A document with no blob (a `release`
-    * snapshot keeps definitions only, spec §3) answers with its definitions, which Postgres
+    * ingested before releases kept theirs, ADR 0038) answers with its definitions, which Postgres
     * holds precisely for every snapshot kind, the same fallback [[withSymbolAt]] makes.
     */
   private def occurrencesQuery(

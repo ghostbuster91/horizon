@@ -252,11 +252,12 @@ millions of individually-uninteresting rows:
   so anything new that stores or drops a text has to keep that order.
 
 Two snapshot **kinds** drive two different retention profiles (`snapshot.kind`):
-`branch_head` (full data: definitions + postings + blobs, aggressively GC'd) and
-`release` (definitions only, kept indefinitely — exact cross-repo resolution needs the
-*immutable* version a caller actually compiled against). Ingest branches on `kind` in
-several places (`SnapshotIngest.storeBlob`, `linkPackages`) — check both when touching
-the write path.
+`branch_head` (aggressively GC'd) and `release` (kept while a `ready` snapshot consumes a
+package it provides — exact cross-repo resolution needs the *immutable* version a caller
+actually compiled against). Both store the same data, definitions + postings + blobs
+(ADR 0038), with one exception: a release records no `package_consumed_by`
+(`SnapshotIngest.linkPackages`), or its dependencies would be pinned by it and queue up to
+be indexed themselves.
 
 Two keys per symbol serve two different directions and must not be conflated:
 `symbol_hash` (exact, version included — definition resolution) vs. `symbol_key`

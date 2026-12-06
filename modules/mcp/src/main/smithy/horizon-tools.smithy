@@ -226,9 +226,10 @@ operation SymbolsAt {
         @required
         checkout: Boolean
 
-        /// True when this commit is a release, which Horizon keeps definitions of only:
-        /// `occurrences` then lists the symbols defined on these lines, and nothing they
-        /// reference. Read the code to see what it uses.
+        /// True when Horizon has only this file's definitions, which is so for a release
+        /// indexed before releases kept everything: `occurrences` then lists the symbols
+        /// defined on these lines, and nothing they reference. Read the code to see what it
+        /// uses.
         @required
         definitionsOnly: Boolean
 
@@ -595,8 +596,8 @@ list Snapshots {
     member: SnapshotInfo
 }
 
-/// `branch_head`: a branch's commit, with every reference in it. `release`: a published
-/// version, kept for its definitions only.
+/// `branch_head`: a branch's commit. `release`: a published version, kept for as long as
+/// indexed code is built against it.
 enum SnapshotKind {
     BRANCH_HEAD = "branch_head"
     RELEASE = "release"

@@ -493,7 +493,7 @@ object SnapshotIngestSuite extends IOSuite {
   }
 
   test(
-    "a release snapshot writes definitions and text only: no blobs, no postings, no consumed packages"
+    "a release snapshot writes what a branch head does, except the packages it consumes"
   ) {
     for {
       harness <- IngestHarness.create("ingest_release")
@@ -513,17 +513,18 @@ object SnapshotIngestSuite extends IOSuite {
       keys        <- harness.objects.keys
     } yield expect.all(
       summary.definitions == globalDefinitions,
-      summary.postings == 0,
-      summary.blobs == 0,
-      // ADR 0014: a release keeps its text, because an exact jump lands in it.
+      // ADR 0038: an exact jump lands in a release, and navigation goes on from there.
+      summary.postings == distinctPostings,
+      summary.blobs == 26,
       summary.sources == 26,
       definitions == globalDefinitions.toLong,
-      postings == 0L,
+      postings == distinctPostings.toLong,
+      // The one thing left out: what it consumes would otherwise be pinned by it for good,
+      // and wait to be indexed in its turn (ADR 0037).
       consumed == 0L,
-      withBlob == 0L,
+      withBlob == 26L,
       withSource == 26L,
-      keys.size == 26,
-      keys.forall(_.contains("/sources/"))
+      keys.size == 52
     )
   }
 

@@ -210,9 +210,27 @@ object SymbolReferencesDataSource {
     /** The one snapshot that stands for a repository when references are added up across
       * repositories (ADR 0027): the `ready` head of its default branch, per tool. Spelled
       * as `DefinitionDataSource` spells the default branch, `refs/heads/` included.
+      *
+      * A Maven artifact has no branch (ADR 0037), and its releases keep their postings
+      * (ADR 0038), so it is counted by one of those: the release indexed last. One, for the
+      * reason a repository is counted by one branch: every version of a library repeats
+      * most of the calls it makes to itself.
       */
     private val DefaultBranchHead: String =
-      "s.kind = 'branch_head' AND s.ref = 'refs/heads/' || r.default_branch"
+      """(
+           (s.kind = 'branch_head' AND s.ref = 'refs/heads/' || r.default_branch)
+           OR (
+             r.ghe_org LIKE 'maven:%'
+             AND s.id = (
+               SELECT latest.id
+                 FROM snapshot latest
+                WHERE latest.repo_id = r.id AND latest.status = 'ready'
+                  AND latest.kind = 'release'
+                ORDER BY latest.indexed_at DESC NULLS LAST, latest.id DESC
+                LIMIT 1
+             )
+           )
+         )"""
 
     def totalsGlobal(
         size: Int

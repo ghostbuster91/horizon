@@ -204,8 +204,8 @@ object AgentTools {
           out    <- answer.checkout match {
                    case None =>
                      occurrences(repo, answer.revision, path, line - 1, last - 1).map {
-                       (commit, release, found) =>
-                         SymbolsAtOutput(commit, checkout = false, release, found)
+                       (commit, partial, found) =>
+                         SymbolsAtOutput(commit, checkout = false, partial, found)
                      }
                    case Some(local) =>
                      lineMap(local, repo, answer.revision, path).flatMap { (commit, map) =>
@@ -213,19 +213,19 @@ object AgentTools {
                        if indexed.isEmpty then IO.raiseError(changedLines(path, line, last, commit))
                        else
                          occurrences(repo, Some(commit), path, indexed.min, indexed.max).map {
-                           (commit, release, found) =>
+                           (commit, partial, found) =>
                              val onDisk = found
                                .flatMap(onCheckout(map, _))
                                .filter(o => o.line >= line && o.line <= last)
-                             SymbolsAtOutput(commit, checkout = true, release, onDisk)
+                             SymbolsAtOutput(commit, checkout = true, partial, onDisk)
                          }
                      }
                  }
         } yield out
       }
 
-      /** The occurrences on the 0-based `[first, last]`, with the commit and whether it is a
-        * release.
+      /** The occurrences on the 0-based `[first, last]`, with the commit and whether the
+        * file has only its definitions.
         */
       private def occurrences(
           repo: RepoSlug,
@@ -236,17 +236,17 @@ object AgentTools {
       ): IO[(String, Boolean, List[Occurrence])] =
         for {
           data <- graphql.run(
-                    McpQueries.Occurrences,
+                    McpQueries.DocumentOccurrences,
                     fileVars(repo, revision, path)
                       .add("startLine", first.asJson)
                       .add("endLine", last.asJson)
                   )
           snapshot <- snapshotOf(data, repo.render, revision)
           commit   <- decode[String](snapshot.downField("commitSha"))
-          kind     <- decode[String](snapshot.downField("kind"))
           document <- at(snapshot, "document").liftTo[IO](noFile(repo.render, path, commit))
+          partial  <- decode[Boolean](document.downField("definitionsOnly"))
           found    <- decode[List[Occurrence]](document.downField("occurrences"))
-        } yield (commit, kind == "RELEASE", found.filterNot(_.symbol.startsWith("local ")))
+        } yield (commit, partial, found.filterNot(_.symbol.startsWith("local ")))
 
       /** Which commit a call about `repo` at `revision` is answered from: the checkout's
         * newest indexed ancestor when `repo` is the checkout's and no revision is named, the

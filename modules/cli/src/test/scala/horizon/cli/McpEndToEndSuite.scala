@@ -352,7 +352,7 @@ object McpEndToEndSuite extends IOSuite {
         expect(!old.definitionsOnly)
   }
 
-  test("symbols_at in a release lists its definitions and says that is all there is") { agents =>
+  test("symbols_at in a release reads its occurrences, as in a branch") { agents =>
     ok[SymbolsAtOutput](
       agents.human,
       "symbols_at",
@@ -360,7 +360,7 @@ object McpEndToEndSuite extends IOSuite {
           greeterJava.path
         )},"revision":"v1.2.3","line":1,"endLine":${greeterJava.lineCount}}"""
     ).map { out =>
-      expect(out.definitionsOnly) and
+      expect(!out.definitionsOnly) and
         expect.same(List(LibGreeter, LibGreet), out.occurrences.map(_.symbol)) and
         expect(out.occurrences.forall(_.isDefinition)) and
         expect.same(
