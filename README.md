@@ -736,6 +736,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | [docs/spec.md](docs/spec.md) | The specification: architecture, data model, API, auth, ingest, risks |
 | [docs/scip-notes.md](docs/scip-notes.md) | What `scip-java` *actually* emits, verified against its source |
 | [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records (ADRs) |
+| [docs/agent-eval.md](docs/agent-eval.md) | Scenarios for testing whether Horizon helps a coding agent (designed, not yet run) |
 
 [scip]: https://github.com/sourcegraph/scip
 [scip-java]: https://github.com/sourcegraph/scip-java
