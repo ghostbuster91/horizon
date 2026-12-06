@@ -196,6 +196,13 @@ already embeds its sources. Horizon stores each file's text once per repository 
 content, so later snapshots reuse a file that hasn't changed
 ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)).
 
+It also sends the build's resolved dependencies, transitive ones included, read from the
+`*dependencies.txt` files scip-java's build plugins leave in the targetroot
+(`target/scip-targetroot` or `build/scip-targetroot` under the source root, or
+`--dependencies <path>`). That list is what "which repositories use library X at version
+Y" is answered from (`find_dependents` below). Without it, the snapshot has no list and
+counts as unknown, never as unaffected.
+
 The CLI uploads the index directly to object storage through a presigned URL, so the
 bytes never go through the API. Uploading the same commit again replaces its snapshot
 cleanly, so a CI retry does no harm.
@@ -342,6 +349,7 @@ horizon mcp symbols_at acme/billing src/main/java/com/acme/Main.java 12
 horizon mcp read_file acme/mylib src/main/java/com/acme/Greeter.java | jq -r .content
 horizon mcp read_files '[{"repository":"acme/mylib","path":"src/main/java/com/acme/Greeter.java"},
   {"repository":"acme/billing","path":"src/main/java/com/acme/Main.java","startLine":10,"endLine":20}]' --jsonl
+horizon mcp find_dependents org.apache.logging.log4j:log4j-core --at-least 2.0 --below 2.17.1
 ```
 
 `--jsonl`, on a tool whose result is one list (`read_files`, `find_files`,
@@ -360,6 +368,7 @@ result, for a script to read line by line.
 | `find_files` | Files of an indexed repository whose path contains a query |
 | `list_repositories` | What is indexed |
 | `list_snapshots` | The indexed commits of a repository, newest first, and which one answers your checkout |
+| `find_dependents` | Which repositories' default branches resolve a library at a version or in a range (e.g. a security advisory's), and how many have no dependency list |
 
 When started inside a git checkout, calls about that repository without a `revision` are
 answered from its newest indexed ancestor, with line numbers mapped to your checkout.
@@ -371,7 +380,7 @@ comments there are the descriptions the model reads.
 
 `/api/graphql` serves navigation (repositories, snapshots, file trees and text,
 occurrences, definition/references/implementations/hover by position, symbol search,
-unprovided packages) and the ingest control plane. `/graphiql` is the explorer. The
+unprovided packages, a package's dependents) and the ingest control plane. `/graphiql` is the explorer. The
 schema is described in [spec §6](docs/spec.md#6-graphql-api).
 
 Only signed-in users may send ad-hoc queries, and those are rate-limited. Everything else

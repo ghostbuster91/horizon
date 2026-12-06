@@ -275,8 +275,13 @@ object IngestWorker {
             case Right(true)  => IO.unit
             case Left(_)      => IO.unit
           }
+      val dependencies =
+        if upload.hasDependencyList then
+          IndexUploads.instance(sessions, objects).dependencies(claimed.uploadId).map(Some(_))
+        else IO.none
       toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
         for {
+          listed <- dependencies
           source <- ScipIndexReader.open(in)
           request =
             SnapshotRequest(
@@ -285,7 +290,8 @@ object IngestWorker {
               upload.ref,
               upload.kind,
               source.metadata,
-              upload.fromProtectedRef
+              upload.fromProtectedRef,
+              listed
             )
           summary <- ingest.run(request, source.documents, onProgress = reportProgress)
         } yield summary

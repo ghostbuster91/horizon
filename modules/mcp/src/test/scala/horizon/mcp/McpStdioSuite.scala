@@ -72,6 +72,7 @@ object McpStdioSuite extends SimpleIOSuite {
           Some(
             List(
               "describe_symbol",
+              "find_dependents",
               "find_files",
               "find_implementations",
               "find_references",

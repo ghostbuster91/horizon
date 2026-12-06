@@ -276,6 +276,14 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    forever, and `IngestJobs.markFailed` decides requeue-vs-permanently-failed from the
    attempt count the claim already incremented.
 
+A build's resolved dependency list (ADR 0036) travels as `createIndexUpload`'s
+`dependencies`, read by the CLI from scip-java's `*dependencies.txt` files
+(`cli.DependencyLists`), staged in `index_upload_dependency` and recorded by ingest as
+`snapshot_dependency`, which `packageDependents` (and the `find_dependents` tool) read from
+each repository's default branch. It is not `package_consumed_by`, which is what the code
+references, and "no list" (`has_dependency_list = false`) is unknown, never "depends on
+nothing": anything new over dependencies keeps the two apart.
+
 Idempotency is load-bearing throughout: same `(repo, commit_sha, tool_name)` replaces
 cleanly (CI retries), same `upload_id` finalizes to the same job. Two uploads do not
 replace (ADR 0026): a branch's, of a commit indexed from a protected ref, and a pull

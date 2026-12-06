@@ -78,12 +78,49 @@ final case class UnprovidedPackage(
 
 final case class UnprovidedPackageConnection(nodes: List[UnprovidedPackage], pageInfo: PageInfo)
 
+/** A repository whose default branch's build resolves a package at a version asked about
+  * (ADR 0036): the snapshot that says so, and which of the asked-about versions its list
+  * names. A build of several projects can resolve more than one.
+  */
+final case class PackageDependent(
+    repoOwner: String,
+    repoName: String,
+    commitSha: String,
+    ref: String,
+    indexedAt: Option[Instant],
+    versions: List[String]
+)
+
+final case class PackageDependentConnection(
+    nodes: List[PackageDependent],
+    pageInfo: PageInfo,
+    /** Every page's repositories together. */
+    repositoryCount: Int,
+    /** Repositories you can see whose default branch has no ready snapshot with a
+      * dependency list: not known to be unaffected, only not known.
+      */
+    repositoriesWithoutDependencyList: Int
+)
+
 // ---------------------------------------------------------------------------------------
 // Field arguments. Caliban represents `field(arg: T): X` as `ArgsCaseClass => X` on the
 // parent type, with `ArgBuilder` derived the same way `Schema` is for output types.
 // ---------------------------------------------------------------------------------------
 
 final case class RepositoryArgs(owner: String, name: String)
+
+/** `packageDependents`: `name` is `maven/<group>/<artifact>` or `<group>:<artifact>`.
+  * `version` asks for one version; `atLeast` (inclusive) and `below` (exclusive) for a
+  * range, either end open; none of them for every version.
+  */
+final case class PackageDependentsArgs(
+    name: String,
+    version: Option[String],
+    atLeast: Option[String],
+    below: Option[String],
+    first: Option[Int],
+    after: Option[String]
+)
 final case class RepositoriesArgs(first: Option[Int], after: Option[String], query: Option[String])
 final case class SnapshotArgs(revision: Option[String])
 final case class SnapshotsArgs(first: Option[Int], after: Option[String])
@@ -194,8 +231,15 @@ final case class CreateIndexUploadInput(
       * with it how visible the repository is, and it is neither stored nor used for
       * anything else. OIDC and human uploads carry their own answer and ignore it.
       */
-    gheToken: Option[String] = None
+    gheToken: Option[String] = None,
+    /** The build's resolved dependencies (ADR 0036), transitive ones included. Omitted,
+      * the snapshot has no list, which is not the same as an empty one.
+      */
+    dependencies: Option[List[PackageInput]] = None
 )
+
+/** A package as `Package` names it: `maven/<group>/<artifact>` and a version. */
+final case class PackageInput(name: String, version: String)
 
 final case class CreateIndexUploadArgs(input: CreateIndexUploadInput)
 

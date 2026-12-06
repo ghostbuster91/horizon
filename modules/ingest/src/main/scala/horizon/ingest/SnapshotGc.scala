@@ -9,7 +9,7 @@ import skunk.codec.all.*
 import skunk.data.Completion
 import skunk.implicits.*
 
-import horizon.db.{Codecs, SnapshotId}
+import horizon.db.{Codecs, SnapshotId, UploadId}
 import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
 
 /** Retention policy for [[SnapshotGc]] (spec §3).
@@ -59,6 +59,8 @@ final case class GcReport(
     /** Stored source texts no document named any more (ADR 0033), rows and objects. */
     sourceTextsDeleted: Int,
     uploadsAbandoned: Int,
+    /** Staged dependency lists dropped (ADR 0036): one per upload, not per row. */
+    dependencyListsDropped: Int,
     oauthAttemptsDeleted: Int,
     sessionsDeleted: Int
 ) {
@@ -77,7 +79,9 @@ final case class GcReport(
   *      past `releaseGracePeriod` (leaving permanent raw uploads intact).
   *   4. Deletes the stored source texts that no document names any more, now that steps
   *      1–3 have dropped theirs (ADR 0033).
-  *   5. Marks expired `awaiting_upload` rows in `index_upload` as `abandoned`.
+  *   5. Marks expired `awaiting_upload` rows in `index_upload` as `abandoned`, then drops
+  *      the dependency lists staged for uploads that are abandoned or whose job is
+  *      finished (ADR 0036).
   *   6. Prunes expired `oauth_attempt` and old expired `session` rows.
   */
 trait SnapshotGc[F[_]] {
@@ -107,6 +111,7 @@ object SnapshotGc {
         releaseResult    <- sweepDroppableReleases
         sourceTexts      <- sweepSourceTexts(0)
         uploadsAbandoned <- abandonExpiredUploads
+        listsDropped     <- dropFinishedDependencyLists
         oauthDeleted     <- pruneExpiredOAuthAttempts
         sessionsDeleted  <- pruneExpiredSessions
       } yield GcReport(
@@ -117,6 +122,7 @@ object SnapshotGc {
         blobsDeleted = branchHeadResult._2 + failedResult._2 + releaseResult._2,
         sourceTextsDeleted = sourceTexts,
         uploadsAbandoned = uploadsAbandoned,
+        dependencyListsDropped = listsDropped,
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
       )
@@ -226,6 +232,12 @@ object SnapshotGc {
           case _                        => 0
         }
       }
+
+    /** A list is needed until its job has made it the snapshot's. A job that is requeued
+      * is neither `ready` nor `failed`, so its retry still finds the list.
+      */
+    private def dropFinishedDependencyLists: IO[Int] =
+      sessions.use(_.execute(SnapshotGcStatements.dropFinishedDependencyLists).map(_.size))
 
     private def pruneExpiredOAuthAttempts: IO[Int] =
       sessions.use { session =>
@@ -384,6 +396,23 @@ private object SnapshotGcStatements {
              SET state = 'abandoned'
            WHERE state = 'awaiting_upload'
              AND expires_at < now()""".command
+
+  /** Returns one row per upload whose list it dropped. */
+  val dropFinishedDependencyLists: Query[Void, UploadId] =
+    sql"""WITH finished AS (
+            SELECT iu.id
+              FROM index_upload iu
+              LEFT JOIN ingest_job j ON j.upload_id = iu.id
+             WHERE iu.has_dependency_list
+               AND (iu.state = 'abandoned' OR j.status IN ('ready', 'failed'))
+          ),
+          dropped AS (
+            DELETE FROM index_upload_dependency d
+             USING finished f
+             WHERE d.upload_id = f.id
+         RETURNING d.upload_id
+          )
+          SELECT DISTINCT upload_id FROM dropped""".query(Codecs.uploadId)
 
   val pruneExpiredOAuthAttempts: Command[Void] =
     sql"""DELETE FROM oauth_attempt

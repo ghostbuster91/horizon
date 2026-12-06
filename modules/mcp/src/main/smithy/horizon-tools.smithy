@@ -27,6 +27,7 @@ service HorizonTools {
         FindFiles
         ListRepositories
         ListSnapshots
+        FindDependents
     ]
 }
 
@@ -481,6 +482,76 @@ operation ListRepositories {
         @required
         repositories: Repositories
     }
+}
+
+/// Find the repositories that depend on a library, for example to see which ones a
+/// security advisory affects. Answered from each repository's default branch and its
+/// build's full resolved dependency list: transitive and runtime-only dependencies count,
+/// and so do test-only ones. Give `version` for one version, or `atLeast` and `below` for
+/// an advisory's affected range; neither, for every version. `unknownCount` repositories
+/// have no dependency list: they may be affected too, Horizon cannot tell. To see whether
+/// a dependent actually calls the vulnerable code, use find_references on that symbol.
+@mcpTool(name: "find_dependents")
+@readonly
+operation FindDependents {
+    input := {
+        /// The library, as Maven names it, `group:artifact` (e.g.
+        /// `org.apache.logging.log4j:log4j-core`), or as Horizon does,
+        /// `maven/group/artifact`.
+        @required
+        package: String
+
+        /// Exactly this version.
+        version: String
+
+        /// The lowest affected version, inclusive.
+        atLeast: String
+
+        /// The first version not affected: only versions below it count.
+        below: String
+
+        /// How many repositories to return, at most 200.
+        limit: Integer = 200
+    }
+
+    output := {
+        /// How many repositories you can see depend on it; more than `dependents` lists
+        /// when that was cut at `limit`.
+        @required
+        repositoryCount: Integer
+
+        /// Repositories you can see whose default branch has no dependency list, so
+        /// whether they depend on it is unknown.
+        @required
+        unknownCount: Integer
+
+        @required
+        dependents: Dependents
+    }
+}
+
+/// A repository whose default branch's build resolves the library.
+structure DependentInfo {
+    /// `owner/name`.
+    @required
+    repository: String
+
+    /// The indexed commit of its default branch this comes from.
+    @required
+    commit: String
+
+    /// The versions of the library its build resolves, of those asked about. Several
+    /// projects of one build can resolve different ones.
+    @required
+    versions: Versions
+}
+
+list Dependents {
+    member: DependentInfo
+}
+
+list Versions {
+    member: String
 }
 
 /// An indexed commit.

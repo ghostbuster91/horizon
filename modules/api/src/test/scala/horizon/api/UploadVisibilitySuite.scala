@@ -127,7 +127,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       ref: String = "refs/heads/main",
       kind: String = "BRANCH_HEAD",
       declaredDefaultBranch: String = "main",
-      sync: SyncRepositories[IO] = SyncRepositories.disabled
+      sync: SyncRepositories[IO] = SyncRepositories.disabled,
+      dependencies: Option[String] = None
   ): IO[(GraphQLResponse[CalibanError], List[(String, String)])] =
     Ref.of[IO, List[(String, String)]](Nil).flatMap { asked =>
       val harness = new ApiHarness(
@@ -136,7 +137,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         gheRepositories = Ghe(answers, asked),
         syncRepositories = sync
       )
-      val ghe      = gheToken.fold("")(token => s""", gheToken: "$token"""")
+      val ghe = gheToken.fold("")(token => s""", gheToken: "$token"""") +
+        dependencies.fold("")(list => s", dependencies: $list")
       val mutation =
         s"""mutation {
            |  createIndexUpload(input: {
@@ -604,6 +606,61 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         )(_.getBoolean(1)).toList
       )
     )
+
+  /** `(has_dependency_list, staged name@version, sorted)` of the upload of `commit`. */
+  private def stagedDependencies(commit: Int): IO[Option[(Boolean, List[String])]] =
+    IO(
+      database.withConnection { connection =>
+        connection
+          .query(
+            s"""SELECT iu.has_dependency_list,
+                       coalesce(string_agg(d.name || '@' || d.version, ' ' ORDER BY d.name, d.version), '')
+                  FROM index_upload iu
+                  LEFT JOIN index_upload_dependency d ON d.upload_id = iu.id
+                 WHERE iu.commit_sha = '${Rows.sha(commit)}'
+                 GROUP BY iu.has_dependency_list"""
+          )(r => (r.getBoolean(1), r.getString(2).split(' ').toList.filter(_.nonEmpty)))
+          .headOption
+      }
+    )
+
+  test("an upload's dependency list is staged with it, and no list stays apart from an empty one") {
+    val token  = (commit: Int) => bearer(actionsToken("acme/deps", "internal", 951L, commit))
+    val listed =
+      """[{ name: "maven/org.slf4j/slf4j-api", version: "2.0.9" },
+           { name: "maven/org.apache.logging.log4j/log4j-core", version: "2.14.1" },
+           { name: "maven/org.slf4j/slf4j-api", version: "2.0.9" }]"""
+    for {
+      withList <- create(token(961), "acme", "deps", commit = 961, dependencies = Some(listed))
+      empty    <- create(token(962), "acme", "deps", commit = 962, dependencies = Some("[]"))
+      none     <- create(token(963), "acme", "deps", commit = 963)
+      bad      <- create(
+               token(964),
+               "acme",
+               "deps",
+               commit = 964,
+               dependencies = Some("""[{ name: "maven/org.example/x", version: "." }]""")
+             )
+      staged <- List(961, 962, 963, 964).traverse(stagedDependencies)
+    } yield expect.all(
+      withList._1.errors.isEmpty,
+      empty._1.errors.isEmpty,
+      none._1.errors.isEmpty,
+      bad._1.errors.nonEmpty,
+      staged == List(
+        Some(
+          true -> List(
+            "maven/org.apache.logging.log4j/log4j-core@2.14.1",
+            "maven/org.slf4j/slf4j-api@2.0.9"
+          )
+        ),
+        Some(true  -> Nil),
+        Some(false -> Nil),
+        // Refused before anything is written.
+        None
+      )
+    )
+  }
 
   test("a pull request's job uploads its head commit, under the pull request's own ref") {
     val pull = "refs/pull/7/merge"

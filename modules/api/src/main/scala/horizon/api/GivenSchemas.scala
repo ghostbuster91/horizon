@@ -52,7 +52,11 @@ given symbolConnectionSchema: Schema[ViewerContext, SymbolConnection]           
 given unprovidedPackageSchema: Schema[ViewerContext, UnprovidedPackage]                     = Schema.gen
 given unprovidedPackageConnectionSchema: Schema[ViewerContext, UnprovidedPackageConnection] =
   Schema.gen
+given packageDependentSchema: Schema[ViewerContext, PackageDependent]                     = Schema.gen
+given packageDependentConnectionSchema: Schema[ViewerContext, PackageDependentConnection] =
+  Schema.gen
 given pageInfoSchema: Schema[ViewerContext, PageInfo]                             = Schema.gen
+given packageInputSchema: Schema[ViewerContext, PackageInput]                     = Schema.gen
 given repoInputSchema: Schema[ViewerContext, RepoInput]                           = Schema.gen
 given repositoryRefInputSchema: Schema[ViewerContext, RepositoryRefInput]         = Schema.gen
 given createIndexUploadInputSchema: Schema[ViewerContext, CreateIndexUploadInput] = Schema.gen

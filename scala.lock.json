@@ -9304,6 +9304,7 @@
           "modules/api/src/test/scala/horizon/api/GraphQLApiSuite.scala",
           "modules/api/src/test/scala/horizon/api/NavigationApiSuite.scala",
           "modules/api/src/test/scala/horizon/api/OperationalRoutesSuite.scala",
+          "modules/api/src/test/scala/horizon/api/PackageDependentsSuite.scala",
           "modules/api/src/test/scala/horizon/api/PrivateRepositoriesSuite.scala",
           "modules/api/src/test/scala/horizon/api/UploadVisibilitySuite.scala",
           "modules/api/src/test/scala/horizon/api/http/RequestTelemetrySuite.scala"
@@ -26767,6 +26768,7 @@
           "modules/cli/src/test/scala/horizon/cli/CheckoutSourcesSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CliCommandsSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CliEndToEndSuite.scala",
+          "modules/cli/src/test/scala/horizon/cli/DependencyListsSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/McpEndToEndSuite.scala"
         ]
       }
@@ -68254,6 +68256,7 @@
     "modules/api/src/main/scala/horizon/api/ApiConfig.scala",
     "modules/api/src/main/scala/horizon/api/AppResources.scala",
     "modules/api/src/main/scala/horizon/api/Bridge.scala",
+    "modules/api/src/main/scala/horizon/api/DependentsResolver.scala",
     "modules/api/src/main/scala/horizon/api/DocumentResolver.scala",
     "modules/api/src/main/scala/horizon/api/Env.scala",
     "modules/api/src/main/scala/horizon/api/Errors.scala",
@@ -68326,6 +68329,7 @@
     "modules/cli/src/main/scala/horizon/cli/AdminDb.scala",
     "modules/cli/src/main/scala/horizon/cli/CheckoutSources.scala",
     "modules/cli/src/main/scala/horizon/cli/CliCommands.scala",
+    "modules/cli/src/main/scala/horizon/cli/DependencyLists.scala",
     "modules/cli/src/main/scala/horizon/cli/EditorCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/IndexFill.scala",
     "modules/cli/src/main/scala/horizon/cli/Main.scala",

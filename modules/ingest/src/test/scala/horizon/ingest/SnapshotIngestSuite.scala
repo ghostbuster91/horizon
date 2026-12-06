@@ -548,6 +548,72 @@ object SnapshotIngestSuite extends IOSuite {
     }
   }
 
+  test("a snapshot records its build's dependency list, and whether it had one (ADR 0036)") {
+    val log4j                                                                       = PackageCoordinate("maven/org.apache.logging.log4j/log4j-core", "2.14.1")
+    val jackson                                                                     = PackageCoordinate("maven/com.fasterxml.jackson.core/jackson-databind", "2.15.2")
+    def listed(harness: IngestHarness): IO[List[(String, Boolean, String, String)]] =
+      harness.query(
+        sql"""SELECT s.ref, s.has_dependency_list, p.name, p.version
+                FROM snapshot s
+                LEFT JOIN snapshot_dependency sd ON sd.snapshot_id = s.id
+                LEFT JOIN package p ON p.id = sd.package_id
+               ORDER BY s.ref, p.name"""
+          .query(text *: bool *: text.opt *: text.opt)
+          .map { case (ref, has, name, version) =>
+            (ref, has, name.getOrElse(""), version.getOrElse(""))
+          }
+      )
+    for {
+      harness <- IngestHarness.create("ingest_dependencies")
+      // Listed twice: a package two projects of one build both resolve.
+      _ <- harness.ingest(
+             IngestHarness
+               .request(name = "deps", ref = "refs/heads/a")
+               .copy(dependencies = Some(Vector(log4j, jackson, log4j))),
+             index.documents.take(1)
+           )
+      _ <- harness.ingest(
+             IngestHarness
+               .request(name = "deps", ref = "refs/heads/b", commitSha = "b" * 40)
+               .copy(dependencies = Some(Vector.empty)),
+             index.documents.take(1)
+           )
+      _ <- harness.ingest(
+             IngestHarness.request(name = "deps", ref = "refs/heads/c", commitSha = "c" * 40),
+             index.documents.take(1)
+           )
+      rows <- listed(harness)
+    } yield expect.same(
+      List(
+        ("refs/heads/a", true, jackson.name, jackson.version),
+        ("refs/heads/a", true, log4j.name, log4j.version),
+        // An empty list is a build that resolved nothing; no list is not knowing.
+        ("refs/heads/b", true, "", ""),
+        ("refs/heads/c", false, "", "")
+      ),
+      rows
+    )
+  }
+
+  test("a build's dependency list is not what its code consumes") {
+    // `package_consumed_by` feeds release GC and the onboarding queue; the list must not.
+    for {
+      harness <- IngestHarness.create("ingest_dependencies_apart")
+      _       <- harness.ingest(
+             IngestHarness
+               .request(name = "apart")
+               .copy(dependencies =
+                 Some(Vector(PackageCoordinate("maven/org.example/only-listed", "1.0")))
+               ),
+             index.documents.take(1)
+           )
+      consumed <- harness.count(
+                    "package_consumed_by pc JOIN package p ON p.id = pc.package_id " +
+                      "WHERE p.name = 'maven/org.example/only-listed'"
+                  )
+      listed <- harness.count("snapshot_dependency")
+    } yield expect.all(consumed == 0L, listed == 1L)
+  }
   // ADR 0026: what a snapshot was uploaded from decides what may replace it.
 
   private type SnapshotRowOf = (Long, String, String, String, Boolean)

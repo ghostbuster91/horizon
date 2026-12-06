@@ -80,6 +80,7 @@ final class SnapshotIngest private (
                  .compile
                  .foldMonoid
       _ <- linkPackages(writer, request.kind, snapshot, tally)
+      _ <- request.dependencies.traverse_(writer.recordDependencies(snapshot, _))
       _ <- writer.markReady(
              snapshot,
              repo,

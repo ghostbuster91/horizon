@@ -34,6 +34,11 @@ final case class RepoCoordinates(
   * protects (the OIDC token's `ref_protected`). With the ref, it decides what this
   * snapshot may replace and what may replace it (ADR 0026). `false` is every upload GHE
   * does not vouch for in that way.
+  *
+  * `dependencies` is the build's resolved dependency list as the upload sent it (ADR
+  * 0036). `None` is an upload that sent none, which is not the same as an empty list: a
+  * query over dependencies reports the first as unknown and the second as depending on
+  * nothing.
   */
 final case class SnapshotRequest(
     repo: RepoCoordinates,
@@ -41,7 +46,8 @@ final case class SnapshotRequest(
     ref: String,
     kind: SnapshotKind,
     metadata: ScipMetadata,
-    fromProtectedRef: Boolean = false
+    fromProtectedRef: Boolean = false,
+    dependencies: Option[Vector[PackageCoordinate]] = None
 ) {
 
   /** A tag's upload: how a release is cut, whether or not GHE protects the tag. */
@@ -58,6 +64,11 @@ final case class SnapshotRequest(
     */
   def replacesProtected: Boolean = fromProtectedRef || fromTag
 }
+
+/** A package as a `package` row names it: `maven/<group>/<artifact>` and its version, the
+  * same name and version a SCIP symbol's coordinates carry (scip-notes §9).
+  */
+final case class PackageCoordinate(name: String, version: String)
 
 /** Where an ingest's snapshot row came from ([[SnapshotWriter.replaceSnapshot]]). */
 enum SnapshotPlacement {

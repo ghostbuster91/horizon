@@ -148,6 +148,24 @@ final class Rows(connection: Connection) {
       snapshotId
     )
   }
+
+  /** A build-resolved dependency (ADR 0036). The snapshot then has a dependency list. */
+  def dependsOn(packageId: Long, snapshotId: Long): Unit = {
+    val _ = connection.exec(
+      "INSERT INTO snapshot_dependency (snapshot_id, package_id) VALUES (?, ?)",
+      snapshotId,
+      packageId
+    )
+    hasDependencyList(snapshotId)
+  }
+
+  /** A snapshot whose upload sent a dependency list, even an empty one (ADR 0036). */
+  def hasDependencyList(snapshotId: Long): Unit = {
+    val _ = connection.exec(
+      "UPDATE snapshot SET has_dependency_list = true WHERE id = ?",
+      snapshotId
+    )
+  }
 }
 
 object Rows {

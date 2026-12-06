@@ -22,7 +22,7 @@ import horizon.auth.{
   UploadTokens
 }
 import horizon.db.*
-import horizon.ingest.{IndexUploads, RepoCoordinates, UploadRow}
+import horizon.ingest.{IndexUploads, PackageCoordinate, RepoCoordinates, UploadRow}
 import horizon.scip.RepoId
 
 final case class IngestJob(
@@ -130,7 +130,10 @@ object IngestResolver {
                    input.toolName,
                    input.sizeBytes,
                    PresignTtl,
-                   fromProtectedRef = described.fromProtectedRef
+                   fromProtectedRef = described.fromProtectedRef,
+                   dependencies = input.dependencies.map(
+                     _.map(d => PackageCoordinate(d.name, d.version)).toVector
+                   )
                  )
     } yield IndexUpload(
       created.id.value.toString,
@@ -141,6 +144,17 @@ object IngestResolver {
 
   val MaxUploadBytes: Long = 2L * 1024 * 1024 * 1024
 
+  /** A large monorepo's builds resolve a few thousand packages; this is far past that, and
+    * keeps one request from staging an unbounded list.
+    */
+  val MaxDependencies: Int = 50_000
+
+  /** A name or version that could never be a `package` row's: empty, the `.` sentinel
+    * (notes §8), overlong, or carrying control characters.
+    */
+  private def invalidCoordinate(value: String, maxLength: Int): Boolean =
+    value.isEmpty || value == "." || value.length > maxLength || value.exists(_.isControl)
+
   private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] =
     for {
       _ <- IO.raiseWhen(input.sizeBytes <= 0)(GraphQLError("sizeBytes must be positive"))
@@ -148,6 +162,18 @@ object IngestResolver {
              GraphQLError(s"sizeBytes exceeds maximum upload size ($MaxUploadBytes bytes)")
            )
       _ <- validateSubject(UploadSubject.of(input))
+      _ <- input.dependencies.traverse_ { list =>
+             IO.raiseWhen(list.size > MaxDependencies)(
+               GraphQLError(s"dependencies lists more than $MaxDependencies packages")
+             ) *>
+               list
+                 .find(d => invalidCoordinate(d.name, 512) || invalidCoordinate(d.version, 256))
+                 .traverse_(d =>
+                   IO.raiseError(
+                     GraphQLError(s"invalid dependency: ${d.name.take(80)} ${d.version.take(40)}")
+                   )
+                 )
+           }
     } yield ()
 
   private def validateSubject(subject: UploadSubject): IO[Unit] =

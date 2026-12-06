@@ -232,6 +232,22 @@ object McpQueries {
       |}""".stripMargin
   )
 
+  /** ADR 0036: the repositories whose default branch's build resolves a package. */
+  val PackageDependents: PersistedQuery = PersistedQuery(
+    "McpPackageDependents",
+    """query McpPackageDependents(
+      |  $name: String!, $version: String, $atLeast: String, $below: String, $first: Int
+      |) {
+      |  packageDependents(
+      |    name: $name, version: $version, atLeast: $atLeast, below: $below, first: $first
+      |  ) {
+      |    nodes { repoOwner repoName commitSha versions }
+      |    repositoryCount
+      |    repositoriesWithoutDependencyList
+      |  }
+      |}""".stripMargin
+  )
+
   val all: List[PersistedQuery] =
     List(
       SearchSymbols,
@@ -248,7 +264,8 @@ object McpQueries {
       Files,
       Snapshots,
       NearestSnapshot,
-      Repositories
+      Repositories,
+      PackageDependents
     )
 
   /** The allowlist as the api's persisted-query store takes it: hash → document text. */

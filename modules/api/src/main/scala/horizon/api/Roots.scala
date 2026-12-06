@@ -24,6 +24,11 @@ final case class Query(
       Throwable,
       UnprovidedPackageConnection
     ],
+    packageDependents: PackageDependentsArgs => ZQuery[
+      ViewerContext,
+      Throwable,
+      PackageDependentConnection
+    ],
     ingestJob: IngestJobArgs => ZQuery[ViewerContext, Throwable, Option[IngestJob]],
     isIndexed: IsIndexedArgs => ZQuery[ViewerContext, Throwable, Boolean]
 )
@@ -47,6 +52,7 @@ object Roots {
       symbol = args => symbolQuery(args, env),
       searchSymbols = args => SymbolSearch.search(args, env),
       unprovidedPackages = args => PackageResolver.unprovidedPackages(args, env),
+      packageDependents = args => DependentsResolver.packageDependents(args, env),
       ingestJob = args => IngestResolver.ingestJob(args, env),
       isIndexed = args => IngestResolver.isIndexed(args, env)
     )

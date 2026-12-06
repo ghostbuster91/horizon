@@ -77,7 +77,9 @@ object Main
                    options.oidcAudience,
                    ActionsOidcClient.instance(httpClient)
                  )
-        job <- uploadable(options, root, commitSha).use { indexPath =>
+        dependencies <- DependencyLists.read(options.dependencyPaths, root)
+        _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
+        job          <- uploadable(options, root, commitSha).use { indexPath =>
                  uploader.upload(
                    UploadRequest(
                      endpoint = endpoint,
@@ -90,7 +92,8 @@ object Main
                      ref = options.ref,
                      kind = options.kind,
                      toolName = options.toolName,
-                     gheToken = options.gheToken
+                     gheToken = options.gheToken,
+                     dependencies = dependencies.map(_.dependencies)
                    )
                  )
                }

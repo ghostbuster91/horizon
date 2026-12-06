@@ -221,6 +221,8 @@ symbol_relationship(snapshot_id, from_symbol_id, to_symbol_id, flags)  -- 4 bool
 package(id, name, version, UNIQUE(name, version))  -- manager is always 'maven'
 package_provided_by(package_id, snapshot_id)
 package_consumed_by(package_id, snapshot_id)
+snapshot_dependency(snapshot_id, package_id)  -- the build's resolved dependencies (ADR 0036)
+index_upload_dependency(upload_id, name, version)  -- staged until the worker records it
 
 snapshot_warning(id, snapshot_id, kind, detail)
 rejected_range(id, snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
@@ -241,6 +243,10 @@ Notes on the sketch:
 - `kind` distinguishes the two storage profiles below. A `release` snapshot populates
   `symbol`, `definition`, and `package_provided_by` **only** — no `symbol_document`
   postings, no occurrence blobs.
+- `package_consumed_by` is what a snapshot's *code references*; `snapshot_dependency`
+  is what its *build resolved*, transitive and runtime-only dependencies included, as
+  `horizon upload` sends it (ADR 0036). Only the second answers "who uses library X at
+  version Y". `snapshot.has_dependency_list` keeps "no list" apart from an empty one.
 - `symbol_relationship` is keyed by **snapshot**, unlike `symbol`. Relationships arrive
   per document, so without it the edges of every commit ever indexed would accumulate with
   nothing able to remove them, and the hierarchies of two versions of one library would
@@ -349,6 +355,8 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
    - Derives `package_provided_by` from defined symbols' coordinates and
      `package_consumed_by` from referenced ones. For a `release` snapshot the pipeline
      stops here: no postings, no blobs (§3).
+   - Records the build's resolved dependency list the upload sent, if it sent one, as
+     `snapshot_dependency`, for both kinds (ADR 0036).
    - Computes `sentinel_ratio` (§7). A high ratio is informational — an all-sentinel
      leaf repo is a normal, accepted upload.
 3. **Atomic visibility flip.** Because every read filters `snapshot.status = 'ready'`,
@@ -502,6 +510,12 @@ type Query {
   symbol(text: String!): Symbol                        # raw SCIP symbol string
   searchSymbols(query: String!, first: Int): SymbolConnection!
 
+  # Repositories whose default branch's build resolves the package (ADR 0036): `name` is
+  # `maven/<group>/<artifact>` or `<group>:<artifact>`; `version`, or a range
+  # `atLeast`..`below`. Also counts visible repositories with no dependency list.
+  packageDependents(name: String!, version: String, atLeast: String, below: String,
+                    first: Int, after: String): PackageDependentConnection!
+
   # Packages that indexed repos depend on but no indexed snapshot provides,
   # ranked by consumer count: the data-driven onboarding queue (§7).
   unprovidedPackages(first: Int, after: String): UnprovidedPackageConnection!
@@ -606,7 +620,8 @@ mutation createIndexUpload(
   input: { repo: RepoInput!, commitSha: String!, ref: String!,
            kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives the storage profile (§3)
            sizeBytes: Int!, toolName: String!,
-           gheToken: String }      # upload tokens only: GHE says the visibility (ADR 0018)
+           gheToken: String,       # upload tokens only: GHE says the visibility (ADR 0018)
+           dependencies: [PackageInput!] }  # the build's resolved list (ADR 0036)
 ): IndexUpload!                    # → { uploadId, presignedPutUrl, expiresAt }
 
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!

@@ -87,7 +87,11 @@ final case class UploadOptions(
     /** `GITHUB_EVENT_PATH`: the event payload GHE leaves on the runner. A pull request's
       * names the head commit the job was started for, which nothing else does.
       */
-    eventPath: Option[Path] = None
+    eventPath: Option[Path] = None,
+    /** `--dependencies`: scip-java's `*dependencies.txt` files, or targetroots holding them
+      * (ADR 0036). Empty means scip-java's default targetroots under the source root.
+      */
+    dependencyPaths: List[Path] = Nil
 ) {
 
   /** Which commit to upload: `--commit`, or what the checkout and the job say. */
@@ -286,6 +290,16 @@ object CliCommands {
       )
       .orNone
 
+  private val uploadDependencies: Opts[List[Path]] =
+    Opts
+      .options[Path](
+        "dependencies",
+        help = "A *dependencies.txt written by scip-java's build plugins, or a targetroot " +
+          "holding them; repeatable. Sent as the build's resolved dependencies (default: " +
+          "target/scip-targetroot and build/scip-targetroot under the source root)."
+      )
+      .orEmpty
+
   private val uploadCmd: Opts[CliCommand] =
     Opts.subcommand("upload", "Upload an aggregated SCIP index to Horizon.") {
       val indexPath =
@@ -341,13 +355,20 @@ object CliCommands {
           waitTimeout
         ).tupled
       val sources =
-        (uploadSourceRoot, noFillText, uploadJobCommit, uploadPullRequest, uploadEventPath).tupled
+        (
+          uploadSourceRoot,
+          noFillText,
+          uploadJobCommit,
+          uploadPullRequest,
+          uploadEventPath,
+          uploadDependencies
+        ).tupled
 
       (core, authAndWait, sources).mapN {
         case (
               (u, idx, rp, branch, sha, rf, maybeKind, tool),
               (tok, ghe, aud, waitFlag, poll, timeout),
-              (root, noFill, jobSha, pull, payload)
+              (root, noFill, jobSha, pull, payload, deps)
             ) =>
           val resolvedKind = kindOf(maybeKind, rf)
           CliCommand.Upload(
@@ -370,7 +391,8 @@ object CliCommands {
               fillText = !noFill,
               jobCommit = jobSha,
               pullRequest = pull,
-              eventPath = payload
+              eventPath = payload,
+              dependencyPaths = deps
             )
           )
       }

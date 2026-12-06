@@ -20,7 +20,7 @@ import zio.{Runtime, Task, Unsafe}
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{ApiHarness, Env}
 import horizon.db.{Sessions, SnapshotKind, Visibility}
-import horizon.ingest.IngestWorker
+import horizon.ingest.{IngestWorker, PackageCoordinate}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.index.Fixtures
 
@@ -139,7 +139,16 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             ref = "refs/heads/main",
                             kind = SnapshotKind.BranchHead,
                             toolName = "scip-java",
-                            gheToken = Some("ghp_ci")
+                            gheToken = Some("ghp_ci"),
+                            dependencies = Some(
+                              Vector(
+                                PackageCoordinate("maven/org.slf4j/slf4j-api", "2.0.9"),
+                                PackageCoordinate(
+                                  "maven/org.apache.logging.log4j/log4j-core",
+                                  "2.14.1"
+                                )
+                              )
+                            )
                           )
                         )
                       worker = IngestWorker.instance(
@@ -165,6 +174,14 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         .query(text)
                                     )
                                   )
+                      dependencies <- resources.pool.use(
+                                        _.unique(
+                                          sql"""SELECT s.has_dependency_list, count(sd.package_id)
+                                                  FROM snapshot s
+                                                  LEFT JOIN snapshot_dependency sd ON sd.snapshot_id = s.id
+                                                 GROUP BY s.id""".query(bool *: int8)
+                                        )
+                                      )
                       after  <- uploader.isIndexed(indexed(endpoint, bearerToken, commitSha))
                       tagged <- uploader.isIndexed(
                                   indexed(endpoint, bearerToken, commitSha)
@@ -175,13 +192,13 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                      .attempt
                     } yield (
                       (rejected, enqueued, claimed, polled, docCount, recorded),
-                      (before, after, tagged, notAToken)
+                      (before, after, tagged, notAToken, dependencies)
                     )
                   }
       } yield {
         val (
           (rejected, enqueued, claimed, polled, docCount, recorded),
-          (before, after, tagged, notAToken)
+          (before, after, tagged, notAToken, dependencies)
         ) =
           result
         expect.all(
@@ -198,7 +215,9 @@ object CliEndToEndSuite extends SimpleIOSuite {
           polled.documentsIngested == 26,
           docCount == 26L,
           // Registered private; the upload recorded what GHE says, through `--ghe-token`.
-          recorded == "internal"
+          recorded == "internal",
+          // ADR 0036: the list the CLI sent is the snapshot's.
+          dependencies == (true, 2L)
         )
       }
     }

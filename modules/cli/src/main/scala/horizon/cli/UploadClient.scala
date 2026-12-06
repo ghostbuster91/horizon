@@ -14,6 +14,7 @@ import org.http4s.headers.{Accept, Authorization, `Content-Length`}
 import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
 
 import horizon.db.SnapshotKind
+import horizon.ingest.PackageCoordinate
 
 final case class UploadRequest(
     endpoint: Uri,
@@ -29,7 +30,12 @@ final case class UploadRequest(
     /** Sent only when set: an upload token's way for Horizon to ask GHE how visible the
       * repository is (ADR 0018).
       */
-    gheToken: Option[String] = None
+    gheToken: Option[String] = None,
+    /** The build's resolved dependencies (ADR 0036). `None` sends none, and the snapshot
+      * has no list; the argument is left out of the mutation then, so a server older than
+      * it still takes the upload.
+      */
+    dependencies: Option[Vector[PackageCoordinate]] = None
 )
 
 /** `isIndexed`: the upload [[UploadRequest]] would make, less the index (ADR 0030). */
@@ -170,7 +176,10 @@ object UploadClient {
        |  })
        |}""".stripMargin
 
-  private def createMutation(kind: SnapshotKind): String = {
+  private def createMutation(kind: SnapshotKind, withDependencies: Boolean): String = {
+    val dependenciesVariable =
+      if withDependencies then ",\n  $dependencies: [PackageInput!]" else ""
+    val dependenciesField = if withDependencies then ",\n    dependencies: $dependencies" else ""
     s"""mutation CreateIndexUpload(
        |  $$org: String!,
        |  $$name: String!,
@@ -179,7 +188,7 @@ object UploadClient {
        |  $$ref: String!,
        |  $$sizeBytes: Long!,
        |  $$toolName: String!,
-       |  $$gheToken: String
+       |  $$gheToken: String$dependenciesVariable
        |) {
        |  createIndexUpload(input: {
        |    repo: {
@@ -192,7 +201,7 @@ object UploadClient {
        |    kind: ${kindEnum(kind)},
        |    sizeBytes: $$sizeBytes,
        |    toolName: $$toolName,
-       |    gheToken: $$gheToken
+       |    gheToken: $$gheToken$dependenciesField
        |  }) {
        |    uploadId
        |    presignedPutUrl
@@ -285,11 +294,14 @@ object UploadClient {
         "toolName"      -> request.toolName.asJson,
         "gheToken"      -> request.gheToken.asJson
       )
+      val dependencies = request.dependencies.map(list =>
+        Json.arr(list.map(d => Json.obj("name" -> d.name.asJson, "version" -> d.version.asJson))*)
+      )
       postGraphQL[CreatedUploadResponse](
         request.endpoint,
         request.bearerToken,
-        createMutation(request.kind),
-        variables,
+        createMutation(request.kind, dependencies.isDefined),
+        dependencies.fold(variables)(list => variables.deepMerge(Json.obj("dependencies" -> list))),
         "createIndexUpload"
       )
     }

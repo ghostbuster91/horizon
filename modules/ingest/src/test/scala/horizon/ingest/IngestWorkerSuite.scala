@@ -82,6 +82,27 @@ object IngestWorkerSuite extends SimpleIOSuite {
     }
   }
 
+  test("the dependency list an upload sent is its snapshot's (ADR 0036)") {
+    val listed = Vector(
+      PackageCoordinate("maven/org.apache.logging.log4j/log4j-core", "2.14.1"),
+      PackageCoordinate("maven/org.slf4j/slf4j-api", "2.0.9")
+    )
+    for {
+      harness <- IngestHarness.create("worker_dependencies")
+      _       <- enqueue(harness, commitSha, dependencies = Some(listed))
+      _       <- enqueue(harness, "2" * 40)
+      _       <- run(harness)
+      _       <- run(harness)
+      rows    <- harness.query(
+                sql"""SELECT s.commit_sha, s.has_dependency_list, count(sd.package_id)::int
+                        FROM snapshot s
+                        LEFT JOIN snapshot_dependency sd ON sd.snapshot_id = s.id
+                       GROUP BY s.commit_sha, s.has_dependency_list
+                       ORDER BY s.commit_sha""".query(text *: bool *: int4)
+              )
+    } yield expect.same(List((commitSha, true, 2), ("2" * 40, false, 0)), rows)
+  }
+
   test("runOnce on an empty queue does nothing") {
     for {
       harness <- IngestHarness.create("worker_empty")
@@ -342,7 +363,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
       harness: IngestHarness,
       commitSha: String,
       bytes: ByteVector = rawIndex,
-      fromProtectedRef: Boolean = false
+      fromProtectedRef: Boolean = false,
+      dependencies: Option[Vector[PackageCoordinate]] = None
   ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
@@ -355,7 +377,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
                      "scip-java",
                      bytes.size,
                      15.minutes,
-                     fromProtectedRef
+                     fromProtectedRef,
+                     dependencies
                    )
         key = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
         _  <- harness.objects.put(key, bytes)

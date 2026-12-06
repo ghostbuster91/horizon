@@ -471,6 +471,36 @@ object AgentTools {
                      .flatTraverse(nearest)
         } yield ListSnapshotsOutput(s"$owner/$name", branch, snapshots, local)
 
+      def findDependents(
+          pkg: String,
+          limit: Int,
+          version: Option[String],
+          atLeast: Option[String],
+          below: Option[String]
+      ): IO[FindDependentsOutput] =
+        IO.raiseWhen(version.isDefined && (atLeast.isDefined || below.isDefined))(
+          ToolInputError("Give either version, or a range with atLeast and below, not both.")
+        ) *>
+          graphql
+            .run(
+              McpQueries.PackageDependents,
+              JsonObject(
+                "name"    -> pkg.asJson,
+                "version" -> version.asJson,
+                "atLeast" -> atLeast.asJson,
+                "below"   -> below.asJson,
+                "first"   -> limit.max(1).min(PageSize).asJson
+              )
+            )
+            .flatMap { data =>
+              val found = data.downField("packageDependents")
+              (
+                decode[Int](found.downField("repositoryCount")),
+                decode[Int](found.downField("repositoriesWithoutDependencyList")),
+                decode[List[DependentInfo]](found.downField("nodes"))
+              ).mapN(FindDependentsOutput(_, _, _))
+            }
+
       def listRepositories(limit: Int, query: Option[String]): IO[ListRepositoriesOutput] =
         graphql
           .run(
@@ -1019,6 +1049,15 @@ object AgentTools {
   }
 
   private given Decoder[TreeEntry] = Decoder.forProduct2("path", "isDirectory")(TreeEntry.apply)
+
+  private given Decoder[DependentInfo] = Decoder.instance { c =>
+    (
+      c.get[String]("repoOwner"),
+      c.get[String]("repoName"),
+      c.get[String]("commitSha"),
+      c.get[List[String]]("versions")
+    ).mapN((owner, name, commit, versions) => DependentInfo(s"$owner/$name", commit, versions))
+  }
 
   private given Decoder[RepositoryInfo] = Decoder.instance { c =>
     (

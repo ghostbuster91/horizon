@@ -6,9 +6,10 @@ import java.util.UUID
 import scala.concurrent.duration.FiniteDuration
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import skunk.*
 import skunk.codec.all.*
-import skunk.data.Completion
+import skunk.data.{Arr, Completion}
 import skunk.implicits.*
 
 import horizon.db.*
@@ -34,6 +35,10 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     *
     * `fromProtectedRef` is for the caller that has GHE's signed word for it, an Actions
     * token's `ref_protected` (ADR 0026). Everyone else leaves it `false`.
+    *
+    * `dependencies` is the build's resolved dependency list (ADR 0036), `None` when the
+    * upload sent none. It is staged in the transaction that creates the upload row, so a
+    * worker finds a list whole or not at all.
     */
   def create(
       repo: RepoCoordinates,
@@ -43,7 +48,8 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
       toolName: String,
       sizeBytes: Long,
       ttl: FiniteDuration,
-      fromProtectedRef: Boolean = false
+      fromProtectedRef: Boolean = false,
+      dependencies: Option[Vector[PackageCoordinate]] = None
   ): IO[CreatedUpload] =
     for {
       id       <- IO(UploadId(UUID.randomUUID()))
@@ -53,24 +59,39 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
       key        = ObjectKeys.rawUpload(retention, id.value)
       presigned <- objects.presignPut(key, ttl)
       _         <- sessions.use { session =>
-             for {
-               repoId <- SnapshotWriter.sql(session, objects).upsertRepo(repo)
-               _      <- session.execute(IndexUploadsStatements.insert)(
-                      (
-                        id,
-                        repoId,
-                        commitSha,
-                        ref,
-                        kind,
-                        toolName,
-                        sizeBytes,
-                        key,
-                        UploadState.AwaitingUpload,
-                        presigned.expiresAt,
-                        fromProtectedRef
-                      )
-                    )
-             } yield ()
+             // `upsertRepo` is a transaction of its own (`RepoIdentity`), so it runs
+             // first; the upload row and its list share the next one.
+             SnapshotWriter.sql(session, objects).upsertRepo(repo).flatMap { repoId =>
+               session.transaction.use { _ =>
+                 for {
+                   _ <- session.execute(IndexUploadsStatements.insert)(
+                          (
+                            id,
+                            repoId,
+                            commitSha,
+                            ref,
+                            kind,
+                            toolName,
+                            sizeBytes,
+                            key,
+                            UploadState.AwaitingUpload,
+                            presigned.expiresAt,
+                            fromProtectedRef,
+                            dependencies.isDefined
+                          )
+                        )
+                   _ <- dependencies.filter(_.nonEmpty).traverse_ { list =>
+                          session.execute(IndexUploadsStatements.insertDependencies)(
+                            (
+                              id,
+                              Arr.fromFoldable(list.map(_.name)),
+                              Arr.fromFoldable(list.map(_.version))
+                            )
+                          )
+                        }
+                 } yield ()
+               }
+             }
            }
     } yield CreatedUpload(id, presigned)
 
@@ -80,6 +101,13 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     */
   def load(id: UploadId): IO[UploadRow] =
     sessions.use(_.unique(IndexUploadsStatements.loadForWorker)(id))
+
+  /** The dependency list `create` staged for the upload (ADR 0036). Empty both for an
+    * upload that sent an empty list and for one that sent none:
+    * [[UploadRow.hasDependencyList]] tells the two apart.
+    */
+  def dependencies(id: UploadId): IO[Vector[PackageCoordinate]] =
+    sessions.use(_.execute(IndexUploadsStatements.dependencies)(id)).map(_.toVector)
 
   /** Nullable variant for callers handling untrusted client-supplied upload ids. */
   def loadOption(id: UploadId): IO[Option[UploadRow]] =
@@ -185,7 +213,9 @@ final case class UploadRow(
     kind: SnapshotKind,
     objectKey: String,
     /** GHE's word that the upload came from a job on a protected ref (ADR 0026). */
-    fromProtectedRef: Boolean
+    fromProtectedRef: Boolean,
+    /** Whether the upload sent a dependency list (ADR 0036), even an empty one. */
+    hasDependencyList: Boolean
 )
 
 private final case class UploadStatusRow(
@@ -221,22 +251,23 @@ private object IndexUploadsStatements {
         String,
         UploadState,
         Instant,
+        Boolean,
         Boolean
     )
 
   private val insertEncoder: Encoder[InsertRow] =
     Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
-      Codecs.uploadState *: Codecs.instant *: bool
+      Codecs.uploadState *: Codecs.instant *: bool *: bool
 
   val insert: Command[InsertRow] =
     sql"""INSERT INTO index_upload
             (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at,
-             from_protected_ref)
+             from_protected_ref, has_dependency_list)
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
     (Codecs.repoId *: text *: text *: text *: Codecs.visibility *: Codecs.gheRepoId.opt *:
-      text *: text *: Codecs.snapshotKind *: text *: bool).map {
+      text *: text *: Codecs.snapshotKind *: text *: bool *: bool).map {
       case (
             repoId,
             org,
@@ -248,7 +279,8 @@ private object IndexUploadsStatements {
             ref,
             kind,
             objectKey,
-            fromProtectedRef
+            fromProtectedRef,
+            hasDependencyList
           ) =>
         UploadRow(
           repoId = repoId,
@@ -257,15 +289,32 @@ private object IndexUploadsStatements {
           ref = ref,
           kind = kind,
           objectKey = objectKey,
-          fromProtectedRef = fromProtectedRef
+          fromProtectedRef = fromProtectedRef,
+          hasDependencyList = hasDependencyList
         )
     }
 
   val loadForWorker: Query[UploadId, UploadRow] =
     sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch, r.visibility, r.ghe_repo_id,
-                 iu.commit_sha, iu.ref, iu.kind, iu.object_key, iu.from_protected_ref
+                 iu.commit_sha, iu.ref, iu.kind, iu.object_key, iu.from_protected_ref,
+                 iu.has_dependency_list
             FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
            WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)
+
+  /** One statement however long the list: two parallel arrays, unnested. A list naming a
+    * package twice keeps it once.
+    */
+  val insertDependencies: Command[(UploadId, Arr[String], Arr[String])] =
+    sql"""INSERT INTO index_upload_dependency (upload_id, name, version)
+          SELECT ${Codecs.uploadId}, name, version
+            FROM unnest(${_text}, ${_text}) AS d(name, version)
+          ON CONFLICT DO NOTHING""".command
+
+  val dependencies: Query[UploadId, PackageCoordinate] =
+    sql"""SELECT name, version FROM index_upload_dependency
+           WHERE upload_id = ${Codecs.uploadId}"""
+      .query(text *: text)
+      .map { case (name, version) => PackageCoordinate(name, version) }
 
   private val statusDecoder: Decoder[UploadStatusRow] =
     (Codecs.uploadState *: text *: int8 *: bool).map {

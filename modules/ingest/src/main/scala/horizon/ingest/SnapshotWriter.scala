@@ -240,6 +240,27 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     (writeProvided *> writeConsumed).void
   }
 
+  /** The build's resolved dependencies (ADR 0036), as `snapshot_dependency` rows.
+    *
+    * Two set-based statements over the whole list rather than a row at a time: a build
+    * resolves thousands of packages, where its code references tens. The second runs
+    * after the first has committed its rows, under read committed, so it also sees a
+    * package another ingest inserted while the first waited on it. Sorted, so that two
+    * ingests inserting overlapping lists take the unique index's locks in one order.
+    */
+  def recordDependencies(
+      snapshot: SnapshotId,
+      dependencies: Vector[PackageCoordinate]
+  ): IO[Unit] = {
+    val sorted  = dependencies.distinct.sortBy(d => (d.name, d.version))
+    val names   = Arr.fromFoldable(sorted.map(_.name))
+    val version = Arr.fromFoldable(sorted.map(_.version))
+    IO.whenA(sorted.nonEmpty)(
+      run(SnapshotWriterStatements.insertPackages, (names, version)) *>
+        run(SnapshotWriterStatements.insertDependencies, (snapshot, names, version)).void
+    )
+  }
+
   def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
     run(SnapshotWriterStatements.insertWarning, (snapshot, kind, detail)).void
 
@@ -404,7 +425,7 @@ private object SnapshotWriterStatements {
 
   private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
     (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *:
-      Codecs.snapshotStatus *: bool)
+      Codecs.snapshotStatus *: bool *: bool)
       .contramap { (repo, request) =>
         (
           repo,
@@ -416,7 +437,8 @@ private object SnapshotWriterStatements {
           request.metadata.projectRoot,
           // Not `pending`: the row exists because a worker is writing to it right now.
           SnapshotStatus.Ingesting,
-          request.fromProtectedRef
+          request.fromProtectedRef,
+          request.dependencies.isDefined
         )
       }
 
@@ -426,7 +448,7 @@ private object SnapshotWriterStatements {
   val insertSnapshot: Query[(RepoId, SnapshotRequest), SnapshotId] =
     sql"""INSERT INTO snapshot
             (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status,
-             from_protected_ref)
+             from_protected_ref, has_dependency_list)
           VALUES ($snapshotEncoder)
           ON CONFLICT (repo_id, commit_sha, tool_name) DO NOTHING
           RETURNING id""".query(Codecs.snapshotId)
@@ -582,6 +604,18 @@ private object SnapshotWriterStatements {
   def insertConsumed(size: Int): Command[List[(PackageId, SnapshotId)]] =
     sql"""INSERT INTO package_consumed_by (package_id, snapshot_id)
           VALUES ${packageLink.values.list(size)}
+          ON CONFLICT DO NOTHING""".command
+
+  val insertPackages: Command[(Arr[String], Arr[String])] =
+    sql"""INSERT INTO package (name, version)
+          SELECT name, version FROM unnest(${_text}, ${_text}) AS d(name, version)
+          ON CONFLICT (name, version) DO NOTHING""".command
+
+  val insertDependencies: Command[(SnapshotId, Arr[String], Arr[String])] =
+    sql"""INSERT INTO snapshot_dependency (snapshot_id, package_id)
+          SELECT ${Codecs.snapshotId}, p.id
+            FROM unnest(${_text}, ${_text}) AS d(name, version)
+            JOIN package p ON p.name = d.name AND p.version = d.version
           ON CONFLICT DO NOTHING""".command
 
   val insertWarning: Command[(SnapshotId, String, String)] =
