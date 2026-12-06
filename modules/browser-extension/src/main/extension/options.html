@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Horizon</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+    body { max-width: 560px; margin: 32px auto; padding: 0 16px; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 15px; margin-top: 28px; }
+    label { display: block; margin: 12px 0 4px; font-weight: 600; }
+    input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; }
+    button { margin-top: 12px; padding: 5px 14px; font: inherit; cursor: pointer; }
+    .note { color: GrayText; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Horizon</h1>
+  <p class="note">
+    Makes the code in GitHub Enterprise's file view navigable from Horizon's index:
+    hover a token for its documentation, Ctrl/⌘-click it for its definition, and find its
+    references across repositories.
+  </p>
+
+  <h2>Where</h2>
+  <label for="horizon">Horizon</label>
+  <input id="horizon" type="url" placeholder="https://horizon.example.com" autocomplete="off">
+  <label for="ghe">GitHub Enterprise</label>
+  <input id="ghe" type="url" placeholder="https://github.example.com" autocomplete="off">
+  <button id="save">Save</button>
+  <p id="saved" class="note"></p>
+
+  <h2>Who</h2>
+  <p id="session" class="note"></p>
+  <button id="sign-in" hidden>Sign in with GitHub Enterprise</button>
+  <button id="sign-out" hidden>Sign out</button>
+  <p id="device" hidden></p>
+
+  <script src="horizon.js"></script>
+  <script src="options-start.js"></script>
+</body>
+</html>

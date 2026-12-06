@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Horizon",
+  "description": "Go to definition, references and documentation in GitHub Enterprise's file view, across repositories, from Horizon's index.",
+  "version": "@VERSION@",
+  "permissions": ["storage", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {
+    "service_worker": "background-worker.js",
+    "scripts": ["horizon.js", "background-start.js"]
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "Horizon settings"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "horizon@ghostbuster91.github.io",
+      "strict_min_version": "128.0"
+    }
+  }
+}

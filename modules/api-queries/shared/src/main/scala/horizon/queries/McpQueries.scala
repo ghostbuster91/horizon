@@ -269,7 +269,4 @@ object McpQueries {
       Repositories,
       PackageDependents
     )
-
-  /** The allowlist as the api's persisted-query store takes it: hash → document text. */
-  val byHash: Map[String, String] = all.map(query => query.hash -> query.text).toMap
 }

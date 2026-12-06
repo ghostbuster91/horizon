@@ -51,6 +51,12 @@ sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"
 ```
 
+The browser extension: `sbt browserExtension/packageExtension` lays it out unpacked under
+`target/out/sjs1/scala-3.9.0/horizon-browser-extension/extension/` (load it with Chrome's
+"Load unpacked" or Firefox's `about:debugging`) and zips it next to it. sbt 2's cache does
+not key the link on `scalaJSLinkerConfig`, so after changing that, relink with a fresh
+`Global / localCacheDirectory`.
+
 To run the binary outside sbt, `sbt cli/stage` (sbt-native-packager) gives
 `target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon`. The `Dockerfile`
 (`podman build -t horizon .`) copies that stage's `lib/` onto distroless's Java 21 image
@@ -67,6 +73,8 @@ in the sandbox against `scala.lock.json`, which pins every artifact by hash. **R
 set of source files** — an artifact missing from the lock fails the build, it is never
 fetched. The lock also scans `Compile / smithy4sAllExternalDependencies` (recorded in the
 lockfile as `scanKeys`), because smithy4s codegen resolves those itself at task time.
+Locking the Scala.js modules needs an `scn` that names a cross-versioned dependency with its
+sbt 2 platform (`scalajs-dom_sjs1_3`, not `scalajs-dom_3`); an older one fails resolving it.
 `derivation.nix` names `modules/{lsp,mcp}/src/main/smithy` in `extraSourceDirs`: the
 lockfile lists only `.scala` sources, and Smithy4s codegen reads those directories — a new
 codegen input directory has to be added there.
@@ -78,7 +86,7 @@ changing how those commands start up. The launcher also sends the JVM's own log 
 stderr, since stdout is the protocol of `lsp` and `mcp`.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueries`, `apiClient`, `api`, `lsp`, `mcp`, `cli` (see `build.sbt`'s
+`objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueriesJVM`, `apiQueriesJS`, `apiClient`, `api`, `lsp`, `mcp`, `cli`, `browserExtension` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -107,6 +115,8 @@ scip  →  scipIndex  →  occurrenceBlob
    api-queries  →     cli   (the one binary: api | worker | upload | repo | token | session-key | login | lsp | mcp)
         ↓              ↑
    api-client → lsp, mcp ┘  (api-queries feeds api too; lsp and mcp depend on no server module)
+
+   api-queries (Scala.js) → browser-extension  (no server module either; not part of cli)
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -166,10 +176,12 @@ scip  →  scipIndex  →  occurrenceBlob
   needs a context of its own; the KMS adapter is tested against a server speaking KMS's
   protocol (`KeyWrappingSuite`), since KMS cannot be run locally.
 - **`api`** — Caliban GraphQL over http4s-ember. See "The API module" below.
-- **`api-queries`** — `LspQueries`: the GraphQL text of every query the LSP sends by
-  hash. Dependency-free; `api` registers them as its persisted queries and a test checks
-  each against the schema. Editing a shipped query changes its hash, which breaks installed
-  editors, so add a new query instead.
+- **`api-queries`** — `LspQueries`, `McpQueries`, `BrowserQueries`: the GraphQL text of
+  every query a client sends by hash. Dependency-free; `api` registers them as its persisted
+  queries and a test checks each against the schema. Editing a shipped query changes its
+  hash, which breaks installed clients, so add a new query instead. Built for the JVM and
+  for Scala.js (`shared/`, `jvm/`, `js/`): the text is shared, the hash is each platform's
+  (`PersistedQuery.hash` on the JVM, WebCrypto in the extension).
 - **`lsp`** — `horizon lsp` (ADR 0010, 0012). A client of the GraphQL API only.
   `Navigator` holds the logic: the scope rule, `nearestSnapshot` over `HEAD`'s ancestry, and
   the buffer→snapshot translation through `api-client`'s `LineMap`. It is tested without the protocol. `LspServer`
@@ -200,6 +212,14 @@ scip  →  scipIndex  →  occurrenceBlob
   the command line: `cli`'s `McpToolCommands` derives a decline subcommand per tool from the
   tool's input schema (`McpServer.tools`), so a new tool needs no CLI change. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
   (0.19) on the CLI classpath, so they move together.
+- **`browser-extension`** — the Chrome/Firefox extension (ADR 0035) that makes GHE's file
+  view navigable: hover card, Ctrl/Cmd-click to definition, references panel. Scala.js,
+  linked to one classic script that the background, the content script and the options
+  page each load (`Main`'s three exports). `GitHubPage` reads the commit and path off the
+  code view's embedded payload, and `CodeView` hit-tests `#LC{n}` lines without ever
+  writing to GHE's React DOM. The overlay is a closed shadow root of its own. Only the
+  background (`HorizonClient`) holds the `hzs_` session and sends queries, and only
+  `BrowserQueries` by name, for pages of the configured GHE origin. Its tests run in Node.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,
   `EditorCommands`). `horizon upload` uploads the commit checked out in the source root

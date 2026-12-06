@@ -1,21 +1,5 @@
 package horizon.queries
 
-import java.nio.charset.StandardCharsets.UTF_8
-import java.security.MessageDigest
-
-/** A GraphQL document a client sends by hash (Apollo's persisted-query protocol): `hash`
-  * is the lowercase hex SHA-256 of `text`, which is what `extensions.persistedQuery
-  * .sha256Hash` carries and what the api's allowlist is keyed by.
-  */
-final case class PersistedQuery(operationName: String, text: String) {
-  val hash: String =
-    MessageDigest
-      .getInstance("SHA-256")
-      .digest(text.getBytes(UTF_8))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
-}
-
 /** Every query `horizon lsp` sends (ADR 0010). They live here, in a module both `api` and
   * `lsp` depend on, so the api registers the exact text the editor hashes. An editor
   * therefore never spends the ad-hoc budget, and the api's test suite validates each
@@ -163,7 +147,4 @@ object LspQueries {
       Hover,
       SearchSymbols
     )
-
-  /** The allowlist as the api's persisted-query store takes it: hash → document text. */
-  val byHash: Map[String, String] = all.map(query => query.hash -> query.text).toMap
 }

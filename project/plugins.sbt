@@ -13,3 +13,8 @@ addSbtPlugin("com.github.sbt" % "sbt-native-packager" % "1.13.0")
 // Horizon's own operations are Smithy shapes, and jsonrpclib's smithy4s interop serves
 // them. The 0.19 line, which jsonrpclib 0.2 is compiled against.
 addSbtPlugin("com.disneystreaming.smithy4s" % "smithy4s-sbt-codegen" % "0.19.13")
+
+// The browser extension (ADR 0035) is Scala.js, and `modules/api-queries` is built for
+// both platforms so the extension sends the exact query text the api registers.
+addSbtPlugin("org.scala-js"       % "sbt-scalajs"              % "1.23.0")
+addSbtPlugin("org.portable-scala" % "sbt-scalajs-crossproject" % "1.4.0")

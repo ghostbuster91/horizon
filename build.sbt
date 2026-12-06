@@ -70,12 +70,14 @@ lazy val root = (project in file("."))
     ingest,
     resolution,
     auth,
-    apiQueries,
+    apiQueriesJVM,
+    apiQueriesJS,
     apiClient,
     api,
     lsp,
     mcp,
-    cli
+    cli,
+    browserExtension
   )
   .settings(
     name           := "horizon",
@@ -387,7 +389,7 @@ lazy val calibanVersion = "3.2.1"
 // pool or object store into ZIO services.
 lazy val api = (project in file("modules/api"))
   .dependsOn(
-    apiQueries,
+    apiQueriesJVM,
     scip,
     db % "compile->compile;test->test",
     resolution,
@@ -421,12 +423,19 @@ lazy val api = (project in file("modules/api"))
     )
   )
 
-// The GraphQL documents `horizon lsp` sends by hash (ADR 0010), in a module of their own
+// The GraphQL documents the clients send by hash (ADR 0010), in a module of their own
 // because both ends need the exact text: `api` registers them as persisted queries and
-// checks them against the schema in its tests, `lsp` hashes and sends them. No
-// dependencies, so the LSP does not pull in the server to know its own queries.
-lazy val apiQueries = (project in file("modules/api-queries"))
+// checks them against the schema in its tests, `lsp`, `mcp` and the browser extension
+// hash and send them. No dependencies, so a client does not pull in the server to know
+// its own queries. Built for Scala.js too (ADR 0035), for the extension: the texts are
+// shared, the hashing is each platform's own.
+lazy val apiQueries = crossProject(JVMPlatform, JSPlatform)
+  .crossType(CrossType.Full)
+  .in(file("modules/api-queries"))
   .settings(name := "horizon-api-queries")
+
+lazy val apiQueriesJVM = apiQueries.jvm
+lazy val apiQueriesJS  = apiQueries.js
 
 // The client side of the GraphQL API that `lsp` and `mcp` share: persisted-query requests
 // over ember, the `hzs_` session bearer `horizon login` stores (ADR 0010), and the user's
@@ -434,7 +443,7 @@ lazy val apiQueries = (project in file("modules/api-queries"))
 // a file on disk to the indexed commit, through JGit. No server module, so neither
 // client can reach storage around the API's ACL.
 lazy val apiClient = (project in file("modules/api-client"))
-  .dependsOn(apiQueries)
+  .dependsOn(apiQueriesJVM)
   .settings(
     name := "horizon-api-client",
     libraryDependencies ++= Seq(
@@ -543,4 +552,48 @@ lazy val cli = (project in file("modules/cli"))
       ciris,
       weaver
     )
+  )
+
+// The browser extension (ADR 0035): GHE's file view made navigable from Horizon's index.
+// Scala.js, linked to one classic script (`NoModule`) because a content script cannot be
+// an ES module; the background, the content script and the options page each load it and
+// call their own top-level export. A client of the GraphQL API only, like `lsp`.
+lazy val packageExtension =
+  taskKey[File]("Lays out the browser extension unpacked under target/extension, and zips it")
+
+lazy val browserExtension = (project in file("modules/browser-extension"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(apiQueriesJS)
+  .settings(
+    name                            := "horizon-browser-extension",
+    scalaJSUseMainModuleInitializer := false,
+    // sbt 2's cache does not key the link on this config: after changing it, relink with
+    // a fresh `Global / localCacheDirectory`, or the old link is restored.
+    scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.NoModule)),
+    libraryDependencies ++= Seq(
+      "org.scala-js"  %% "scalajs-dom"  % "2.8.1",
+      "org.typelevel" %% "cats-effect"  % catsEffectVersion,
+      "io.circe"      %% "circe-core"   % circeVersion,
+      "io.circe"      %% "circe-parser" % circeVersion,
+      "org.typelevel" %% "weaver-cats"  % "0.13.1" % Test
+    ),
+    // The unpacked directory loads as-is ("Load unpacked" in Chrome, `about:debugging` in
+    // Firefox); the zip is what a store or an enterprise policy takes. The manifest's
+    // version is the build's, less any `-SNAPSHOT`-style suffix browsers refuse.
+    packageExtension := Def.uncached {
+      val linked   = (Compile / fullLinkJSOutput).value
+      val assets   = (Compile / sourceDirectory).value / "extension"
+      val out      = target.value / "extension"
+      val zip      = target.value / "horizon-extension.zip"
+      val manifest = IO.read(assets / "manifest.json")
+      IO.delete(out)
+      IO.copyDirectory(assets, out)
+      IO.write(
+        out / "manifest.json",
+        manifest.replace("@VERSION@", version.value.takeWhile(_ != '-'))
+      )
+      IO.copyFile(linked / "main.js", out / "horizon.js")
+      IO.zip(Path.allSubpaths(out), zip, None)
+      out
+    }
   )

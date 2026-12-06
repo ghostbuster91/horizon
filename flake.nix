@@ -81,10 +81,13 @@
             # TLS-only Postgres the db tests boot: what they check is that Horizon refuses
             # an unverified server, which needs a real chain and a real hostname mismatch.
             #
+            # nodejs runs the browser extension's tests: they are Scala.js, which sbt runs in
+            # Node (ADR 0035).
+            #
             # `scn` (scala-cli-nix) regenerates scala.lock.json for `nix build .#cli`:
             # `scn lock-sbt`. Its package exists only on the systems its scala-cli fork
             # ships a binary for (x86_64-linux, aarch64-darwin).
-            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl ]
+            packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl pkgs.nodejs ]
               ++ pkgs.lib.optional (scala-cli-nix.packages.${system} ? default)
                 scala-cli-nix.packages.${system}.default;
             shellHook = ''

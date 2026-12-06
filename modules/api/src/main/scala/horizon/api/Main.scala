@@ -43,7 +43,7 @@ import horizon.auth.{
 }
 import horizon.db.{Migrations, Sessions}
 import horizon.objects.{ObjectStore, S3ObjectStore}
-import horizon.queries.{LspQueries, McpQueries}
+import horizon.queries.{BrowserQueries, LspQueries, McpQueries, PersistedQuery}
 import horizon.telemetry.{Log, LogContext, Telemetry}
 
 /** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
@@ -132,10 +132,12 @@ object Main extends IOApp {
     } yield ExitCode.Success
   }
 
-  /** Every query a shipped client sends by hash: the editor's (ADR 0010) and the agent's
-    * (ADR 0011). End-to-end suites mount exactly this, so a query left out fails them.
+  /** Every query a shipped client sends by hash: the editor's (ADR 0010), the agent's (ADR
+    * 0011) and the browser extension's (ADR 0035). End-to-end suites mount exactly this, so
+    * a query left out fails them.
     */
-  val PersistedQueries: Map[String, String] = LspQueries.byHash ++ McpQueries.byHash
+  val PersistedQueries: Map[String, String] =
+    PersistedQuery.byHash(LspQueries.all ++ McpQueries.all ++ BrowserQueries.all)
 
   private def serveHttp(
       config: ApiConfig,

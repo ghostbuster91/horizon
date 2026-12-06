@@ -378,7 +378,25 @@ Symbols are SCIP symbol strings, and lines and columns are 1-based. The tools ar
 in [`horizon-tools.smithy`](modules/mcp/src/main/smithy/horizon-tools.smithy). Their doc
 comments there are the descriptions the model reads.
 
-### 5. The GraphQL API
+### 5. In the browser
+
+A Chrome/Firefox extension makes GHE's file view navigable from the same index
+([ADR 0035](docs/adr/0035-browser-extension-for-ghe-file-views.md)). Hover a token for its
+signature and documentation, Ctrl/⌘-click it to go to its definition (in whichever
+repository that is), or open its references across repositories in a side panel. It works
+on files at a commit Horizon indexed; other commits show a "not indexed" note.
+
+```sh
+sbt browserExtension/packageExtension   # unpacked under target/out/sjs1/scala-3.9.0/horizon-browser-extension/extension/, plus a zip
+```
+
+Load the unpacked directory (Chrome: `chrome://extensions` → "Load unpacked"; Firefox:
+`about:debugging` → "Load Temporary Add-on", pick `manifest.json`). In its options, enter
+Horizon's and GHE's addresses, grant access to those two sites, and sign in. That is the
+same device flow `horizon login` uses, so GHE's OAuth app needs device flow enabled. The
+session is kept in the extension, and GHE pages never see it.
+
+### 6. The GraphQL API
 
 `/api/graphql` serves navigation (repositories, snapshots, file trees and text,
 occurrences, definition/references/implementations/hover by position, symbol search,

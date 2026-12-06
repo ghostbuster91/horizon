@@ -356,14 +356,15 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       expect.same(None, foreign.nearestSnapshot)
   }
 
-  test("every LSP and MCP query is valid against the schema") { ingested =>
+  test("every LSP, MCP and browser query is valid against the schema") { ingested =>
     ingested.harness.withEnv { env =>
       runZio(
         GraphQLApi.build(env).flatMap(api => ZIO.fromEither(api.interpreterEither)).flatMap {
           interpreter =>
-            ZIO.foreach(horizon.queries.LspQueries.all ++ horizon.queries.McpQueries.all)(q =>
-              interpreter.check(q.text).either.map(q.operationName -> _)
-            )
+            ZIO.foreach(
+              horizon.queries.LspQueries.all ++ horizon.queries.McpQueries.all ++
+                horizon.queries.BrowserQueries.all
+            )(q => interpreter.check(q.text).either.map(q.operationName -> _))
         }
       ).map { results =>
         results.map((name, result) => expect(result.isRight, s"$name: $result")).combineAll
@@ -400,7 +401,49 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
     )
     ingested.harness.withEnv { env =>
       runZio(
-        GraphQLApi.build(env, horizon.queries.LspQueries.byHash).flatMap { api =>
+        GraphQLApi
+          .build(env, horizon.queries.PersistedQuery.byHash(horizon.queries.LspQueries.all))
+          .flatMap { api =>
+            ZIO
+              .fromEither(api.interpreterEither)
+              .flatMap(
+                _.provideEnvironment(ZEnvironment(human)).executeRequest(request)
+              )
+          }
+      ).map { response =>
+        val text = response.data.toString
+        expect(response.errors.isEmpty, response.errors.toString) and
+          expect(text.contains("\"totalCount\":1"), text) and
+          expect(text.contains(billingMain.path), text)
+      }
+    }
+  }
+
+  test("the browser's Occurrences query runs by hash, as the extension sends it") { ingested =>
+    import caliban.{InputValue, Value}
+    val q       = horizon.queries.BrowserQueries.Occurrences
+    val call    = appJava.span(consumerGreet1)
+    val request = GraphQLRequest(
+      operationName = Some(q.operationName),
+      variables = Some(
+        Map(
+          "owner"    -> Value.StringValue(Org),
+          "name"     -> Value.StringValue("consumer"),
+          "revision" -> Value.StringValue(consumer.commitSha),
+          "path"     -> Value.StringValue(appJava.path)
+        )
+      ),
+      extensions = Some(
+        Map(
+          "persistedQuery" -> InputValue.ObjectValue(
+            Map("version" -> Value.IntValue(1), "sha256Hash" -> Value.StringValue(q.hash))
+          )
+        )
+      )
+    )
+    ingested.harness.withEnv { env =>
+      runZio(
+        GraphQLApi.build(env, Main.PersistedQueries).flatMap { api =>
           ZIO
             .fromEither(api.interpreterEither)
             .flatMap(
@@ -410,8 +453,13 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       ).map { response =>
         val text = response.data.toString
         expect(response.errors.isEmpty, response.errors.toString) and
-          expect(text.contains("\"totalCount\":1"), text) and
-          expect(text.contains(billingMain.path), text)
+          expect(text.contains(s"\"commitSha\":\"${consumer.commitSha}\""), text) and
+          expect(
+            text.contains(
+              s"\"startLine\":${consumerGreet1.line},\"startCharacter\":${call.startCharacter}"
+            ),
+            text
+          )
       }
     }
   }
