@@ -835,4 +835,56 @@ object NavigationApiSuite extends SimpleIOSuite {
         )
     }
   }
+
+  test("Snapshot.documents answers the indexed paths in the order asked, and caps how many") {
+    val (repoId, docs) = database.withConnection { conn =>
+      val rows = Rows(conn)
+      val repo = rows.repo("docs-org", "lib", "public")
+      val snap = rows.snapshot(repo, commitSha = Rows.sha(1801), ref = "refs/heads/main")
+      (repo, List("A.java", "B.java").map(path => path -> rows.document(snap, path)))
+    }
+    val tooMany = (0 to DocumentsArgs.MaxPaths).map(n => s"\"F$n.java\"").mkString(",")
+
+    for {
+      store <- InMemoryObjectStore.create
+      _     <- docs.traverse_ { (path, docId) =>
+             val text = s"class ${path.take(1)} {}\n"
+             store
+               .put(
+                 ObjectKeys.sourceText(repoId, SourceText.factsOf(text).gitBlobSha, UUID.randomUUID()),
+                 SourceText.encode(text)
+               )
+               .map(uri => setSourceUri(docId, uri.render))
+           }
+      res <- withEnv(store) { env =>
+               execute(
+                 env,
+                 """{
+                   |  repository(owner: "docs-org", name: "lib") {
+                   |    snapshot {
+                   |      documents(paths: ["B.java", "Missing.java", "A.java", "B.java"]) { path text }
+                   |    }
+                   |  }
+                   |}""".stripMargin
+               )
+             }
+      capped <- withEnv(store) { env =>
+                  execute(
+                    env,
+                    s"""{ repository(owner: "docs-org", name: "lib") {
+                       |  snapshot { documents(paths: [$tooMany]) { path } } } }""".stripMargin
+                  )
+                }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty, res.errors.toString) and
+        expect(
+          s.contains(
+            """"documents":[{"path":"B.java","text":"class B {}\n"},{"path":"A.java","text":"class A {}\n"}]"""
+          ),
+          s
+        ) and
+        expect(capped.errors.exists(_.toString.contains("at most")), capped.errors.toString)
+    }
+  }
 }

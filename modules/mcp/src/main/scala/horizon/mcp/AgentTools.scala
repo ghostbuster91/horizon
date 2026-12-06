@@ -1,6 +1,7 @@
 package horizon.mcp
 
 import cats.effect.IO
+import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import io.circe.syntax.*
 import io.circe.{ACursor, Decoder, Json, JsonObject}
@@ -36,6 +37,13 @@ object AgentTools {
   /** read_file's default and maximum window sizes. */
   val DefaultReadLines: Int = 2000
   val MaxReadLines: Int     = 4000
+
+  /** read_files' limits: files per call, lines per call, and requests in flight. The files
+    * stay under the API's `DocumentsArgs.MaxPaths` per snapshot.
+    */
+  val MaxReadFiles: Int          = 50
+  val MaxReadFilesLines: Int     = 10000
+  private val MaxReadGroups: Int = 4
 
   def instance(graphql: GraphQLClient[IO], checkout: Option[Checkout[IO]]): HorizonTools[IO] =
     new HorizonTools[IO] {
@@ -316,9 +324,7 @@ object AgentTools {
           text     <- decode[String](document.downField("text"))
           language <- decode[Option[String]](document.downField("language"))
           lines     = text.linesIterator.toVector
-          maxLast   = (first.toLong + MaxReadLines - 1L).min(lines.size.toLong).toInt
-          defLast   = (first.toLong + DefaultReadLines - 1L).min(lines.size.toLong).toInt
-          last      = endLine.fold(defLast)(_.min(maxLast))
+          last      = lastLine(lines, first, endLine)
         } yield ReadFileOutput(
           repository = repo.render,
           commit = commit,
@@ -329,6 +335,70 @@ object AgentTools {
           totalLines = lines.size,
           content = numbered(lines, first, last)
         )
+      }
+
+      /** One `McpFileTexts` request per repository and revision asked, the groups in
+        * parallel. What goes wrong for one file (a malformed request, an unknown repository,
+        * a missing file) is that file's `error`; only a failure to reach Horizon fails the
+        * call.
+        */
+      def readFiles(files: List[FileRequest]): IO[ReadFilesOutput] =
+        for {
+          _ <- ToolInputError("name at least one file").raiseError[IO, Unit].whenA(files.isEmpty)
+          _ <-
+            ToolInputError(
+              s"at most $MaxReadFiles files in one call (${files.size} asked); read the rest in another call"
+            ).raiseError[IO, Unit]
+              .whenA(files.size > MaxReadFiles)
+          parsed  = files.zipWithIndex.map((request, index) => wanted(request, index))
+          refused = parsed.collect { case Left(failed) => failed }
+          groups  = parsed
+                     .collect { case Right(want) => want }
+                     .groupBy(want =>
+                       (
+                         want.repo.owner.toLowerCase,
+                         want.repo.name.toLowerCase,
+                         want.request.revision
+                       )
+                     )
+                     .values
+                     .toList
+          read <- groups.parTraverseN(MaxReadGroups)(readGroup)
+        } yield {
+          val byIndex = (refused ++ read.flatten).toMap
+          ReadFilesOutput(withinBudget(files.indices.toList.flatMap(byIndex.get)))
+        }
+
+      /** The files of one group, all of one repository at one revision. */
+      private def readGroup(group: List[Wanted]): IO[List[(Int, FileContent)]] = {
+        val repo     = group.head.repo
+        val revision = group.head.request.revision
+        (for {
+          answer <- answering(repo, revision)
+          data   <- graphql.run(
+                    McpQueries.FileTexts,
+                    JsonObject(
+                      "owner"    -> repo.owner.asJson,
+                      "name"     -> repo.name.asJson,
+                      "revision" -> answer.revision.asJson,
+                      "paths"    -> group.map(_.path).distinct.asJson
+                    )
+                  )
+          snapshot <- snapshotOf(data, repo.render, answer.revision)
+          commit   <- decode[String](snapshot.downField("commitSha"))
+          texts    <- decode[List[FileText]](snapshot.downField("documents"))
+        } yield {
+          val byPath = texts.map(text => text.path -> text).toMap
+          group.map(want =>
+            want.index -> byPath
+              .get(want.path)
+              .fold(failed(want.request, noFile(repo.render, want.path, commit).message))(
+                excerpt(want, commit, _)
+              )
+          )
+        }).recover { case ToolInputError(message) =>
+          group.map(want => want.index -> failed(want.request, message))
+        }
       }
 
       def listFiles(
@@ -518,6 +588,89 @@ object AgentTools {
           )
         }
     }
+
+  /** A read_files request that names a repository and a sane window, with its place in the
+    * call.
+    */
+  private final case class Wanted(
+      index: Int,
+      request: FileRequest,
+      repo: RepoSlug,
+      path: String,
+      first: Int
+  )
+
+  private def wanted(request: FileRequest, index: Int): Either[(Int, FileContent), Wanted] = {
+    val first = request.startLine.max(1)
+    val repo  = request.repository.trim.split('/').toList match {
+      case owner :: name :: Nil if owner.nonEmpty && name.nonEmpty => Right(RepoSlug(owner, name))
+      case _                                                       => Left(s"repository must be owner/name, not '${request.repository}'")
+    }
+    repo
+      .flatMap(slug =>
+        request.endLine
+          .filter(_ < first)
+          .map(end => s"endLine ($end) is before startLine ($first)")
+          .toLeft(Wanted(index, request, slug, request.path.stripPrefix("/"), first))
+      )
+      .left
+      .map(reason => index -> failed(request, reason))
+  }
+
+  private def failed(request: FileRequest, reason: String): FileContent =
+    FileContent(repository = request.repository, path = request.path, error = Some(reason))
+
+  private def excerpt(want: Wanted, commit: String, file: FileText): FileContent = {
+    val lines = file.text.linesIterator.toVector
+    val last  = lastLine(lines, want.first, want.request.endLine)
+    FileContent(
+      repository = want.repo.render,
+      path = want.path,
+      commit = Some(commit),
+      language = file.language,
+      startLine = Some(want.first),
+      endLine = Some(last.max(want.first - 1)),
+      totalLines = Some(lines.size),
+      content = Some(numbered(lines, want.first, last))
+    )
+  }
+
+  /** The last line a window starting at `first` returns: `endLine` when given, at most
+    * [[MaxReadLines]] lines, [[DefaultReadLines]] when not, and never past the file's end.
+    */
+  private def lastLine(lines: Vector[String], first: Int, endLine: Option[Int]): Int = {
+    val maxLast = (first.toLong + MaxReadLines - 1L).min(lines.size.toLong).toInt
+    val defLast = (first.toLong + DefaultReadLines - 1L).min(lines.size.toLong).toInt
+    endLine.fold(defLast)(_.min(maxLast))
+  }
+
+  /** The files in order until [[MaxReadFilesLines]] lines have been returned; each after
+    * that is an error naming the budget. The first file is always kept, and is within it
+    * anyway, since one window is at most [[MaxReadLines]].
+    */
+  private def withinBudget(files: List[FileContent]): List[FileContent] =
+    files
+      .foldLeft((0, Vector.empty[FileContent])) { case ((used, kept), file) =>
+        val lines = (file.startLine, file.endLine).mapN((s, e) => (e - s + 1).max(0)).getOrElse(0)
+        if used + lines > MaxReadFilesLines then
+          (
+            used,
+            kept :+ FileContent(
+              repository = file.repository,
+              path = file.path,
+              error = Some(
+                s"not read: this call already returns $used of its $MaxReadFilesLines lines; read this file in another call, or fewer lines of each (startLine, endLine)"
+              )
+            )
+          )
+        else (used + lines, kept :+ file)
+      }
+      ._2
+      .toList
+
+  private final case class FileText(path: String, language: Option[String], text: String)
+
+  private given Decoder[FileText] = Decoder.forProduct3("path", "language", "text")(FileText.apply)
 
   /** The commit to ask for, and the checkout whose lines the call's are, if any. */
   private final case class Answering(revision: Option[String], checkout: Option[Checkout[IO]])

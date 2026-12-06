@@ -158,6 +158,22 @@ object McpQueries {
       |}""".stripMargin
   )
 
+  /** Several files of one snapshot at once, for read_files: one request per repository and
+    * revision rather than one per file.
+    */
+  val FileTexts: PersistedQuery = PersistedQuery(
+    "McpFileTexts",
+    """query McpFileTexts($owner: String!, $name: String!, $revision: String,
+      |  $paths: [String!]!) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      commitSha
+      |      documents(paths: $paths) { path language text }
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
   val Tree: PersistedQuery = PersistedQuery(
     "McpTree",
     """query McpTree($owner: String!, $name: String!, $revision: String, $path: String) {
@@ -227,6 +243,7 @@ object McpQueries {
       ImplementationsAt,
       Occurrences,
       FileText,
+      FileTexts,
       Tree,
       Files,
       Snapshots,

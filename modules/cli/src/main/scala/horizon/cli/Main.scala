@@ -43,23 +43,23 @@ object Main
     }
 
   private def runCommand(command: CliCommand): IO[ExitCode] = command match {
-    case CliCommand.Api                           => horizon.api.Main.serve
-    case CliCommand.Worker                        => horizon.ingest.Main.run(Nil)
-    case CliCommand.Upload(options)               => runUpload(options)
-    case CliCommand.Indexed(options)              => runIndexed(options)
-    case CliCommand.RegisterRepo(opts)            => runRegisterRepo(opts)
-    case CliCommand.IssueToken(options)           => runIssueToken(options)
-    case CliCommand.ListTokens                    => runListTokens
-    case CliCommand.RevokeToken(id)               => runRevokeToken(id)
-    case CliCommand.RotateSessionKey              => SessionKeyCommands.rotate
-    case CliCommand.ListSessionKeys               => SessionKeyCommands.list
-    case CliCommand.RetireSessionKey(id)          => SessionKeyCommands.retire(id)
-    case CliCommand.Login(url)                    => EditorCommands.login(url)
-    case CliCommand.Logout(url)                   => EditorCommands.logout(url)
-    case CliCommand.Lsp(url)                      => EditorCommands.lsp(url)
-    case CliCommand.Mcp(url)                      => EditorCommands.mcp(url)
-    case CliCommand.McpCall(url, tool, arguments) =>
-      EditorCommands.mcpCall(url, tool, arguments)
+    case CliCommand.Api                                  => horizon.api.Main.serve
+    case CliCommand.Worker                               => horizon.ingest.Main.run(Nil)
+    case CliCommand.Upload(options)                      => runUpload(options)
+    case CliCommand.Indexed(options)                     => runIndexed(options)
+    case CliCommand.RegisterRepo(opts)                   => runRegisterRepo(opts)
+    case CliCommand.IssueToken(options)                  => runIssueToken(options)
+    case CliCommand.ListTokens                           => runListTokens
+    case CliCommand.RevokeToken(id)                      => runRevokeToken(id)
+    case CliCommand.RotateSessionKey                     => SessionKeyCommands.rotate
+    case CliCommand.ListSessionKeys                      => SessionKeyCommands.list
+    case CliCommand.RetireSessionKey(id)                 => SessionKeyCommands.retire(id)
+    case CliCommand.Login(url)                           => EditorCommands.login(url)
+    case CliCommand.Logout(url)                          => EditorCommands.logout(url)
+    case CliCommand.Lsp(url)                             => EditorCommands.lsp(url)
+    case CliCommand.Mcp(url)                             => EditorCommands.mcp(url)
+    case CliCommand.McpCall(url, tool, arguments, jsonl) =>
+      EditorCommands.mcpCall(url, tool, arguments, jsonl)
   }
 
   private def runUpload(options: UploadOptions): IO[ExitCode] =

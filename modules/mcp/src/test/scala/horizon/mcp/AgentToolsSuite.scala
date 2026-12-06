@@ -9,6 +9,7 @@ import horizon.client.RepoSlug
 import horizon.mcp.tools.{
   DefinitionPrecision,
   FilePosition,
+  FileRequest,
   Location,
   PackageInfo,
   RelatedSymbol,
@@ -391,6 +392,121 @@ object AgentToolsSuite extends SimpleIOSuite {
       out.locations.size == 1,
       out.truncated
     )
+  }
+
+  private def strs(vars: JsonObject, name: String): List[String] =
+    vars(name).flatMap(_.asArray).toList.flatten.flatMap(_.asString)
+
+  private def texts(commit: String, documents: (String, String)*): String = {
+    val docs = documents.map { (path, text) =>
+      s"""{"path":"$path","language":"java","text":${io.circe.Json.fromString(text).noSpaces}}"""
+    }
+    s"""{"repository":{"snapshot":{"commitSha":"$commit","documents":[${docs.mkString(",")}]}}}"""
+  }
+
+  test(
+    "read_files asks once per repository and revision, and answers each file in the order asked"
+  ) {
+    for {
+      calls <- cats.effect.Ref.of[IO, List[(String, Option[String], List[String])]](Nil)
+      api    = new horizon.client.GraphQLClient[IO] {
+              def run(query: horizon.queries.PersistedQuery, vars: JsonObject) =
+                calls.update(
+                  _ :+ (str(vars, "name").orEmpty, str(vars, "revision"), strs(vars, "paths"))
+                ) *> {
+                  val raw = (query.operationName, str(vars, "name")) match {
+                    case ("McpFileTexts", Some("zinc")) =>
+                      texts("abc", "A.java" -> "a1\na2\na3\n", "B.java" -> "b1\n")
+                    case ("McpFileTexts", Some("gone")) => """{"repository":null}"""
+                    case other                          => throw IllegalStateException(s"unexpected: $other")
+                  }
+                  IO.fromEither(io.circe.parser.parse(raw)).map(_.hcursor)
+                }
+            }
+      out <- AgentTools
+               .instance(api, None)
+               .readFiles(
+                 List(
+                   FileRequest(repository = "sbt/zinc", path = "B.java"),
+                   FileRequest(repository = "sbt/gone", path = "X.java"),
+                   FileRequest(
+                     repository = "sbt/Zinc",
+                     path = "/A.java",
+                     startLine = 2,
+                     endLine = Some(3)
+                   ),
+                   FileRequest(repository = "sbt/zinc", path = "Missing.java"),
+                   FileRequest(repository = "zinc", path = "A.java"),
+                   FileRequest(
+                     repository = "sbt/zinc",
+                     path = "A.java",
+                     startLine = 3,
+                     endLine = Some(1)
+                   )
+                 )
+               )
+      recorded <- calls.get
+    } yield {
+      val files = out.files
+      expect.same(6, files.size) and
+        expect.same(
+          List(("zinc", None, List("B.java", "A.java", "Missing.java"))),
+          recorded.filter(_._1 == "zinc")
+        ) and
+        expect.same(1, recorded.count(_._1 == "gone")) and
+        expect.same(Some("     1\tb1"), files(0).content) and
+        expect(files(1).error.exists(_.contains("list_repositories")), files(1).toString) and
+        expect.same(Some("     2\ta2\n     3\ta3"), files(2).content) and
+        expect.same(
+          (Some(2), Some(3), Some(3)),
+          (files(2).startLine, files(2).endLine, files(2).totalLines)
+        ) and
+        expect.same(Some("abc"), files(2).commit) and
+        expect(files(3).error.exists(_.contains("list_files")), files(3).toString) and
+        expect(files(4).error.exists(_.contains("owner/name")), files(4).toString) and
+        expect(files(5).error.exists(_.contains("before startLine")), files(5).toString) and
+        expect(files.filter(_.error.isDefined).forall(_.content.isEmpty))
+    }
+  }
+
+  test("read_files stops at its line budget, and says how to read the rest") {
+    val big = (1 to 5000).map(n => s"line $n").mkString("\n")
+    val api = StubGraphQL { case ("McpFileTexts", _) =>
+      texts("abc", "A.java" -> big, "B.java" -> big, "C.java" -> "c\n")
+    }
+    AgentTools
+      .instance(api, None)
+      .readFiles(
+        List(
+          FileRequest(repository = "sbt/zinc", path = "A.java", endLine = Some(4000)),
+          FileRequest(repository = "sbt/zinc", path = "B.java", endLine = Some(4000)),
+          FileRequest(
+            repository = "sbt/zinc",
+            path = "A.java",
+            startLine = 4001,
+            endLine = Some(5000)
+          ),
+          // 2000 lines by default, past the 10000: refused, while C's one line still fits.
+          FileRequest(repository = "sbt/zinc", path = "B.java"),
+          FileRequest(repository = "sbt/zinc", path = "C.java")
+        )
+      )
+      .map { out =>
+        expect.same(
+          List(false, false, false, true, false),
+          out.files.map(_.error.isDefined)
+        ) and
+          expect(out.files(3).error.exists(_.contains("another call")), out.files(3).toString)
+      }
+  }
+
+  test("read_files takes between 1 and 50 files") {
+    val tools = AgentTools.instance(StubGraphQL.none, None)
+    val many  = List.fill(AgentTools.MaxReadFiles + 1)(FileRequest(repository = "a/b", path = "X"))
+    (tools.readFiles(Nil).attempt, tools.readFiles(many).attempt).mapN { (none, tooMany) =>
+      expect(none.left.exists(_.isInstanceOf[ToolInputError])) and
+        expect(tooMany.left.exists(_.getMessage.contains("another call")))
+    }
   }
 
   test("read_file rejects endLine before startLine and handles Int.MaxValue startLine") {

@@ -446,6 +446,27 @@ object McpEndToEndSuite extends IOSuite {
     }
   }
 
+  test("read_files reads files of two repositories in one call, each in the order asked") { agents =>
+    ok[ReadFilesOutput](
+      agents.human,
+      "read_files",
+      s"""{"files":[
+           |  {"repository":"$Org/billing","path":${json(billingMain.path)},"endLine":1},
+           |  {"repository":"$Org/mylib","path":"nope/Missing.java","revision":"v1.2.3"},
+           |  {"repository":"$Org/mylib","path":${json(greeterJava.path)},"revision":"v1.2.3",
+           |   "startLine":3,"endLine":3}
+           |]}""".stripMargin
+    ).map { out =>
+      expect.same(
+        List(Some(billing.commitSha), None, Some(mylib.commitSha)),
+        out.files.map(_.commit)
+      ) and
+        expect.same(Some("     3\tpublic class Greeter {"), out.files(2).content) and
+        expect(out.files(1).error.exists(_.contains("list_files")), out.files(1).toString) and
+        expect.same(Some(1), out.files(0).endLine)
+    }
+  }
+
   test("list_files lists one directory") { agents =>
     ok[ListFilesOutput](
       agents.human,
@@ -483,7 +504,7 @@ object McpEndToEndSuite extends IOSuite {
       schema: Schema[O]
   ): IO[O] =
     CliCommands.command.parse("mcp" +: words, env = Map.empty) match {
-      case Right(CliCommand.McpCall(None, name, arguments)) =>
+      case Right(CliCommand.McpCall(None, name, arguments, _)) =>
         ok[O](tools, name, smithy4s.json.Json.writeDocumentAsPrettyString(arguments))
       case other => IO.raiseError(AssertionError(s"not a tool call: $other"))
     }

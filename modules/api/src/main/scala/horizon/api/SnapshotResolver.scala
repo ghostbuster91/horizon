@@ -24,6 +24,10 @@ final case class Snapshot(
     /** Indexed file paths containing `query`, case-insensitively, shortest first. */
     files: FilesArgs => ZQuery[ViewerContext, Throwable, List[String]],
     document: DocumentArgs => ZQuery[ViewerContext, Throwable, Option[Document]],
+    /** The indexed files among `paths`, in the order asked; a path with no indexed file is
+      * left out.
+      */
+    documents: DocumentsArgs => ZQuery[ViewerContext, Throwable, List[Document]],
     provides: ZQuery[ViewerContext, Throwable, List[Package]],
     consumes: ZQuery[ViewerContext, Throwable, List[Package]],
     sentinelRatio: Float,
@@ -57,6 +61,7 @@ object SnapshotResolver {
       tree = args => treeQuery(row, args, env),
       files = args => filesQuery(row, args, env),
       document = args => documentQuery(row, args, env),
+      documents = args => documentsQuery(row, args, env),
       provides = packagesQuery(row.id, Statements.provides, env),
       consumes = packagesQuery(row.id, Statements.consumes, env),
       sentinelRatio = row.sentinelRatio.map(_.toFloat).getOrElse(0.0f),
@@ -86,6 +91,40 @@ object SnapshotResolver {
     ZQuery
       .fromZIO(Bridge.task(fetchDocument(env, row.id, args.path))(using env.resources.runner))
       .map(_.map(document => DocumentResolver.build(documentHandle(row, document), env)))
+
+  /** One statement for every path, then a `Document` per row: their `text` and occurrence
+    * fields batch through the DataSources as any fan-out does.
+    */
+  private def documentsQuery(
+      row: SnapshotRow,
+      args: DocumentsArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[Document]] =
+    ZQuery
+      .fromZIO(Bridge.task(fetchDocuments(env, row.id, args.paths))(using env.resources.runner))
+      .map(_.map(document => DocumentResolver.build(documentHandle(row, document), env)))
+
+  private def fetchDocuments(
+      env: Env,
+      snapshot: SnapshotId,
+      paths: List[String]
+  ): IO[List[DocumentRow]] = {
+    val wanted = paths.distinct
+    if wanted.size > DocumentsArgs.MaxPaths then
+      IO.raiseError(
+        GraphQLError(s"documents accepts at most ${DocumentsArgs.MaxPaths} paths")
+      )
+    else if wanted.isEmpty then IO.pure(Nil)
+    else
+      env.resources.pool
+        .use(session =>
+          session.execute(Statements.documentsByPaths(wanted.size))((snapshot, wanted))
+        )
+        .map { rows =>
+          val byPath = rows.map(document => document.relativePath -> document).toMap
+          wanted.flatMap(byPath.get)
+        }
+  }
 
   /** A one-level directory listing under `path` (spec §6: a plain list, not a connection —
     * a repository's file tree is not the "no unbounded list" concern a reference list is).
@@ -183,6 +222,12 @@ object SnapshotResolver {
     val documentByPath: skunk.Query[(SnapshotId, String), DocumentRow] =
       sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri
               FROM document WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path = $text"""
+        .query(documentRowDecoder)
+
+    def documentsByPaths(size: Int): skunk.Query[(SnapshotId, List[String]), DocumentRow] =
+      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri
+              FROM document WHERE snapshot_id = ${Codecs.snapshotId}
+               AND relative_path IN (${text.list(size)})"""
         .query(documentRowDecoder)
 
     /** Distinct immediate children under `prefix`, capped after collapsing descendants so a

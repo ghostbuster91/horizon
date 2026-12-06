@@ -144,18 +144,28 @@ object EditorCommands {
     }
 
   /** One tool call, made as an agent makes it (the working directory's checkout included):
-    * the result's JSON on stdout, or the tool's error on stderr with a failing exit.
+    * the result's JSON on stdout, or the tool's error on stderr with a failing exit. With
+    * `jsonl`, each element of that list member instead, one per line.
     */
-  def mcpCall(url: Option[Uri], tool: String, arguments: Document): IO[ExitCode] =
+  def mcpCall(
+      url: Option[Uri],
+      tool: String,
+      arguments: Document,
+      jsonl: Option[String]
+  ): IO[ExitCode] =
     connect("mcp", url) { (http, base, token) =>
       AgentServer
         .call(GraphQLClient.instance(http, base, token), version, tool, arguments)
         .flatMap { result =>
           val text =
             result.content.collect { case ContentBlock.TextCase(t) => t.text }.mkString("\n")
+          val lines = (result.structuredContent, jsonl).mapN(McpToolCommands.jsonLines)
           if result.isError.contains(true) then
             Console[IO].errorln(s"horizon mcp $tool: $text").as(ExitCode.Error)
-          else Console[IO].println(text).as(ExitCode.Success)
+          else
+            lines
+              .fold(Console[IO].println(text))(_.traverse_(Console[IO].println))
+              .as(ExitCode.Success)
         }
     }
 

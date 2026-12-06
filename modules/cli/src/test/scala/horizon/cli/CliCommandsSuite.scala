@@ -476,7 +476,8 @@ object CliCommandsSuite extends SimpleIOSuite {
             "path"       -> smithy4s.Document.fromString("src/A.java"),
             "line"       -> smithy4s.Document.fromLong(12L),
             "endLine"    -> smithy4s.Document.fromLong(14L)
-          )
+          ),
+          None
         )
       ),
       mcp(
@@ -499,15 +500,55 @@ object CliCommandsSuite extends SimpleIOSuite {
         CliCommand.McpCall(
           None,
           "find_references",
-          smithy4s.Document.obj("symbol" -> smithy4s.Document.fromString(symbol))
+          smithy4s.Document.obj("symbol" -> smithy4s.Document.fromString(symbol)),
+          None
         )
       ),
       mcp("find_references", symbol)
     ) and
       expect.same(
-        Right(CliCommand.McpCall(None, "list_repositories", smithy4s.Document.obj())),
+        Right(CliCommand.McpCall(None, "list_repositories", smithy4s.Document.obj(), None)),
         mcp("list_repositories")
       )
+  }
+
+  pureTest("--jsonl is offered where the result holds one list, and names that list") {
+    val tools = horizon.mcp.McpServer.tools(using horizon.mcp.tools.HorizonTools).toOption.get
+    val lists = tools.map(tool => tool.name -> McpToolCommands.listMember(tool.outputSchema)).toMap
+    expect.same(Some("files"), lists("read_files")) and
+      expect.same(None, lists("find_references")) and
+      expect.same(None, lists("read_file")) and
+      expect.same(
+        Right(
+          CliCommand.McpCall(
+            None,
+            "find_files",
+            smithy4s.Document.obj(
+              "repository" -> smithy4s.Document.fromString("acme/widgets"),
+              "query"      -> smithy4s.Document.fromString("Main")
+            ),
+            Some("paths")
+          )
+        ),
+        mcp("find_files", "acme/widgets", "Main", "--jsonl")
+      ) and
+      expect(mcp("read_file", "acme/widgets", "A.java", "--jsonl").isLeft)
+  }
+
+  pureTest("--jsonl prints each element of the list as one line of compact JSON") {
+    val output = smithy4s.Document.obj(
+      "files" -> smithy4s.Document.array(
+        smithy4s.Document.obj(
+          "path"    -> smithy4s.Document.fromString("A.java"),
+          "content" -> smithy4s.Document.fromString("     1\ta\n     2\tb")
+        ),
+        smithy4s.Document.obj("path" -> smithy4s.Document.fromString("B.java"))
+      )
+    )
+    expect.same(
+      List("""{"path":"A.java","content":"     1\ta\n     2\tb"}""", """{"path":"B.java"}"""),
+      McpToolCommands.jsonLines(output, "files")
+    )
   }
 
   pureTest("mcp <tool> rejects a malformed integer, naming the flag") {

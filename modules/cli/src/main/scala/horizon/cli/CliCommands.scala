@@ -45,9 +45,10 @@ enum CliCommand {
   case Mcp(url: Option[Uri])
 
   /** One MCP tool call from the command line (`horizon mcp <tool> ...`), arguments as the
-    * tool's input schema shapes them.
+    * tool's input schema shapes them. `jsonl` names the result's list member to print one
+    * element per line of (`--jsonl`), instead of the whole result.
     */
-  case McpCall(url: Option[Uri], tool: String, arguments: Document)
+  case McpCall(url: Option[Uri], tool: String, arguments: Document, jsonl: Option[String])
 }
 
 final case class UploadOptions(

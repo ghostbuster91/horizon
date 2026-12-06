@@ -96,6 +96,16 @@ object FilesArgs {
   val MinQueryLength: Int = 2
 }
 final case class DocumentArgs(path: String)
+
+/** `Snapshot.documents(paths)`: several files of one snapshot in one request, so their
+  * texts batch through one `DocumentTextDataSource` round. At most
+  * [[DocumentsArgs.MaxPaths]], so a request cannot ask for a whole repository.
+  */
+final case class DocumentsArgs(paths: List[String])
+
+object DocumentsArgs {
+  val MaxPaths: Int = 100
+}
 final case class OccurrencesArgs(startLine: Option[Int], endLine: Option[Int])
 final case class PositionArgs(line: Int, character: Int)
 

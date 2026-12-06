@@ -340,7 +340,13 @@ horizon mcp search_symbols Greeter                # find the SCIP symbol string 
 horizon mcp find_references 'semanticdb maven maven/com.acme/mylib 1.2.3 com/acme/Greeter#greet().'
 horizon mcp symbols_at acme/billing src/main/java/com/acme/Main.java 12
 horizon mcp read_file acme/mylib src/main/java/com/acme/Greeter.java | jq -r .content
+horizon mcp read_files '[{"repository":"acme/mylib","path":"src/main/java/com/acme/Greeter.java"},
+  {"repository":"acme/billing","path":"src/main/java/com/acme/Main.java","startLine":10,"endLine":20}]' --jsonl
 ```
+
+`--jsonl`, on a tool whose result is one list (`read_files`, `find_files`,
+`list_repositories`, ...), prints each element of it on its own line instead of the whole
+result, for a script to read line by line.
 
 | Tool | What it answers |
 | --- | --- |
@@ -350,6 +356,7 @@ horizon mcp read_file acme/mylib src/main/java/com/acme/Greeter.java | jq -r .co
 | `find_implementations` | Implementations and overrides, at any depth |
 | `symbols_at` | The symbols on a line of an indexed file, which is how to get from code to a symbol |
 | `read_file`, `list_files` | Files of other repositories at an indexed commit |
+| `read_files` | Several files, or windows of them, from any repositories and commits in one call |
 | `find_files` | Files of an indexed repository whose path contains a query |
 | `list_repositories` | What is indexed |
 | `list_snapshots` | The indexed commits of a repository, newest first, and which one answers your checkout |

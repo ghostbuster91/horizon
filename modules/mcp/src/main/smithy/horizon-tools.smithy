@@ -22,6 +22,7 @@ service HorizonTools {
         FindImplementations
         SymbolsAt
         ReadFile
+        ReadFiles
         ListFiles
         FindFiles
         ListRepositories
@@ -286,6 +287,85 @@ operation ReadFile {
         @required
         content: String
     }
+}
+
+/// Read several files, or parts of them, in one call, each numbered as read_file numbers
+/// it. The files may be in different repositories and at different commits. Use it instead
+/// of one read_file after another, e.g. to read the code around each location
+/// find_references returned. A file that cannot be read gets an `error` of its own and does
+/// not fail the others. At most 50 files, and 10000 lines in all: past that, files come
+/// back with an error saying to read them in another call.
+@mcpTool(name: "read_files")
+@readonly
+operation ReadFiles {
+    input := {
+        /// The files to read, at most 50.
+        @required
+        files: FileRequests
+    }
+
+    output := {
+        /// One per requested file, in the order asked.
+        @required
+        files: FileContents
+    }
+}
+
+/// One file to read, or a window of its lines.
+structure FileRequest {
+    /// The repository, `owner/name`.
+    @required
+    repository: String
+
+    /// The file's path from the repository root.
+    @required
+    path: String
+
+    /// A commit SHA, branch or tag, e.g. a location's `commit`. Defaults to the
+    /// repository's default branch, or in the repository you are working in, to the newest
+    /// indexed ancestor of your HEAD.
+    revision: String
+
+    /// The first line to return, 1-based.
+    startLine: Integer = 1
+
+    /// The last line to return, inclusive. Defaults to 2000 lines after startLine.
+    endLine: Integer
+}
+
+list FileRequests {
+    member: FileRequest
+}
+
+/// A file read_files read, or why it could not.
+structure FileContent {
+    @required
+    repository: String
+
+    @required
+    path: String
+
+    /// The commit the file was read at.
+    commit: String
+
+    language: String
+
+    startLine: Integer
+
+    endLine: Integer
+
+    /// How many lines the whole file has.
+    totalLines: Integer
+
+    /// The requested lines, each prefixed with its number and a tab.
+    content: String
+
+    /// Why the file was not read. Only `repository` and `path` come with it.
+    error: String
+}
+
+list FileContents {
+    member: FileContent
 }
 
 /// List one directory of an indexed repository: the tracked text files and subdirectories

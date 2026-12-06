@@ -24,6 +24,10 @@ import smithy4s.json.Json
   *
   * The arguments are only shaped here, not checked: the tool's own decoder reports what is
   * missing or wrong, as it does to an agent.
+  *
+  * A tool whose result holds exactly one list (`read_files`'s `files`, `find_files`'s
+  * `paths`, ...) also takes `--jsonl`: each element of that list on its own line, as compact
+  * JSON, for a script to read line by line.
   */
 object McpToolCommands {
 
@@ -34,10 +38,39 @@ object McpToolCommands {
       all
         .map { tool =>
           Opts.subcommand(tool.name, tool.description.getOrElse(tool.name))(
-            (url, arguments(tool.inputSchema)).mapN(CliCommand.McpCall(_, tool.name, _))
+            (url, arguments(tool.inputSchema), jsonl(tool.outputSchema))
+              .mapN(CliCommand.McpCall(_, tool.name, _, _))
           )
         }
         .reduceLeft(_.orElse(_))
+    }
+
+  private def jsonl(output: Option[ToolSchema]): Opts[Option[String]] =
+    listMember(output).fold(Opts(Option.empty[String]))(member =>
+      Opts
+        .flag(
+          "jsonl",
+          s"Print each of the result's $member on its own line, as compact JSON, instead of the whole result."
+        )
+        .orFalse
+        .map(Option.when(_)(member))
+    )
+
+  /** `--jsonl`'s lines: each element of `output`'s `member`, as compact JSON. */
+  def jsonLines(output: Document, member: String): List[String] =
+    field(output, member).toList.flatMap {
+      case Document.DArray(elements) =>
+        elements.toList.map(element => Json.writeDocumentAsBlob(element).toUTF8String)
+      case _ => Nil
+    }
+
+  /** The output's one array member, or `None` when it has none or several. */
+  def listMember(output: Option[ToolSchema]): Option[String] =
+    output.toList.flatMap(schema => members(schema.properties)).collect {
+      case (name, prop) if typeOf(prop).contains("array") => name
+    } match {
+      case only :: Nil => Some(only)
+      case _           => None
     }
 
   def arguments(schema: ToolSchema): Opts[Document] = {
