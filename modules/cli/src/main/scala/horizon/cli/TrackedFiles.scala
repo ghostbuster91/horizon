@@ -11,7 +11,7 @@ import org.eclipse.jgit.lib.{Constants, FileMode, ObjectId, ObjectReader, Reposi
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.TreeWalk
 
-import horizon.scip.index.UnindexedFile
+import horizon.scip.index.{ScipDocument, UnindexedFile}
 
 /** The files git tracks at the uploaded commit that the index does not name (ADR 0033).
   *
@@ -58,7 +58,7 @@ object TrackedFiles {
       indexed: Set[String],
       maxFileBytes: Long = MaxFileBytes
   ): Stream[IO, UnindexedFile] = {
-    val named = indexed.map(normalize)
+    val named = indexed.map(ScipDocument.normalizePath)
     Stream.resource(open(root)).flatMap {
       case None =>
         Stream.exec(warn(s"$root is not a git checkout, so only the indexed files are uploaded."))
@@ -161,12 +161,6 @@ object TrackedFiles {
       )
       .filter(_.nonEmpty)
   }
-
-  /** An index's `relative_path` as [[relativeTo]] would have written it. */
-  private def normalize(path: String): String =
-    Either
-      .catchNonFatal(Path(path).normalize.names.map(_.toString).mkString("/"))
-      .getOrElse(path)
 
   private def warn(message: String): IO[Unit] = Console[IO].errorln(s"warning: $message")
 }

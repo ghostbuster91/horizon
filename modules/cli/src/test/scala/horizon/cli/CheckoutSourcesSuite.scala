@@ -296,6 +296,27 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test("tracked files skip paths already indexed even with backslashes or redundant segments") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes),
+                      ("src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes),
+                      ("src/B.java", FileMode.REGULAR_FILE, "class B {}\n".getBytes)
+                    )
+                  )
+        files <-
+          TrackedFiles
+            .of(root, root, commit, Set("src\\A.java", "./src//sub/../B.java"))
+            .compile
+            .toList
+      } yield expect.same(List(UnindexedFile.Text("README.md", "# widgets\n")), files)
+    }
+  }
+
   test("tracked files are named relative to the project root, and only those under it") {
     gitCheckout.use { case (dir, git) =>
       for {

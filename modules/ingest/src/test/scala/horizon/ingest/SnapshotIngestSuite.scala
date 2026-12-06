@@ -70,7 +70,7 @@ object SnapshotIngestSuite extends IOSuite {
       globalGroups(document).toVector.collect {
         case (symbol, group) if group.exists(_.isDefinition) && group.sizeIs > 1 =>
           (
-            ParsedDocument.normalizePath(document.relativePath),
+            ScipDocument.normalizePath(document.relativePath),
             symbol,
             group.count(occurrence => !occurrence.isDefinition)
           )

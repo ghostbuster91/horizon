@@ -121,7 +121,7 @@ final class SnapshotIngest private (
     // path here would both miss `git.blob` (which looks the path up verbatim) and let the
     // same file show up as two different `document` rows across runs.
     val document =
-      rawDocument.copy(relativePath = ParsedDocument.normalizePath(rawDocument.relativePath))
+      rawDocument.copy(relativePath = ScipDocument.normalizePath(rawDocument.relativePath))
     val parsed = ParsedDocument.of(document, repo)
 
     val preparedSource = document.text.map(SourceText.prepare)
@@ -553,28 +553,6 @@ private object ParsedDocument {
       (if relationship.isImplementation then 2 else 0) |
       (if relationship.isTypeDefinition then 4 else 0) |
       (if relationship.isDefinition then 8 else 0)
-
-  /** Collapses `./`, doubled slashes, backslashes and resolvable `..` segments out of a
-    * document's reported relative path, so the same file reported two different ways by
-    * two indexer runs becomes one `document` row and one git blob lookup, not two.
-    *
-    * Deliberately conservative: a leading `..` that would escape the root is kept rather
-    * than dropped, because guessing what it should resolve to is worse than passing the
-    * oddity through to the "missing git blob" warning path.
-    */
-  def normalizePath(path: String): String =
-    path
-      .replace('\\', '/')
-      .split('/')
-      .toVector
-      .foldLeft(Vector.empty[String]) { (acc, segment) =>
-        segment match {
-          case "" | "."                                 => acc
-          case ".." if acc.nonEmpty && acc.last != ".." => acc.init
-          case other                                    => acc :+ other
-        }
-      }
-      .mkString("/")
 
   /** `(name, version)` for a real package, or nothing for the sentinel. */
   def coordinates(symbol: ScipSymbol.Global): Option[(String, String)] =
