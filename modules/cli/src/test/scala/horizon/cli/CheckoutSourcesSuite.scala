@@ -333,16 +333,47 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
-  test("outside a git checkout, or without the commit, nothing is added") {
+  test("outside a git checkout, in a bare repo, or without the commit, nothing is added") {
     checkout.use { case (repo, _) =>
       gitCheckout.use { case (dir, git) =>
-        for {
-          _       <- commitFiles(git, List(("README.md", FileMode.REGULAR_FILE, "x\n".getBytes)))
-          root    <- Files[IO].realPath(dir)
-          notGit  <- TrackedFiles.of(repo, repo, noCommit, Set.empty).compile.toList
-          unknown <- TrackedFiles.of(root, root, noCommit, Set.empty).compile.toList
-        } yield expect(notGit.isEmpty) and expect(unknown.isEmpty)
+        Files[IO].tempDirectory.use { bareDir =>
+          for {
+            _ <- commitFiles(git, List(("README.md", FileMode.REGULAR_FILE, "x\n".getBytes)))
+            _ <- Resource
+                   .fromAutoCloseable(
+                     IO.blocking(
+                       Git.init().setBare(true).setDirectory(bareDir.toNioPath.toFile).call()
+                     )
+                   )
+                   .use_
+            root     <- Files[IO].realPath(dir)
+            bareRoot <- Files[IO].realPath(bareDir)
+            notGit   <- TrackedFiles.of(repo, repo, noCommit, Set.empty).compile.toList
+            bare     <- TrackedFiles.of(bareRoot, bareRoot, noCommit, Set.empty).compile.toList
+            unknown  <- TrackedFiles.of(root, root, noCommit, Set.empty).compile.toList
+          } yield expect(notGit.isEmpty) and expect(bare.isEmpty) and expect(unknown.isEmpty)
+        }
       }
+    }
+  }
+
+  test("a blob missing from a partial clone is skipped rather than failing the upload") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes)),
+                    missingBlob = Some("sparse/Unfetched.md")
+                  )
+        files <- TrackedFiles.of(root, root, commit, Set.empty).compile.toList
+      } yield expect.same(
+        Set(
+          UnindexedFile.Text("README.md", "# widgets\n"),
+          UnindexedFile.Skipped("sparse/Unfetched.md", "blob not in local clone")
+        ),
+        files.toSet
+      )
     }
   }
 
@@ -412,7 +443,8 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
   private def commitFiles(
       git: Git,
       files: List[(String, FileMode, Array[Byte])],
-      submodule: Option[String] = None
+      submodule: Option[String] = None,
+      missingBlob: Option[String] = None
   ): IO[String] =
     IO.blocking {
       val repository = git.getRepository
@@ -430,6 +462,12 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
           val entry = DirCacheEntry(path)
           entry.setFileMode(FileMode.GITLINK)
           entry.setObjectId(ObjectId.fromString("1" * 40))
+          builder.add(entry)
+        }
+        missingBlob.foreach { path =>
+          val entry = DirCacheEntry(path)
+          entry.setFileMode(FileMode.REGULAR_FILE)
+          entry.setObjectId(ObjectId.fromString("2" * 40))
           builder.add(entry)
         }
         builder.finish()

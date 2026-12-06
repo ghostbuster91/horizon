@@ -7,6 +7,7 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.Stream
 import fs2.io.file.{Files, Path}
+import org.eclipse.jgit.errors.MissingObjectException
 import org.eclipse.jgit.lib.{Constants, FileMode, ObjectId, ObjectReader, Repository}
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.TreeWalk
@@ -90,7 +91,13 @@ object TrackedFiles {
     Resource.make(
       IO.blocking {
         val builder = FileRepositoryBuilder().findGitDir(root.toNioPath.toFile)
-        Option(builder.getGitDir).map(_ => builder.build()).filterNot(_.isBare)
+        Option(builder.getGitDir).flatMap { _ =>
+          val repo = builder.build()
+          if repo.isBare then {
+            repo.close()
+            None
+          } else Some(repo)
+        }
       }
     )(repo => IO.blocking(repo.foreach(_.close())))
 
@@ -139,18 +146,24 @@ object TrackedFiles {
       blob: ObjectId,
       maxFileBytes: Long
   ): IO[UnindexedFile] =
-    IO.blocking(reader.getObjectSize(blob, Constants.OBJ_BLOB)).flatMap { size =>
-      if size > maxFileBytes then
-        IO.pure(UnindexedFile.Skipped(path, s"over the $maxFileBytes-byte limit ($size bytes)"))
-      else if size == 0 then IO.pure(UnindexedFile.Skipped(path, "empty"))
-      else
-        IO.blocking(reader.open(blob, Constants.OBJ_BLOB).getBytes(maxFileBytes.toInt)).map {
-          bytes =>
-            if bytes.iterator.take(BinaryProbeBytes).contains(0.toByte) then
-              UnindexedFile.Skipped(path, "binary")
-            else UnindexedFile.Text(path, String(bytes, StandardCharsets.UTF_8))
-        }
-    }
+    IO.blocking(reader.getObjectSize(blob, Constants.OBJ_BLOB))
+      .flatMap { size =>
+        if size > maxFileBytes then
+          IO.pure(UnindexedFile.Skipped(path, s"over the $maxFileBytes-byte limit ($size bytes)"))
+        else if size == 0 then IO.pure(UnindexedFile.Skipped(path, "empty"))
+        else
+          IO.blocking(reader.open(blob, Constants.OBJ_BLOB).getBytes(maxFileBytes.toInt)).map {
+            bytes =>
+              if bytes.iterator.take(BinaryProbeBytes).contains(0.toByte) then
+                UnindexedFile.Skipped(path, "binary")
+              else UnindexedFile.Text(path, String(bytes, StandardCharsets.UTF_8))
+          }
+      }
+      .recover { case _: MissingObjectException =>
+        // Partial or sparse clones (`--filter=blob:none`) have the commit's tree without
+        // every blob locally; skip unfetched files rather than aborting the upload.
+        UnindexedFile.Skipped(path, "blob not in local clone")
+      }
 
   /** `file` relative to `base`, `/`-separated, when it lies under both `base` and `root`. */
   private def relativeTo(root: Path, base: Path, file: Path): Option[String] = {
