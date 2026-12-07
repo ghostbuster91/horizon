@@ -3,10 +3,12 @@ package horizon.lsp
 import java.net.URI
 import java.nio.file.{Path as JPath, Paths}
 
+import cats.data.NonEmptyList
+import cats.effect.syntax.all.*
 import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 
-import horizon.client.{LineMap, WorkspaceRepo}
+import horizon.client.{LineMap, RepoSlug, WorkspaceRepo}
 
 /** Where a request lands once resolved: a document in some snapshot, the position in it,
   * and — for a workspace file — the workspace repository, whose own answers are left to the
@@ -23,6 +25,29 @@ final case class ReadFileResult(text: String, languageId: String)
 
 /** One line of a directory listing: `uri` opens it, a [[HorizonDirectory]]'s for a directory. */
 final case class DirectoryEntry(uri: String, name: String, isDirectory: Boolean)
+
+/** `horizon/searchText` as the editor asked it: repositories as `owner/name`, defaults unfilled. */
+final case class TextSearchRequest(
+    query: String,
+    regex: Boolean,
+    caseSensitive: Boolean,
+    repository: Option[String],
+    excludeRepository: Option[String],
+    path: Option[String],
+    limit: Option[Int]
+)
+
+/** One file `horizon/readFiles` was asked for, as asked. */
+final case class FileRequest(repository: String, path: String, revision: Option[String])
+
+/** A file read: `uri` is the `horizon:` document it is. */
+final case class OpenedFile(uri: String, commit: String, text: String, languageId: String)
+
+/** The answer for one [[FileRequest]]: the file, or why it was not read. */
+final case class FileAnswer(repository: String, path: String, outcome: Either[String, OpenedFile])
+
+/** A request the editor got wrong, as opposed to one Horizon could not answer. */
+final case class InvalidParams(message: String) extends RuntimeException(message)
 
 /** ADR 0010's navigation logic, in terms of URIs and 0-based positions rather than LSP wire
   * types (those are [[LspServer]]'s job), so it can be exercised without a protocol.
@@ -115,6 +140,83 @@ final class Navigator private (
           })
     }
 
+  /** `horizon/searchText`: Horizon's text search, across repositories' default branches. */
+  def searchText(request: TextSearchRequest): IO[TextHits] =
+    for {
+      _ <- IO.raiseWhen(request.query.trim.length < Navigator.MinTextQuery)(
+             InvalidParams(s"the query must be at least ${Navigator.MinTextQuery} characters")
+           )
+      repository <- request.repository.flatMap(Navigator.nonBlank).traverse(Navigator.slugOrFail)
+      exclude    <-
+        request.excludeRepository.flatMap(Navigator.nonBlank).traverse(Navigator.slugOrFail)
+      hits <- api.searchText(
+                TextQuery(
+                  request.query,
+                  request.regex,
+                  request.caseSensitive,
+                  repository,
+                  exclude,
+                  request.path.flatMap(Navigator.nonBlank),
+                  request.limit
+                    .getOrElse(Navigator.DefaultTextMatches)
+                    .max(1)
+                    .min(Navigator.MaxTextMatches)
+                )
+              )
+    } yield hits
+
+  /** `horizon/readFiles`: one request to Horizon per repository and revision, the groups in
+    * parallel, the answers in the order asked. What is wrong with one file (a malformed
+    * repository, no such snapshot or file) is that file's answer; only failing to reach
+    * Horizon fails them all.
+    */
+  def readFiles(files: List[FileRequest]): IO[List[FileAnswer]] =
+    IO.raiseWhen(files.size > Navigator.MaxReadFiles)(
+      InvalidParams(
+        s"at most ${Navigator.MaxReadFiles} files in one request (${files.size} asked)"
+      )
+    ) *> {
+      val parsed  = files.zipWithIndex.map((asked, index) => Navigator.wanted(index, asked))
+      val refused = parsed.collect { case Left(answer) => answer }
+      val groups  = parsed
+        .collect { case Right(want) => want }
+        .groupByNel(want =>
+          (want.repo.owner.toLowerCase, want.repo.name.toLowerCase, want.revision)
+        )
+        .values
+        .toList
+      groups
+        .parTraverseN(Navigator.MaxReadGroups)(readGroup)
+        .map(read => (refused ++ read.flatMap(_.toList)).sortBy(_._1).map(_._2))
+    }
+
+  /** Files of one repository at one revision. No revision is the default branch's head, or
+    * for a workspace's own repository the newest indexed ancestor of its `HEAD`.
+    */
+  private def readGroup(
+      group: NonEmptyList[Navigator.Wanted]
+  ): IO[NonEmptyList[(Int, FileAnswer)]] = {
+    val repo = group.head.repo
+    for {
+      revision <- group.head.revision.fold(
+                    workspaces.find(_.slug.sameAs(repo)).flatTraverse(snapshotOf)
+                  )(rev => IO.pure(Some(rev)))
+      found <- api.files(repo, revision, group.toList.map(_.path).distinct)
+      // Each by the slug it was asked by, which is the URI `horizon/readFile` gets back.
+      _ <- found match {
+             case SnapshotFiles.Found(commit, texts) =>
+               group.traverse_(want =>
+                 texts
+                   .get(want.path)
+                   .traverse_(text =>
+                     remember(DocumentRef(want.repo, commit.toLowerCase, want.path), Some(text))
+                   )
+               )
+             case _ => IO.unit
+           }
+    } yield group.map(want => want.index -> Navigator.answer(want, revision, found))
+  }
+
   private def outside(
       workspace: WorkspaceRepo,
       locations: List[RemoteLocation]
@@ -190,13 +292,14 @@ final class Navigator private (
     texts.get.map(_.get(doc)).flatMap {
       case Some(cached) => IO.pure(cached)
       case None         =>
-        api.documentText(doc).flatTap { fetched =>
-          // A snapshot is immutable, so an entry never goes stale; the bound only caps memory.
-          texts.update(m =>
-            (if m.size >= Navigator.MaxCachedTexts then Map.empty else m).updated(doc, fetched)
-          )
-        }
+        api.documentText(doc).flatTap(remember(doc, _))
     }
+
+  // A snapshot is immutable, so an entry never goes stale; the bound only caps memory.
+  private def remember(doc: DocumentRef, text: Option[FileText]): IO[Unit] =
+    texts.update(m =>
+      (if m.size >= Navigator.MaxCachedTexts then Map.empty else m).updated(doc, text)
+    )
 
   /** The commit to answer a workspace from, re-asked only when `HEAD` has moved. */
   private def snapshotOf(workspace: WorkspaceRepo): IO[Option[String]] =
@@ -234,6 +337,74 @@ object Navigator {
   val SymbolSearchLimit: Int = 100
 
   private val MaxCachedTexts: Int = 256
+
+  private val MinTextQuery: Int       = 3
+  private val DefaultTextMatches: Int = 50
+
+  /** The API's `searchText` ceiling. */
+  private val MaxTextMatches: Int = 200
+
+  /** The API's `Snapshot.documents` ceiling, so one group is always one request. */
+  val MaxReadFiles: Int = 100
+
+  private val MaxReadGroups: Int = 4
+
+  /** A [[FileRequest]] that names a repository and a path, with its place in the request. */
+  private final case class Wanted(
+      index: Int,
+      asked: FileRequest,
+      repo: RepoSlug,
+      path: String,
+      revision: Option[String]
+  )
+
+  private def wanted(index: Int, asked: FileRequest): Either[(Int, FileAnswer), Wanted] =
+    (for {
+      repo <- slug(asked.repository)
+                .toRight(s"the repository must be owner/name, not '${asked.repository}'")
+      path <- Some(asked.path.stripPrefix("/"))
+                .filter(_.nonEmpty)
+                .toRight("name the file's path from the repository root")
+    } yield Wanted(index, asked, repo, path, asked.revision.flatMap(nonBlank))).left
+      .map(reason => index -> FileAnswer(asked.repository, asked.path, Left(reason)))
+
+  private def answer(want: Wanted, revision: Option[String], found: SnapshotFiles): FileAnswer = {
+    val repo    = want.repo.render
+    val outcome = found match {
+      case SnapshotFiles.NoRepository =>
+        Left(s"Horizon has no repository $repo, or you cannot see it")
+      case SnapshotFiles.NoSnapshot =>
+        Left(
+          revision.fold(s"Horizon has no snapshot of $repo's default branch")(rev =>
+            s"Horizon has no snapshot of $repo at $rev"
+          )
+        )
+      case SnapshotFiles.Found(commit, files) =>
+        files
+          .get(want.path)
+          .toRight(s"${want.path} is not among the files Horizon has of $repo at $commit")
+          .map(file =>
+            OpenedFile(
+              HorizonUri(want.repo, commit.toLowerCase, want.path).render,
+              commit,
+              file.text,
+              languageId(want.path, file.language)
+            )
+          )
+    }
+    FileAnswer(want.asked.repository, want.asked.path, outcome)
+  }
+
+  private def slug(raw: String): Option[RepoSlug] =
+    raw.trim.split('/').toList match {
+      case owner :: name :: Nil if owner.nonEmpty && name.nonEmpty => Some(RepoSlug(owner, name))
+      case _                                                       => None
+    }
+
+  private def slugOrFail(raw: String): IO[RepoSlug] =
+    slug(raw).liftTo[IO](InvalidParams(s"a repository must be owner/name, not '$raw'"))
+
+  private def nonBlank(raw: String): Option[String] = Some(raw.trim).filter(_.nonEmpty)
 
   def instance(
       api: HorizonApi[IO],

@@ -13,6 +13,7 @@ Requires Neovim 0.10 or later.
       filetypes = { "scala", "java" },
       on_attach = function(client, bufnr) end,  -- optional, see below
       mappings = { parent = "-", open = "<CR>" },  -- optional, the tree's keys, see below
+      progress = true,  -- optional, see below
     })
   end }
 ```
@@ -61,3 +62,20 @@ Log in once with `horizon login --url https://horizon.example.com`.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.
+- A request Horizon takes a while over (a second or two, usually) shows as a progress
+  message, `Horizon: finding references`, on Neovim 0.12 and later. If something else
+  already shows LSP progress (fidget.nvim, your statusline's `vim.lsp.status()`), set
+  `progress = false` so it is not shown twice. Older versions get the `LspProgress`
+  events only.
+- `:HorizonSearch {text}` searches the files of every repository you can see, each at its
+  default branch, into the quickfix list (`:HorizonSearch! {regex}` for an RE2 regex).
+  It finds what symbols do not: config keys, Kafka topics, routes, SQL, build files. From
+  Lua, `require("horizon").search_text(text, { path = "*.conf", excludeRepository =
+  "owner/name", caseSensitive = true })` takes the request's other options.
+- `require("horizon").read_files(files, function(err, read) end)` reads several files in
+  one request, for a picker's previews, say. Each file is `{ repository = "owner/name",
+  path = ..., revision = ... }`. A revision is a branch, tag or commit. Leave it out for
+  the default branch, or, in your own repository, for the newest indexed ancestor of
+  `HEAD`. Each answer is `{ uri, commit, text, languageId }` or `{ error }`, in the order
+  asked. `require("horizon").request(method, params, handler)` sends any other Horizon
+  request, starting the server if none runs.

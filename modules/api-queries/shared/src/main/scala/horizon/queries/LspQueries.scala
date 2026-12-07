@@ -135,6 +135,45 @@ object LspQueries {
       |}""".stripMargin
   )
 
+  /** `horizon/searchText` (ADR 0039): the search `search_text` makes, each repository at its
+    * default branch's head.
+    */
+  val SearchText: PersistedQuery = PersistedQuery(
+    "SearchText",
+    """query SearchText($query: String!, $regex: Boolean, $caseSensitive: Boolean,
+      |  $repository: RepositoryRefInput, $exclude: RepositoryRefInput, $path: String,
+      |  $first: Int) {
+      |  searchText(
+      |    query: $query,
+      |    regex: $regex,
+      |    caseSensitive: $caseSensitive,
+      |    repository: $repository,
+      |    excludeRepository: $exclude,
+      |    path: $path,
+      |    first: $first
+      |  ) {
+      |    truncated
+      |    fileCount
+      |    matches { repoOwner repoName path commitSha line column snippet }
+      |  }
+      |}""".stripMargin
+  )
+
+  /** `horizon/readFiles`: several files of one snapshot, named by any revision or none (the
+    * default branch's head), and the commit that names.
+    */
+  val FileTexts: PersistedQuery = PersistedQuery(
+    "FileTexts",
+    """query FileTexts($owner: String!, $name: String!, $revision: String, $paths: [String!]!) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      commitSha
+      |      documents(paths: $paths) { path language text }
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
   val all: List[PersistedQuery] =
     List(
       Viewer,
@@ -145,6 +184,8 @@ object LspQueries {
       References,
       Implementations,
       Hover,
-      SearchSymbols
+      SearchSymbols,
+      SearchText,
+      FileTexts
     )
 }

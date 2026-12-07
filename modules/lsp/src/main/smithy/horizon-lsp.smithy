@@ -1,8 +1,9 @@
 $version: "2"
 
 // The LSP as Horizon speaks it (ADR 0010, 0012): the operations of lsp-smithy's LSP 3.18
-// model (`lsp#…`) that Horizon answers, the ones it calls on the editor, and three of its
-// own. jsonrpclib serves `HorizonLanguageServer` and stubs `HorizonLanguageClient`.
+// model (`lsp#…`) that Horizon answers, the ones it calls on the editor, and its own:
+// `horizon/…` requests, and variants of the model's operations with the `null` results LSP
+// allows. jsonrpclib serves `HorizonLanguageServer` and stubs `HorizonLanguageClient`.
 namespace horizon.lsp.protocol
 
 use alloy#nullable
@@ -12,6 +13,8 @@ use jsonrpclib#jsonRpcRequest
 use lsp#Exit
 use lsp#HoverParams
 use lsp#InitializeOp
+use lsp#Location
+use lsp#Progress
 use lsp#Initialized
 use lsp#ShutdownOp
 use lsp#TextDocumentDefinitionOp
@@ -21,6 +24,7 @@ use lsp#TextDocumentDidOpen
 use lsp#TextDocumentImplementationOp
 use lsp#TextDocumentReferencesOp
 use lsp#WindowShowMessage
+use lsp#WorkDoneProgressCreateParams
 use lsp#WorkspaceSymbolOp
 
 /// What the editor calls on Horizon.
@@ -41,14 +45,19 @@ service HorizonLanguageServer {
         WorkspaceSymbolOp
         ReadFile
         ListFiles
+        SearchText
+        ReadFiles
     ]
 }
 
-/// What Horizon calls on the editor.
+/// What Horizon calls on the editor: messages, and the work-done progress of a request
+/// still waiting on Horizon.
 @jsonRpc
 service HorizonLanguageClient {
     operations: [
         WindowShowMessage
+        CreateWorkDoneProgress
+        Progress
     ]
 }
 
@@ -70,6 +79,27 @@ operation NullableHover {
         result: lsp#Hover
     }
 }
+
+/// `window/workDoneProgress/create`, answered with the `null` LSP gives it. The model's own
+/// operation has no result, which jsonrpclib reads only from `{}`.
+@jsonRpcRequest("window/workDoneProgress/create")
+operation CreateWorkDoneProgress {
+    input := {
+        @jsonRpcPayload
+        @required
+        params: WorkDoneProgressCreateParams
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        @nullable
+        result: WorkDoneProgressCreated
+    }
+}
+
+/// Nothing: what an editor answers `window/workDoneProgress/create` with, `null` or `{}`.
+structure WorkDoneProgressCreated {}
 
 /// `horizon/readFile { uri } → { text, languageId } | null`: how an editor shim opens a
 /// `horizon:` location (ADR 0010; `editors/nvim` is one).
@@ -138,4 +168,151 @@ structure ListFilesEntry {
 
     @required
     isDirectory: Boolean
+}
+
+/// `horizon/searchText { query, ... } → { matches, truncated, fileCount }`: Horizon's
+/// cross-repository text search (ADR 0039), what the `search_text` tool answers, for an
+/// editor. Each repository is searched at its default branch's head only. A query Horizon
+/// refuses (too short, a regex with nothing to index) is an error with its reason.
+@jsonRpcRequest("horizon/searchText")
+operation SearchText {
+    input := {
+        @jsonRpcPayload
+        @required
+        params: SearchTextParams
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        result: SearchTextResult
+    }
+}
+
+structure SearchTextParams {
+    /// A substring, or an RE2 regular expression with `regex`. At least 3 characters.
+    @required
+    query: String
+
+    /// `query` is an RE2 regular expression. False when absent.
+    regex: Boolean
+
+    /// Match case sensitively. False when absent.
+    caseSensitive: Boolean
+
+    /// Only this repository, `owner/name`.
+    repository: String
+
+    /// Not this repository, `owner/name`: the workspace's, say, which its own tools search.
+    excludeRepository: String
+
+    /// Only paths containing this, case-insensitively, or matching it as a glob (`*.conf`).
+    path: String
+
+    /// How many matches, at most 200. 50 when absent.
+    limit: Integer
+}
+
+structure SearchTextResult {
+    /// By repository and path.
+    @required
+    matches: SearchTextMatches
+
+    /// More matched than `limit` or Horizon's per-file and per-search caps let through.
+    @required
+    truncated: Boolean
+
+    /// How many files `matches` are in.
+    @required
+    fileCount: Integer
+}
+
+list SearchTextMatches {
+    member: SearchTextMatch
+}
+
+structure SearchTextMatch {
+    /// The `horizon:` file at the commit searched, and an empty range where the match
+    /// starts: its length is not known for a regex.
+    @required
+    location: Location
+
+    /// The matched line, cut down to a bounded width around the match.
+    @required
+    snippet: String
+}
+
+/// `horizon/readFiles { files } → { files }`: several files at once, what the `read_files`
+/// tool reads, for an editor. Unlike `horizon/readFile`, a file is named by repository, path
+/// and any revision (a branch, a tag, a commit), or none for the default branch's head —
+/// in a workspace's own repository, the newest indexed ancestor of its `HEAD`. Answers come
+/// in the order asked, each with the `uri` that opens it or the `error` saying why not. At
+/// most 100 files.
+@jsonRpcRequest("horizon/readFiles")
+operation ReadFiles {
+    input := {
+        @jsonRpcPayload
+        @required
+        params: ReadFilesParams
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        result: ReadFilesResult
+    }
+}
+
+structure ReadFilesParams {
+    @required
+    files: ReadFilesRequests
+}
+
+list ReadFilesRequests {
+    member: ReadFilesRequest
+}
+
+structure ReadFilesRequest {
+    /// `owner/name`.
+    @required
+    repository: String
+
+    /// From the repository root.
+    @required
+    path: String
+
+    /// A commit SHA, branch or tag.
+    revision: String
+}
+
+structure ReadFilesResult {
+    @required
+    files: ReadFilesFiles
+}
+
+list ReadFilesFiles {
+    member: ReadFilesFile
+}
+
+/// A file read, or, with only `repository`, `path` and `error`, why it was not.
+structure ReadFilesFile {
+    /// As asked.
+    @required
+    repository: String
+
+    /// As asked.
+    @required
+    path: String
+
+    /// `horizon://owner/name@commit/path`, what `horizon/readFile` opens.
+    uri: String
+
+    /// The commit the file was read at.
+    commit: String
+
+    text: String
+
+    languageId: String
+
+    error: String
 }

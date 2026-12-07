@@ -2,6 +2,8 @@ package horizon.lsp
 
 import java.nio.file.Path as JPath
 
+import scala.concurrent.duration.*
+
 import _root_.lsp.*
 import cats.effect.std.Console
 import cats.effect.{Deferred, ExitCode, IO, Ref}
@@ -11,7 +13,7 @@ import jsonrpclib.fs2.given
 import jsonrpclib.fs2.{CancelTemplate, FS2Channel}
 import jsonrpclib.smithy4sinterop.{ClientStub, ServerEndpoints}
 import jsonrpclib.{CallId, ErrorPayload, InputMessage, Message, OutputMessage, ProtocolError}
-import smithy4s.Nullable
+import smithy4s.{Document, Nullable}
 
 import horizon.client.WorkspaceRepo
 import horizon.lsp.protocol.*
@@ -43,7 +45,8 @@ object LspServer {
           for {
             client <-
               IO.fromEither(ClientStub(HorizonLanguageClient, channel).left.map(unsupported))
-            server     = handlers(api, client, ready, exited, shutDown)
+            progress  <- WorkProgress.instance(client)
+            server     = handlers(api, client, progress, ready, exited, shutDown)
             endpoints <- IO.fromEither(ServerEndpoints(server).left.map(unsupported))
             code      <- channel.withEndpoints(endpoints).use { _ =>
                       val in = input
@@ -83,6 +86,7 @@ object LspServer {
   private def handlers(
       api: HorizonApi[IO],
       client: HorizonLanguageClient[IO],
+      progress: WorkProgress,
       ready: Deferred[IO, Navigator],
       exited: Deferred[IO, ExitCode],
       shutDown: Ref[IO, Boolean]
@@ -99,6 +103,12 @@ object LspServer {
             }
         }
 
+      /** [[nav]], reporting progress to the editor while Horizon is asked. */
+      private def asking[A](what: String, token: Option[ProgressToken])(
+          use: Navigator => IO[A]
+      ): IO[A] =
+        progress.around(what, token)(nav(use))
+
       private def show(kind: MessageType, message: String): IO[Unit] =
         client.windowShowMessage(ShowMessageParams(kind, message))
 
@@ -113,8 +123,11 @@ object LspServer {
                   repos <-
                     workspaceRoots(params).traverse(WorkspaceRepo.discover).map(_.flatten.distinct)
                   navigator <- Navigator.instance(api, repos, show(MessageType.WARNING, _))
-                  accepted  <- ready.complete(navigator)
-                  _         <- IO.raiseUnless(accepted)(
+                  _         <- progress.enable(
+                         params.capabilities.window.flatMap(_.workDoneProgress).getOrElse(false)
+                       )
+                  accepted <- ready.complete(navigator)
+                  _        <- IO.raiseUnless(accepted)(
                          LspError.InvalidRequest("server already initialized")
                        )
                 } yield InitializeOpOutput(
@@ -164,13 +177,15 @@ object LspServer {
         nav(_.closed(params.textDocument.uri))
 
       def textDocumentDefinitionOp(params: DefinitionParams): IO[TextDocumentDefinitionOpOutput] =
-        nav(_.definition(params.textDocument.uri, params.position.line, params.position.character))
+        asking("finding the definition", params.workDoneToken)(
+          _.definition(params.textDocument.uri, params.position.line, params.position.character)
+        )
           .map(found => TextDocumentDefinitionOpOutput(definitions(found)))
 
       def textDocumentImplementationOp(
           params: ImplementationParams
       ): IO[TextDocumentImplementationOpOutput] =
-        nav(
+        asking("finding implementations", params.workDoneToken)(
           _.implementations(
             params.textDocument.uri,
             params.position.line,
@@ -179,7 +194,9 @@ object LspServer {
         ).map(found => TextDocumentImplementationOpOutput(definitions(found)))
 
       def textDocumentReferencesOp(params: ReferenceParams): IO[TextDocumentReferencesOpOutput] =
-        nav(_.references(params.textDocument.uri, params.position.line, params.position.character))
+        asking("finding references", params.workDoneToken)(
+          _.references(params.textDocument.uri, params.position.line, params.position.character)
+        )
           .flatTap(drained =>
             show(
               MessageType.INFO,
@@ -189,15 +206,17 @@ object LspServer {
           .map(drained => TextDocumentReferencesOpOutput(drained.locations.map(toLsp)))
 
       def nullableHover(params: HoverParams): IO[NullableHoverOutput] =
-        nav(_.hover(params.textDocument.uri, params.position.line, params.position.character))
+        asking("reading the symbol", params.workDoneToken)(
+          _.hover(params.textDocument.uri, params.position.line, params.position.character)
+        )
           .map(info => NullableHoverOutput(Nullable.fromOption(info.flatMap(hoverOf))))
 
       def workspaceSymbolOp(params: WorkspaceSymbolParams): IO[WorkspaceSymbolOpOutput] =
-        nav(_.workspaceSymbols(params.query))
+        asking("searching symbols", params.workDoneToken)(_.workspaceSymbols(params.query))
           .map(hits => WorkspaceSymbolOpOutput(ListOfSymbolUnion.case0(hits.map(symbolOf))))
 
       def readFile(uri: String): IO[ReadFileOutput] =
-        nav(_.readFile(uri)).map(found =>
+        asking("reading the file", None)(_.readFile(uri)).map(found =>
           ReadFileOutput(
             Nullable.fromOption(
               found.map(file => protocol.ReadFileResult(file.text, file.languageId))
@@ -206,7 +225,7 @@ object LspServer {
         )
 
       def listFiles(uri: String): IO[ListFilesOutput] =
-        nav(_.listFiles(uri)).map(found =>
+        asking("listing the directory", None)(_.listFiles(uri)).map(found =>
           ListFilesOutput(
             Nullable.fromOption(
               found.map(entries =>
@@ -217,16 +236,122 @@ object LspServer {
             )
           )
         )
+
+      def searchText(params: SearchTextParams): IO[SearchTextOutput] =
+        asking("searching text", None)(
+          _.searchText(
+            TextSearchRequest(
+              query = params.query,
+              regex = params.regex.getOrElse(false),
+              caseSensitive = params.caseSensitive.getOrElse(false),
+              repository = params.repository,
+              excludeRepository = params.excludeRepository,
+              path = params.path,
+              limit = params.limit
+            )
+          )
+        ).adaptError(invalidParams)
+          .map(found =>
+            SearchTextOutput(
+              SearchTextResult(
+                matches = found.hits.map(hit => SearchTextMatch(toLsp(hit.location), hit.snippet)),
+                truncated = found.truncated,
+                fileCount = found.fileCount
+              )
+            )
+          )
+
+      def readFiles(params: ReadFilesParams): IO[ReadFilesOutput] =
+        asking("reading files", None)(
+          _.readFiles(params.files.map(f => FileRequest(f.repository, f.path, f.revision)))
+        )
+          .adaptError(invalidParams)
+          .map(answers => ReadFilesOutput(ReadFilesResult(answers.map(fileOf))))
     }
+
+  /** LSP's work-done progress for a request waiting on Horizon, which takes a second or two:
+    * `begin` once it has taken longer than [[WorkProgress.Delay]], `end` when it is
+    * answered. The token is the request's own `workDoneToken` when the editor gave one,
+    * else one this creates (`window/workDoneProgress/create`), only for an editor whose
+    * `window.workDoneProgress` capability says it takes them. The request never waits on
+    * any of it: the progress runs beside it, and failing to report is not its failure.
+    */
+  private final class WorkProgress private (
+      client: HorizonLanguageClient[IO],
+      enabled: Ref[IO, Boolean],
+      tokens: Ref[IO, Long]
+  ) {
+
+    def enable(supported: Boolean): IO[Unit] = enabled.set(supported)
+
+    def around[A](what: String, requested: Option[ProgressToken])(work: IO[A]): IO[A] =
+      enabled.get.flatMap { supported =>
+        if !supported && requested.isEmpty then work
+        else
+          Ref.of[IO, Option[ProgressToken]](None).flatMap { begun =>
+            val announce =
+              IO.sleep(WorkProgress.Delay) *>
+                requested.fold(created)(IO.pure).flatMap { token =>
+                  // Recorded in the same uncancelable step, so `end` follows any `begin` sent.
+                  (report(token, WorkProgress.begin(what)) *> begun.set(Some(token))).uncancelable
+                }
+            announce
+              .handleErrorWith(e =>
+                Console[IO].errorln(s"horizon lsp: cannot report progress: ${e.getMessage}")
+              )
+              .start
+              .bracket(_ => work)(announcing =>
+                announcing.cancel *>
+                  begun.get.flatMap(
+                    _.traverse_(report(_, WorkProgress.End)).handleError(_ => ())
+                  )
+              )
+          }
+      }
+
+    private def created: IO[ProgressToken] =
+      tokens
+        .getAndUpdate(_ + 1)
+        .map(n => ProgressToken.case1(s"horizon/$n"))
+        .flatTap(token => client.createWorkDoneProgress(WorkDoneProgressCreateParams(token)))
+
+    private def report(token: ProgressToken, value: Document): IO[Unit] =
+      client.progress(ProgressParams(token, value))
+  }
+
+  private object WorkProgress {
+
+    /** Shorter waits (a text Horizon already sent, an edited line) show nothing. */
+    val Delay: FiniteDuration = 150.millis
+
+    def instance(client: HorizonLanguageClient[IO]): IO[WorkProgress] =
+      (Ref.of[IO, Boolean](false), Ref.of[IO, Long](1L)).mapN(new WorkProgress(client, _, _))
+
+    def begin(what: String): Document =
+      Document.obj(
+        "kind"    -> Document.fromString("begin"),
+        "title"   -> Document.fromString("Horizon"),
+        "message" -> Document.fromString(what)
+      )
+
+    val End: Document = Document.obj("kind" -> Document.fromString("end"))
+  }
 
   private val ServerNotInitializedPrefix = "LSP_NOT_INITIALIZED:"
   private val InvalidRequestPrefix       = "LSP_INVALID_REQUEST:"
+  private val InvalidParamsPrefix        = "LSP_INVALID_PARAMS:"
 
   private object LspError {
     val ServerNotInitialized: RuntimeException =
       RuntimeException(s"$ServerNotInitializedPrefix server not initialized")
     def InvalidRequest(detail: String): RuntimeException =
       RuntimeException(s"$InvalidRequestPrefix $detail")
+    def InvalidParams(detail: String): RuntimeException =
+      RuntimeException(s"$InvalidParamsPrefix $detail")
+  }
+
+  private val invalidParams: PartialFunction[Throwable, Throwable] = {
+    case horizon.lsp.InvalidParams(detail) => LspError.InvalidParams(detail)
   }
 
   /** Handles `exit` and document-sync notifications inline on the input stream so they run
@@ -282,7 +407,7 @@ object LspServer {
   }
 
   /** Translates jsonrpclib's catch-all `code = 0` error payloads into standard LSP /
-    * JSON-RPC error codes (`-32002`, `-32600`, `-32603`).
+    * JSON-RPC error codes (`-32002`, `-32600`, `-32602`, `-32603`).
     */
   private def normalizeError(message: Message): Message = message match {
     case OutputMessage.ErrorMessage(callId, ErrorPayload(0, detail, data)) =>
@@ -296,6 +421,11 @@ object LspServer {
         OutputMessage.ErrorMessage(
           callId,
           ErrorPayload(-32600, stripped.stripPrefix(InvalidRequestPrefix).trim, data)
+        )
+      else if stripped.startsWith(InvalidParamsPrefix) then
+        OutputMessage.ErrorMessage(
+          callId,
+          ErrorPayload(-32602, stripped.stripPrefix(InvalidParamsPrefix).trim, data)
         )
       else OutputMessage.ErrorMessage(callId, ErrorPayload(-32603, stripped, data))
     case other => other
@@ -341,6 +471,21 @@ object LspServer {
         Position(location.range.endLine, location.range.endCharacter)
       )
     )
+
+  private def fileOf(answer: FileAnswer): ReadFilesFile =
+    answer.outcome match {
+      case Left(error) =>
+        ReadFilesFile(repository = answer.repository, path = answer.path, error = Some(error))
+      case Right(file) =>
+        ReadFilesFile(
+          repository = answer.repository,
+          path = answer.path,
+          uri = Some(file.uri),
+          commit = Some(file.commit),
+          text = Some(file.text),
+          languageId = Some(file.languageId)
+        )
+    }
 
   private def hoverOf(info: HoverInfo): Option[Hover] = {
     val signature = info.signature.orElse(info.displayName).map(s => s"```\n$s\n```")

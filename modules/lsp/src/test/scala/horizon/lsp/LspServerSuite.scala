@@ -22,7 +22,8 @@ object LspServerSuite extends SimpleIOSuite {
   private val Sha     = "f" * 40
   private val InLib   = HorizonUri(Library, Sha, "src/Lib.scala").render
 
-  private object Api extends HorizonApi[IO] {
+  /** `slow` is how long a symbol search takes. */
+  private final class FixedApi(slow: FiniteDuration) extends HorizonApi[IO] {
     def viewer: IO[String]                                                         = IO.pure("t")
     def nearestSnapshot(repo: RepoSlug, commits: List[String]): IO[Option[String]] = IO.pure(None)
     def documentText(doc: DocumentRef): IO[Option[FileText]]                       =
@@ -53,16 +54,38 @@ object LspServerSuite extends SimpleIOSuite {
     def hover(doc: DocumentRef, line: Int, character: Int): IO[Option[HoverInfo]] =
       IO.pure(Some(HoverInfo(Some("greet"), Some("def greet(): Unit"), List("Greets."))))
     def searchSymbols(query: String, first: Int): IO[List[SymbolHit]] =
-      IO.pure(
-        List(
-          SymbolHit(
-            Some("Lib"),
-            Some(7),
-            RemoteLocation(Library, "src/Lib.scala", Sha, RemoteRange(0, 7, 0, 10))
+      IO.sleep(slow)
+        .as(
+          List(
+            SymbolHit(
+              Some("Lib"),
+              Some(7),
+              RemoteLocation(Library, "src/Lib.scala", Sha, RemoteRange(0, 7, 0, 10))
+            )
           )
         )
+    def searchText(query: TextQuery): IO[TextHits] =
+      IO.pure(
+        TextHits(
+          List(
+            TextHit(
+              RemoteLocation(Library, "conf/app.conf", Sha, RemoteRange(2, 8, 2, 8)),
+              s"topic = ${query.query}"
+            )
+          ),
+          truncated = true,
+          fileCount = 1
+        )
+      )
+    def files(repo: RepoSlug, revision: Option[String], paths: List[String]): IO[SnapshotFiles] =
+      IO.pure(
+        if revision.isEmpty then
+          SnapshotFiles.Found(Sha, Map("src/Lib.scala" -> FileText("object Lib\n", Some("Scala"))))
+        else SnapshotFiles.NoSnapshot
       )
   }
+
+  private val Api = FixedApi(Duration.Zero)
 
   private def frame(json: String): String =
     s"Content-Length: ${json.getBytes(UTF_8).length}\r\n\r\n$json"
@@ -71,10 +94,16 @@ object LspServerSuite extends SimpleIOSuite {
   private final class Editor(in: Queue[IO, String], out: Queue[IO, Json]) {
     def send(json: String): IO[Unit] = in.offer(frame(json))
 
+    /** The next message from the server, whatever it is. */
+    def next: IO[Json] = out.take.timeout(10.seconds)
+
+    /** A response, not a request of the server's that happens to have the same id. */
     def reply(id: Int): IO[Json] =
-      out.take
-        .iterateUntil(_.hcursor.get[Int]("id").toOption.contains(id))
-        .timeout(10.seconds)
+      next.iterateUntil(json =>
+        json.hcursor.get[Int]("id").toOption.contains(id) && !json.hcursor
+          .downField("method")
+          .succeeded
+      )
 
     def request(id: Int, method: String, params: String): IO[Json] =
       send(s"""{"jsonrpc":"2.0","id":$id,"method":"$method","params":$params}""") *> reply(id)
@@ -82,13 +111,16 @@ object LspServerSuite extends SimpleIOSuite {
 
   /** Runs the server against an [[Editor]] and returns the server's exit code. */
   private def session[A](drive: Editor => IO[A]): IO[(A, ExitCode)] =
+    sessionWith(Api)(drive)
+
+  private def sessionWith[A](api: HorizonApi[IO])(drive: Editor => IO[A]): IO[(A, ExitCode)] =
     for {
       in   <- Queue.unbounded[IO, String]
       out  <- Queue.unbounded[IO, Json]
       input = fs2.Stream.fromQueueUnterminated(in).through(fs2.text.utf8.encode)
       sink  = (bytes: fs2.Stream[IO, Byte]) =>
                bytes.through(jsonrpclib.fs2.lsp.decodePayloads[IO]).foreach(p => out.offer(p.data))
-      server <- LspServer.serve(Api, input, sink).start
+      server <- LspServer.serve(api, input, sink).start
       result <- drive(Editor(in, out))
       code   <- server.joinWithNever.timeout(10.seconds)
     } yield (result, code)
@@ -201,6 +233,122 @@ object LspServerSuite extends SimpleIOSuite {
         ),
         result(listed).downField("entries").focus
       ) and expect.same(Some(Json.Null), result(absent).focus)
+    }
+  }
+
+  test("horizon/searchText and horizon/readFiles, and a refused query is invalid params") {
+    session { editor =>
+      for {
+        _     <- editor.request(1, "initialize", Initialize)
+        found <- editor.request(
+                   2,
+                   "horizon/searchText",
+                   """{"query":"orders","excludeRepository":"acme/app"}"""
+                 )
+        short <- editor.request(3, "horizon/searchText", """{"query":"ab"}""")
+        files <- editor.request(
+                   4,
+                   "horizon/readFiles",
+                   """{"files":[{"repository":"acme/lib","path":"src/Lib.scala"},{"repository":"acme/lib","path":"src/Lib.scala","revision":"v1"}]}"""
+                 )
+        _ <- editor.send("""{"jsonrpc":"2.0","id":5,"method":"shutdown"}""") *> editor.reply(5)
+        _ <- editor.send("""{"jsonrpc":"2.0","method":"exit"}""")
+      } yield (found, short, files)
+    }.map { case ((found, short, files), _) =>
+      val hit = s"horizon://acme/lib@$Sha/conf/app.conf"
+      expect.same(
+        Some(
+          Json.obj(
+            "matches" -> Json.arr(
+              Json.obj(
+                "location" -> Json.obj(
+                  "uri"   -> Json.fromString(hit),
+                  "range" -> Json.obj(
+                    "start" -> Json.obj("line" -> Json.fromInt(2), "character" -> Json.fromInt(8)),
+                    "end"   -> Json.obj("line" -> Json.fromInt(2), "character" -> Json.fromInt(8))
+                  )
+                ),
+                "snippet" -> Json.fromString("topic = orders")
+              )
+            ),
+            "truncated" -> Json.True,
+            "fileCount" -> Json.fromInt(1)
+          )
+        ),
+        result(found).focus
+      ) and
+        expect.same(Some(-32602), short.hcursor.downField("error").get[Int]("code").toOption) and
+        expect.same(
+          Some(
+            Json.arr(
+              Json.obj(
+                "repository" -> Json.fromString("acme/lib"),
+                "path"       -> Json.fromString("src/Lib.scala"),
+                "uri"        -> Json.fromString(InLib),
+                "commit"     -> Json.fromString(Sha),
+                "text"       -> Json.fromString("object Lib\n"),
+                "languageId" -> Json.fromString("scala")
+              ),
+              Json.obj(
+                "repository" -> Json.fromString("acme/lib"),
+                "path"       -> Json.fromString("src/Lib.scala"),
+                "error"      -> Json.fromString("Horizon has no snapshot of acme/lib at v1")
+              )
+            )
+          ),
+          result(files).downField("files").focus
+        )
+    }
+  }
+
+  test("a request waiting on Horizon reports work-done progress, begun and ended") {
+    val initialize =
+      """{"processId":null,"rootUri":null,"capabilities":{"window":{"workDoneProgress":true}}}"""
+
+    /** Messages up to and including the response to `id`. */
+    def until(editor: Editor, id: Int, seen: Vector[Json]): IO[Vector[Json]] =
+      editor.next.flatMap { json =>
+        val c = json.hcursor
+        if c.downField("method").focus.contains(Json.fromString("window/workDoneProgress/create"))
+        then
+          // Answer the server's request, as the editor does.
+          editor.send(
+            s"""{"jsonrpc":"2.0","id":${c.downField("id").focus.get.noSpaces},"result":null}"""
+          ) *>
+            until(editor, id, seen :+ json)
+        else if c.get[Int]("id").toOption.contains(id) && !c.downField("method").succeeded then
+          IO.pure(seen :+ json)
+        else until(editor, id, seen :+ json)
+      }
+
+    sessionWith(FixedApi(500.millis)) { editor =>
+      for {
+        _ <- editor.request(1, "initialize", initialize)
+        _ <- editor.send(
+               """{"jsonrpc":"2.0","id":2,"method":"workspace/symbol","params":{"query":"Lib"}}"""
+             )
+        seen <- until(editor, 2, Vector.empty)
+        _    <- editor.send("""{"jsonrpc":"2.0","id":3,"method":"shutdown"}""") *> editor.reply(3)
+        _    <- editor.send("""{"jsonrpc":"2.0","method":"exit"}""")
+      } yield seen
+    }.map { case (seen, _) =>
+      def method(json: Json): Option[String] = json.hcursor.get[String]("method").toOption
+      val created                            = seen.find(method(_).contains("window/workDoneProgress/create"))
+      val token                              = created.flatMap(_.hcursor.downField("params").downField("token").focus)
+      val progress                           =
+        seen.filter(method(_).contains("$/progress")).map(_.hcursor.downField("params"))
+      expect(token.isDefined) and
+        expect.same(
+          List(Some("begin"), Some("end")),
+          progress.map(_.downField("value").get[String]("kind").toOption).toList
+        ) and
+        expect(progress.forall(_.downField("token").focus == token)) and
+        expect.same(
+          Some("searching symbols"),
+          progress.headOption.flatMap(_.downField("value").get[String]("message").toOption)
+        ) and
+        // The answer comes after the progress ended.
+        expect(seen.lastOption.exists(_.hcursor.downField("result").succeeded))
     }
   }
 

@@ -233,6 +233,7 @@ final case class ImplementationsArgs(
     excludeRepository: Option[RepositoryRefInput] = None
 )
 final case class SymbolArgs(text: String)
+
 /** `includeUndefined` also returns symbols no indexed snapshot defines (the JDK's, a
   * third-party library's) when a snapshot the viewer can read references them. Off unless
   * asked for: the editor's shipped query has no use for a hit without a location.

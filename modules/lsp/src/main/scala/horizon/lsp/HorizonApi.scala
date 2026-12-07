@@ -1,6 +1,7 @@
 package horizon.lsp
 
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.syntax.*
 import io.circe.{ACursor, Decoder, Json, JsonObject}
 import org.http4s.Uri
@@ -38,6 +39,31 @@ final case class HoverInfo(
 
 final case class SymbolHit(displayName: Option[String], kind: Option[Int], location: RemoteLocation)
 
+/** What `horizon/searchText` asks Horizon, checked and with its defaults filled in. */
+final case class TextQuery(
+    query: String,
+    regex: Boolean,
+    caseSensitive: Boolean,
+    repository: Option[RepoSlug],
+    exclude: Option[RepoSlug],
+    path: Option[String],
+    first: Int
+)
+
+/** Where a text search matched: `location`'s range is empty, at the match's start. */
+final case class TextHit(location: RemoteLocation, snippet: String)
+
+final case class TextHits(hits: List[TextHit], truncated: Boolean, fileCount: Int)
+
+/** Several files of one snapshot, or why there are none. */
+enum SnapshotFiles {
+  case NoRepository
+  case NoSnapshot
+
+  /** `files` by path; a path asked for that is not among them is not in the snapshot. */
+  case Found(commitSha: String, files: Map[String, FileText])
+}
+
 /** A list drained across pages, up to a cap: `truncated` says whether the cap cut it short. */
 final case class Drained(locations: List[RemoteLocation], truncated: Boolean)
 
@@ -64,6 +90,10 @@ trait HorizonApi[F[_]] {
   ): F[Drained]
   def hover(doc: DocumentRef, line: Int, character: Int): F[Option[HoverInfo]]
   def searchSymbols(query: String, first: Int): F[List[SymbolHit]]
+  def searchText(query: TextQuery): F[TextHits]
+
+  /** `paths` of `repo` at `revision`, or at its default branch's head for none. */
+  def files(repo: RepoSlug, revision: Option[String], paths: List[String]): F[SnapshotFiles]
 }
 
 object HorizonApi {
@@ -174,9 +204,7 @@ object HorizonApi {
           .add("first", PageSize.asJson)
           .add(
             "exclude",
-            exclude.fold(Json.Null)(r =>
-              Json.obj("owner" -> r.owner.asJson, "name" -> r.name.asJson)
-            )
+            exclude.fold(Json.Null)(repoRef)
           )
 
         def loop(after: Option[String], pages: Int, acc: Vector[RemoteLocation]): IO[Drained] =
@@ -225,7 +253,48 @@ object HorizonApi {
               )
             }
           })
+
+      def searchText(query: TextQuery): IO[TextHits] =
+        run(
+          LspQueries.SearchText,
+          JsonObject(
+            "query"         -> query.query.asJson,
+            "regex"         -> query.regex.asJson,
+            "caseSensitive" -> query.caseSensitive.asJson,
+            "repository"    -> query.repository.fold(Json.Null)(repoRef),
+            "exclude"       -> query.exclude.fold(Json.Null)(repoRef),
+            "path"          -> query.path.asJson,
+            "first"         -> query.first.asJson
+          )
+        ).flatMap(d => decode[TextHits](d.downField("searchText")))
+
+      def files(
+          repo: RepoSlug,
+          revision: Option[String],
+          paths: List[String]
+      ): IO[SnapshotFiles] =
+        run(
+          LspQueries.FileTexts,
+          JsonObject(
+            "owner"    -> repo.owner.asJson,
+            "name"     -> repo.name.asJson,
+            "revision" -> revision.asJson,
+            "paths"    -> paths.asJson
+          )
+        ).flatMap { d =>
+          at(d, "repository").fold(IO.pure(SnapshotFiles.NoRepository)) { found =>
+            at(found, "snapshot").fold(IO.pure(SnapshotFiles.NoSnapshot)) { snapshot =>
+              (
+                decode[String](snapshot.downField("commitSha")),
+                decode[List[(String, FileText)]](snapshot.downField("documents"))
+              ).mapN((commit, texts) => SnapshotFiles.Found(commit, texts.toMap))
+            }
+          }
+        }
     }
+
+  private def repoRef(repo: RepoSlug): Json =
+    Json.obj("owner" -> repo.owner.asJson, "name" -> repo.name.asJson)
 
   private given Decoder[RemoteRange] =
     Decoder.forProduct4("startLine", "startCharacter", "endLine", "endCharacter")(RemoteRange.apply)
@@ -242,4 +311,30 @@ object HorizonApi {
 
   private given Decoder[HoverInfo] =
     Decoder.forProduct3("displayName", "signature", "documentation")(HoverInfo.apply)
+
+  /** A document of `Snapshot.documents`, by its path. */
+  private given Decoder[(String, FileText)] =
+    Decoder.forProduct3("path", "language", "text")(
+      (path: String, language: Option[String], text: String) => path -> FileText(text, language)
+    )
+
+  private given Decoder[TextHit] =
+    Decoder.forProduct7("repoOwner", "repoName", "path", "commitSha", "line", "column", "snippet")(
+      (
+          owner: String,
+          name: String,
+          path: String,
+          sha: String,
+          line: Int,
+          column: Int,
+          snippet: String
+      ) =>
+        TextHit(
+          RemoteLocation(RepoSlug(owner, name), path, sha, RemoteRange(line, column, line, column)),
+          snippet
+        )
+    )
+
+  private given Decoder[TextHits] =
+    Decoder.forProduct3("matches", "truncated", "fileCount")(TextHits.apply)
 }

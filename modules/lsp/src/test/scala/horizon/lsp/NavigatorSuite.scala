@@ -125,6 +125,34 @@ object NavigatorSuite extends SimpleIOSuite {
           SymbolHit(Some("Lib"), Some(7), loc(Library, "Lib.scala"))
         )
       )
+
+    def searchText(query: TextQuery): IO[TextHits] =
+      record(Call("searchText", None, query.first, query.exclude))
+        .as(TextHits(List(TextHit(loc(Library, "app.conf"), "topic = orders")), false, 1))
+
+    /** The library's default branch is at `Snapshot`, the workspace's indexed commit has
+      * `Path`, and `acme/gone` is unknown.
+      */
+    def files(repo: RepoSlug, revision: Option[String], paths: List[String]): IO[SnapshotFiles] =
+      record(
+        Call(
+          "files",
+          Some(DocumentRef(repo, revision.getOrElse("-"), paths.mkString(","))),
+          0,
+          None
+        )
+      ).as {
+        val texts = Map(
+          "src/Lib.scala" -> FileText("object Lib\n", Some("Scala")),
+          Path            -> FileText(IndexedText, Some("Scala"))
+        )
+        (repo, revision) match {
+          case (RepoSlug("acme", "gone"), _)          => SnapshotFiles.NoRepository
+          case (r, None) if r.sameAs(Library)         => SnapshotFiles.Found(Snapshot, texts)
+          case (Workspace, Some(sha)) if indexed(sha) => SnapshotFiles.Found(sha, texts)
+          case _                                      => SnapshotFiles.NoSnapshot
+        }
+      }
   }
 
   private def setup(indexed: Checkout => Set[String])(
@@ -263,5 +291,105 @@ object NavigatorSuite extends SimpleIOSuite {
       expect.same(Some(Nil), empty) and
       expect.same(None, unknown) and
       expect.same(None, aFile)
+  }
+
+  test(
+    "readFiles answers in the order asked, one request per repository and revision, the workspace's at its indexed ancestor"
+  ) {
+    setup(co => Set(co.indexed)) { (co, nav, calls, _) =>
+      for {
+        answers <- nav.readFiles(
+                     List(
+                       FileRequest("acme/lib", "src/Lib.scala", None),
+                       FileRequest("nonsense", "x.scala", None),
+                       FileRequest("acme/app", Path, None),
+                       FileRequest("ACME/LIB", "/src/Missing.scala", Some(" ")),
+                       FileRequest("acme/gone", "a.scala", None),
+                       FileRequest("acme/lib", "src/Lib.scala", Some("v9"))
+                     )
+                   )
+        // Read with the batch, so opening it asks Horizon nothing more.
+        opened   <- nav.readFile(HorizonUri(Library, Snapshot, "src/Lib.scala").render)
+        recorded <- calls.get
+      } yield {
+        val fileCalls = recorded.filter(_.name == "files").flatMap(_.doc)
+        expect.same(
+          List(
+            Right(
+              OpenedFile(
+                HorizonUri(Library, Snapshot, "src/Lib.scala").render,
+                Snapshot,
+                "object Lib\n",
+                "scala"
+              )
+            ),
+            Left("the repository must be owner/name, not 'nonsense'"),
+            Right(
+              OpenedFile(
+                HorizonUri(Workspace, co.indexed, Path).render,
+                co.indexed,
+                IndexedText,
+                "scala"
+              )
+            ),
+            Left(s"src/Missing.scala is not among the files Horizon has of ACME/LIB at $Snapshot"),
+            Left("Horizon has no repository acme/gone, or you cannot see it"),
+            Left("Horizon has no snapshot of acme/lib at v9")
+          ),
+          answers.map(_.outcome)
+        ) and
+          // As asked, not as normalized.
+          expect.same(
+            List("acme/lib", "nonsense", "acme/app", "ACME/LIB", "acme/gone", "acme/lib"),
+            answers.map(_.repository)
+          ) and
+          expect.same("/src/Missing.scala", answers(3).path) and
+          expect.same(
+            Set(
+              DocumentRef(Library, "-", "src/Lib.scala,src/Missing.scala"),
+              DocumentRef(Workspace, co.indexed, Path),
+              DocumentRef(RepoSlug("acme", "gone"), "-", "a.scala"),
+              DocumentRef(Library, "v9", "src/Lib.scala")
+            ),
+            fileCalls.toSet
+          ) and
+          expect.same(4, fileCalls.size) and
+          expect.same(Some(ReadFileResult("object Lib\n", "scala")), opened) and
+          expect(!recorded.exists(_.name == "documentText"))
+      }
+    }
+  }
+
+  test("readFiles refuses more files than one request may name") {
+    for {
+      calls  <- Ref.of[IO, List[Call]](Nil)
+      nav    <- Navigator.instance(FakeApi(Set.empty, calls), Nil, _ => IO.unit)
+      many    = List.fill(Navigator.MaxReadFiles + 1)(FileRequest("acme/lib", "a.scala", None))
+      failed <- nav.readFiles(many).attempt
+      empty  <- nav.readFiles(Nil)
+    } yield expect(failed.left.exists(_.isInstanceOf[InvalidParams])) and
+      expect.same(Nil, empty)
+  }
+
+  private def textSearch(query: String, exclude: Option[String], limit: Option[Int]) =
+    TextSearchRequest(query, false, false, None, exclude, Some("  "), limit)
+
+  test("searchText checks the query and repositories, and caps the limit") {
+    val request = textSearch
+    for {
+      calls    <- Ref.of[IO, List[Call]](Nil)
+      nav      <- Navigator.instance(FakeApi(Set.empty, calls), Nil, _ => IO.unit)
+      short    <- nav.searchText(request(" ab ", None, None)).attempt
+      badRepo  <- nav.searchText(request("orders", Some("acme"), None)).attempt
+      found    <- nav.searchText(request("orders", Some(" acme/app "), Some(1000)))
+      _        <- nav.searchText(request("orders", Some(""), None))
+      recorded <- calls.get
+    } yield expect(short.left.exists(_.isInstanceOf[InvalidParams])) and
+      expect(badRepo.left.exists(_.isInstanceOf[InvalidParams])) and
+      expect.same(List("app.conf"), found.hits.map(_.location.path)) and
+      expect.same(
+        List(Call("searchText", None, 200, Some(Workspace)), Call("searchText", None, 50, None)),
+        recorded
+      )
   }
 }

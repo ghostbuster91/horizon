@@ -7,7 +7,12 @@
 --     filetypes = { "scala", "java" },
 --     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
 --     mappings = { parent = "-", open = "<CR>" },  -- browsing; false for one unmaps it
+--     progress = true,  -- Horizon's work-done progress as progress messages (Neovim 0.12)
 --   })
+--
+-- `:HorizonSearch[!] {text}` searches every repository's default branch for the text (a
+-- regex with `!`) into the quickfix list; `search_text` and `read_files` are the requests
+-- behind it, for pickers and the like.
 --
 -- A URI ending in a slash is a directory of that commit, shown as a tree: `-` in a file
 -- opens the directory it is in and `-` again its parent, keeping what was expanded; `<CR>`
@@ -31,6 +36,9 @@ local defaults = {
     parent = "-", -- the directory a file is in, and a directory's parent
     open = "<CR>", -- in a directory: open the file, expand or collapse the directory
   },
+  -- A request Horizon takes a while over shows as a progress message. False leaves that
+  -- to whatever else shows LSP progress (`LspProgress`, `vim.lsp.status()`).
+  progress = true,
 }
 
 local config = vim.deepcopy(defaults)
@@ -363,15 +371,17 @@ function M.open_parent()
   arrive(vim.api.nvim_get_current_buf(), false)
 end
 
--- Asks a Horizon client for a directory, starting one if none runs, without waiting for it.
-local function list_files(bufnr, uri, handler)
+-- Sends a request to a Horizon client, starting one if none runs, without waiting for it:
+-- `handler(err, result)` gets the answer, as for any `client:request`.
+function M.request(method, params, handler, bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
   local client = horizon_client() or start_detached(bufnr)
   if not client then
     handler({ message = "the Horizon language server could not be started" })
     return
   end
   local function send()
-    local ok = request(client, "horizon/listFiles", { uri = uri }, handler, bufnr)
+    local ok = request(client, method, params, handler, bufnr)
     if not ok then
       handler({ message = "the Horizon language server is not running" })
     end
@@ -405,7 +415,7 @@ function M.open_entry()
     render(bufnr)
   elseif not tree.pending[node] then
     tree.pending[node] = true
-    list_files(bufnr, node.uri, function(err, result)
+    M.request("horizon/listFiles", { uri = node.uri }, function(err, result)
       tree.pending[node] = nil
       -- Read again or gone meanwhile: the answer is for a tree nobody shows.
       if trees[bufnr] ~= tree or not vim.api.nvim_buf_is_loaded(bufnr) then
@@ -417,7 +427,7 @@ function M.open_entry()
       end
       node.children, node.expanded = nodes_of(result), true
       render(bufnr)
-    end)
+    end, bufnr)
   end
 end
 
@@ -532,12 +542,110 @@ local function read_remote(bufnr, uri)
   end)
 end
 
+-- `horizon/searchText`: `query` in every repository's default branch, into the quickfix
+-- list. `opts` are the request's other parameters: `regex`, `caseSensitive`,
+-- `repository`, `excludeRepository` (`owner/name`), `path` (a substring or a glob) and
+-- `limit` (at most 200).
+function M.search_text(query, opts)
+  local params = vim.tbl_extend("force", opts or {}, { query = query })
+  M.request("horizon/searchText", params, function(err, result)
+    if err or type(result) ~= "table" then
+      vim.notify(
+        "horizon: search failed: " .. (err and err.message or "no answer"),
+        vim.log.levels.ERROR
+      )
+      return
+    end
+    local items = {}
+    for _, match in ipairs(type(result.matches) == "table" and result.matches or {}) do
+      local location = type(match) == "table" and match.location or nil
+      if
+        type(location) == "table"
+        and type(location.uri) == "string"
+        and vim.startswith(location.uri, SCHEME)
+        and type(location.range) == "table"
+      then
+        local start = location.range.start or {}
+        items[#items + 1] = {
+          filename = location.uri,
+          lnum = (tonumber(start.line) or 0) + 1,
+          -- LSP counts UTF-16 units and quickfix bytes; the two agree on ASCII lines.
+          col = (tonumber(start.character) or 0) + 1,
+          text = type(match.snippet) == "string" and match.snippet:gsub("[\r\n]", " ") or "",
+        }
+      end
+    end
+    vim.fn.setqflist({}, " ", { title = "Horizon: " .. query, items = items })
+    if #items == 0 then
+      vim.notify("horizon: no matches for " .. query, vim.log.levels.INFO)
+      return
+    end
+    if result.truncated then
+      vim.notify(
+        "horizon: showing the first " .. #items .. " matches; narrow it with repository or path",
+        vim.log.levels.INFO
+      )
+    end
+    vim.cmd.copen()
+  end)
+end
+
+-- `horizon/readFiles`: several files at once, each `{ repository = "owner/name", path = ...,
+-- revision = ... }` (no revision is the default branch, or in your own repository the
+-- newest indexed ancestor of HEAD). `handler(err, files)` gets one entry per file, in
+-- order: `{ uri, commit, text, languageId }` or `{ error }`.
+function M.read_files(files, handler)
+  M.request("horizon/readFiles", { files = files }, function(err, result)
+    handler(err, type(result) == "table" and result.files or nil)
+  end)
+end
+
+-- Horizon's `$/progress` as a progress message (Neovim 0.12's `nvim_echo` kind), by token.
+local progress_messages = {}
+
+local function show_progress(args)
+  local data = args.data or {}
+  local client = data.client_id and vim.lsp.get_client_by_id(data.client_id)
+  local params = data.params
+  if not client or client.name ~= "horizon" or type(params) ~= "table" then
+    return
+  end
+  local value = params.value
+  if type(value) ~= "table" then
+    return
+  end
+  local key = tostring(data.client_id) .. "." .. tostring(params.token)
+  if value.kind == "begin" then
+    progress_messages[key] = value.message
+  end
+  local message = value.message or progress_messages[key] or ""
+  local done = value.kind == "end"
+  if done then
+    progress_messages[key] = nil
+  end
+  vim.api.nvim_echo({ { message } }, false, {
+    id = "horizon.progress." .. key,
+    kind = "progress",
+    source = "horizon",
+    title = value.title or "Horizon",
+    status = done and "success" or "running",
+  })
+end
+
 function M.setup(opts)
   config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
   if type(config.mappings) ~= "table" then
     config.mappings = {}
   end
   local group = vim.api.nvim_create_augroup("horizon", { clear = true })
+
+  if config.progress and vim.fn.has("nvim-0.12") == 1 then
+    vim.api.nvim_create_autocmd("LspProgress", { group = group, callback = show_progress })
+  end
+
+  vim.api.nvim_create_user_command("HorizonSearch", function(args)
+    M.search_text(args.args, { regex = args.bang })
+  end, { nargs = "+", bang = true, desc = "horizon: search text across repositories (! for a regex)" })
 
   vim.api.nvim_create_autocmd("FileType", {
     group = group,

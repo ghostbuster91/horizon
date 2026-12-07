@@ -400,6 +400,9 @@ Your GHE token stays on the server. **Neovim:** see [editors/nvim](editors/nvim/
 Other editors need a small handler for the `horizon:` scheme, which uses the custom
 `horizon/readFile` request, and `horizon/listFiles` for a URI ending in a slash: a
 directory of that commit, which is how the Neovim plugin browses from an open file.
+`horizon/searchText` and `horizon/readFiles` give an editor what the agents' `search_text`
+and `read_files` tools do. A request that is still waiting on Horizon reports LSP
+work-done progress.
 
 ### 5. For coding agents
 

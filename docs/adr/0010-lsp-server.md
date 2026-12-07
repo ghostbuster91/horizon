@@ -161,3 +161,17 @@ Decisions made while building it, within the scope above:
   `Document.references`, so the editor can make that request by position like the others.
 - **jsonrpclib needs a payload.** It rejects any request or notification without
   `params`, which `shutdown` and `exit` never carry, so `LspServer` adds `{}` on the way in.
+- **Text search and batch reads reach the editor too.** `horizon/searchText` and
+  `horizon/readFiles` answer what the `search_text` and `read_files` tools do (ADR 0011,
+  0039), through `LspQueries` of their own, so an editor does not start `horizon mcp` per
+  call. Neither is position-keyed, so the scope rule does not apply: the editor chooses
+  whether to leave out its own repository (`excludeRepository`). A file named with no
+  revision in the workspace's repository is read at the newest indexed ancestor of `HEAD`,
+  as the tools do.
+- **A request waiting on Horizon shows progress.** A request takes a second or two, and
+  nothing in the editor said so. After 150 ms, `LspServer` creates a work-done token
+  (`window/workDoneProgress/create`, for an editor that declares `window.workDoneProgress`)
+  or uses the request's own `workDoneToken`, and sends `$/progress` `begin`, then `end`
+  when the request is answered or cancelled. The request does not wait for any of it.
+  LSP answers `create` with `null`, which jsonrpclib cannot read as the model's empty
+  result, so the operation is Horizon's own `CreateWorkDoneProgress`, like `NullableHover`.

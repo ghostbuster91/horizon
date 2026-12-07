@@ -851,7 +851,8 @@ object NavigationApiSuite extends SimpleIOSuite {
              val text = s"class ${path.take(1)} {}\n"
              store
                .put(
-                 ObjectKeys.sourceText(repoId, SourceText.factsOf(text).gitBlobSha, UUID.randomUUID()),
+                 ObjectKeys
+                   .sourceText(repoId, SourceText.factsOf(text).gitBlobSha, UUID.randomUUID()),
                  SourceText.encode(text)
                )
                .map(uri => setSourceUri(docId, uri.render))

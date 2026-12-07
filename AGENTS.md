@@ -194,7 +194,11 @@ scip  →  scipIndex  →  occurrenceBlob
   `NullableHover` does. stdout is the protocol, so nothing may print there. Horizon's own
   requests are `horizon/readFile` for a `HorizonUri` and `horizon/listFiles` for a
   `HorizonDirectory`, the same URI ending in a slash (the root's has no path); a file's
-  never ends in one, so each parser refuses the other's.
+  never ends in one, so each parser refuses the other's. `horizon/searchText` and
+  `horizon/readFiles` are the `search_text` and `read_files` tools for an editor, answering
+  with `horizon:` URIs; a request the editor got wrong is `InvalidParams` (`-32602`). Any
+  request still waiting on Horizon after 150 ms reports LSP work-done progress
+  (`LspServer.WorkProgress`), beside the request and never holding it up.
 - **`api-client`** — what `lsp` and `mcp` share: `GraphQLClient` (persisted-query requests
   by hash, never by text), `Credentials` (the `hzs_` session `horizon login` stores), and
   the user's own checkout as both read it with JGit: `WorkspaceRepo` (`origin` → `RepoSlug`,
