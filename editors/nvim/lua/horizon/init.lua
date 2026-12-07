@@ -545,10 +545,38 @@ function M.open_entry()
   end
 end
 
+-- Decodes `%XX` escapes in a URI path segment, leaving NUL bytes untouched.
+local function percent_decode(text)
+  return (text:gsub("%%(%x%x)", function(hex)
+    local byte = tonumber(hex, 16)
+    return byte ~= 0 and string.char(byte) or ("%" .. hex)
+  end))
+end
+
+-- Detects a `horizon://` buffer's filetype from its path in the repository and its
+-- contents, falling back to the server's `languageId` when Neovim has no match.
+local function set_filetype(bufnr, uri, language_id)
+  local path = uri:match("^horizon://[^/]+/[^/@]+@[^/]+/(.+)$")
+  local detected, on_detect = vim.filetype.match({
+    filename = path and percent_decode(path) or uri,
+    buf = bufnr,
+  })
+  if detected then
+    if on_detect then
+      on_detect(bufnr)
+    end
+    vim.bo[bufnr].filetype = detected
+    return
+  end
+  if type(language_id) == "string" and language_id:match("^[%w_%+%-]+$") then
+    vim.bo[bufnr].filetype = language_id
+  end
+end
+
 -- Puts a `horizon/readFile` answer in the buffer, read-only, and keeps the Horizon client
 -- attached so navigation continues from inside it. Attaching is also what runs `on_attach`
 -- for the buffer, which has its text and filetype by then.
-local function show_file(bufnr, _, client, file)
+local function show_file(bufnr, uri, client, file)
   local lines = vim.split(file.text, "\n", { plain = true })
   if lines[#lines] == "" then
     table.remove(lines)
@@ -557,10 +585,7 @@ local function show_file(bufnr, _, client, file)
     lines[i] = line:gsub("\r$", "")
   end
   replace_lines(bufnr, lines)
-  local language_id = file.languageId
-  if type(language_id) == "string" and language_id:match("^[%w_%+%-]+$") then
-    vim.bo[bufnr].filetype = language_id
-  end
+  set_filetype(bufnr, uri, file.languageId)
   map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the directory")
   map(bufnr, config.mappings.reveal, M.reveal, "horizon: show the file in the repository's tree")
   vim.lsp.buf_attach_client(bufnr, client.id)

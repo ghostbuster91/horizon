@@ -482,21 +482,96 @@ object Navigator {
 
   private val SafeLanguageId = "^[a-zA-Z0-9_+-]+$".r
 
-  /** An LSP language id: the index's own language name when it has one, else by extension,
-    * restricted to safe identifier characters (no path separators or dots that could
-    * traverse editor filetype scripts).
+  private val LanguageByFileName: Map[String, String] = Map(
+    "dockerfile"  -> "dockerfile",
+    "makefile"    -> "makefile",
+    "gnumakefile" -> "makefile",
+    "jenkinsfile" -> "groovy"
+  )
+
+  private val LanguageByExtension: Map[String, String] = Map(
+    "scala"      -> "scala",
+    "sbt"        -> "scala",
+    "sc"         -> "scala",
+    "java"       -> "java",
+    "kt"         -> "kotlin",
+    "kts"        -> "kotlin",
+    "yml"        -> "yaml",
+    "yaml"       -> "yaml",
+    "md"         -> "markdown",
+    "markdown"   -> "markdown",
+    "py"         -> "python",
+    "pyi"        -> "python",
+    "js"         -> "javascript",
+    "mjs"        -> "javascript",
+    "cjs"        -> "javascript",
+    "jsx"        -> "javascriptreact",
+    "ts"         -> "typescript",
+    "mts"        -> "typescript",
+    "cts"        -> "typescript",
+    "tsx"        -> "typescriptreact",
+    "rs"         -> "rust",
+    "rb"         -> "ruby",
+    "sh"         -> "shellscript",
+    "bash"       -> "shellscript",
+    "zsh"        -> "shellscript",
+    "cs"         -> "csharp",
+    "fs"         -> "fsharp",
+    "fsi"        -> "fsharp",
+    "fsx"        -> "fsharp",
+    "cc"         -> "cpp",
+    "cpp"        -> "cpp",
+    "cxx"        -> "cpp",
+    "hpp"        -> "cpp",
+    "hxx"        -> "cpp",
+    "hh"         -> "cpp",
+    "c"          -> "c",
+    "h"          -> "c",
+    "pl"         -> "perl",
+    "pm"         -> "perl",
+    "ps1"        -> "powershell",
+    "psm1"       -> "powershell",
+    "clj"        -> "clojure",
+    "cljs"       -> "clojure",
+    "cljc"       -> "clojure",
+    "edn"        -> "clojure",
+    "ex"         -> "elixir",
+    "exs"        -> "elixir",
+    "erl"        -> "erlang",
+    "hrl"        -> "erlang",
+    "hs"         -> "haskell",
+    "ml"         -> "ocaml",
+    "mli"        -> "ocaml",
+    "htm"        -> "html",
+    "html"       -> "html",
+    "tex"        -> "latex",
+    "bat"        -> "bat",
+    "cmd"        -> "bat",
+    "tf"         -> "terraform",
+    "tfvars"     -> "terraform",
+    "gql"        -> "graphql",
+    "graphql"    -> "graphql",
+    "gradle"     -> "groovy",
+    "dockerfile" -> "dockerfile",
+    "txt"        -> "plaintext"
+  )
+
+  /** An LSP language id: the index's own language name when it has one, else by filename or
+    * extension mapped to standard LSP language ids, restricted to safe identifier characters
+    * (no path separators or dots that could traverse editor filetype scripts).
     */
   def languageId(path: String, indexed: Option[String]): String = {
     val raw = indexed.map(_.toLowerCase).filter(_.nonEmpty).getOrElse {
-      val fileName = path.substring(path.lastIndexOf('/') + 1)
-      val dot      = fileName.lastIndexOf('.')
-      val ext      = if dot > 0 then fileName.substring(dot + 1).toLowerCase else ""
-      ext match {
-        case "scala" | "sbt" | "sc" => "scala"
-        case "java"                 => "java"
-        case "kt" | "kts"           => "kotlin"
-        case other                  => other
-      }
+      val fileName  = path.substring(path.lastIndexOf('/') + 1)
+      val lowerName = fileName.toLowerCase
+      LanguageByFileName
+        .get(lowerName)
+        .orElse(Option.when(lowerName.startsWith("dockerfile."))("dockerfile"))
+        .getOrElse {
+          val dot = lowerName.lastIndexOf('.')
+          val ext = if dot > 0 then lowerName.substring(dot + 1) else ""
+          LanguageByExtension.getOrElse(ext, ext)
+        }
     }
     if SafeLanguageId.matches(raw) then raw else "plaintext"
   }

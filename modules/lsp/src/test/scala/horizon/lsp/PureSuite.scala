@@ -50,13 +50,27 @@ object PureSuite extends FunSuite {
     )
   }
 
-  test("Navigator.languageId sanitizes extensionless paths and unsafe server values") {
+  test("Navigator.languageId maps filenames and extensions and sanitizes unsafe server values") {
     expect.all(
       Navigator.languageId("src/Foo.scala", None) == "scala",
-      Navigator.languageId("src/Makefile", None) == "plaintext",
+      Navigator.languageId("build.sbt", None) == "scala",
+      Navigator.languageId("build.gradle.kts", None) == "kotlin",
+      Navigator.languageId(".github/workflows/ci.yml", None) == "yaml",
+      Navigator.languageId("README.md", None) == "markdown",
+      Navigator.languageId("scripts/check.py", None) == "python",
+      Navigator.languageId("web/app.ts", None) == "typescript",
+      Navigator.languageId("web/app.tsx", None) == "typescriptreact",
+      Navigator.languageId("web/index.js", None) == "javascript",
+      Navigator.languageId("crates/lib.rs", None) == "rust",
+      Navigator.languageId("bin/run.sh", None) == "shellscript",
+      Navigator.languageId("src/Makefile", None) == "makefile",
+      Navigator.languageId("docker/Dockerfile", None) == "dockerfile",
+      Navigator.languageId("docker/Dockerfile.dev", None) == "dockerfile",
+      Navigator.languageId("src/LICENSE", None) == "plaintext",
       Navigator.languageId("src/Foo.java", Some("../evil")) == "plaintext",
       Navigator.languageId("src/Foo.java", Some("foo/bar")) == "plaintext",
-      Navigator.languageId("src/Foo.cpp", Some("c++")) == "c++"
+      Navigator.languageId("src/Foo.cpp", Some("c++")) == "c++",
+      Navigator.languageId("src/Foo.unknown", Some("Scala")) == "scala"
     )
   }
 }

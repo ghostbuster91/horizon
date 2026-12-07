@@ -23,8 +23,9 @@ local FILE_TEXT = "object Foo"
 -- as a real server's does.
 local ANSWER_DELAY_MS = 30
 
-return function(tree)
+return function(tree, files)
   local h = { root = ROOT, file_text = FILE_TEXT }
+  files = files or {}
 
   -- The listings asked for, in order: `listFiles <directory>` and `listAncestors <uri>`,
   -- each relative to the root.
@@ -91,7 +92,9 @@ return function(tree)
         elseif method == "horizon/listAncestors" then
           result, err = ancestors(params.uri)
         elseif method == "horizon/readFile" then
-          result = { text = FILE_TEXT .. "\n", languageId = "scala" }
+          local path = params.uri:sub(#ROOT + 1)
+          local file = files[path]
+          result = file or { text = FILE_TEXT .. "\n", languageId = "scala" }
         elseif method == "shutdown" then
           result = vim.NIL
         end
