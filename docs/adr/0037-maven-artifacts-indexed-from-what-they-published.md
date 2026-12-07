@@ -1,6 +1,7 @@
 # 0037: A library from a Maven repository is indexed from what it published
 
-- **Status**: Accepted
+- **Status**: Accepted (item 14, how an artifact is indexed, superseded by
+  [0043](0043-artifacts-indexed-by-scip-java-index-artifact.md))
 - **Amends**: [0018](0018-repository-visibility-from-ghe.md) and
   [0023](0023-a-repository-is-ghes-id-not-its-name.md), for one kind of repository GHE
   knows nothing about; [0007](0007-auth-and-acl-model.md), with an admin and a second scope

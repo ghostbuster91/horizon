@@ -138,7 +138,6 @@ final case class IndexerOptions(
     token: String,
     repositories: NonEmptyList[String],
     scipJava: Option[Path],
-    scipJavaLib: Option[Path],
     pollInterval: FiniteDuration,
     buildTimeout: FiniteDuration,
     once: Boolean
@@ -551,11 +550,10 @@ object CliCommands {
               s"serves private libraries only on purpose. Default: ${ArtifactSource.MavenCentral}."
           )
           .withDefault(NonEmptyList.one(ArtifactSource.MavenCentral)),
-        Opts.option[Path]("scip-java", help = "The scip-java launcher (default: on PATH).").orNone,
         Opts
           .option[Path](
-            "scip-java-lib",
-            help = "The directory of scip-java's jars (default: found next to the launcher)."
+            "scip-java",
+            help = "The scip-java launcher, one with `index-artifact` (default: on PATH)."
           )
           .orNone,
         Opts
@@ -569,9 +567,9 @@ object CliCommands {
           )
           .withDefault(20.minutes),
         Opts.flag("once", help = "Stop when nothing is waiting, instead of asking again.").orFalse
-      ).mapN((url, token, repositories, scipJava, lib, interval, timeout, once) =>
+      ).mapN((url, token, repositories, scipJava, interval, timeout, once) =>
         CliCommand.Indexer(
-          IndexerOptions(url, token, repositories, scipJava, lib, interval, timeout, once)
+          IndexerOptions(url, token, repositories, scipJava, interval, timeout, once)
         )
       )
     }

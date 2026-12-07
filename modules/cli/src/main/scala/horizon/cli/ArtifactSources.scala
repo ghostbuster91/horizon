@@ -15,16 +15,6 @@ import fs2.io.file.{Files, Path}
   */
 object ArtifactSources {
 
-  /** How an artifact can be indexed, decided from what it published. */
-  enum Plan {
-
-    /** Scala 3: the binary jar carries TASTy, which is read as it is. Nothing is compiled. */
-    case Tasty
-
-    /** Java, and Kotlin beside it: the sources are compiled against the dependencies. */
-    case Javac
-  }
-
   /** Raised when an untrusted jar exceeds the per-file or cumulative unpack size budget. */
   final case class LimitExceeded(message: String) extends RuntimeException(message)
 
@@ -45,22 +35,25 @@ object ArtifactSources {
       IO.blocking(zip.entries.asScala.filterNot(_.isDirectory).map(_.getName).toList)
     )
 
-  /** `Left` says why there is nothing to index this artifact from. */
-  def plan(binary: List[String], sources: Option[List[String]]): Either[String, Plan] =
-    sources match {
-      case None                                              => Left("it publishes no sources jar")
-      case Some(_) if binary.exists(_.endsWith(".tasty"))    => Right(Plan.Tasty)
-      case Some(files) if files.exists(isCompiled)           => Right(Plan.Javac)
-      case Some(files) if files.exists(_.endsWith(".scala")) =>
-        Left("it is a Scala 2 library: it carries no TASTy, and Scala 2 sources are not compiled")
-      case Some(_) => Left("its sources jar has no Java, Kotlin or Scala 3 source")
-    }
+  /** Why there is nothing to index an artifact from, given the entries of its binary and
+    * sources jars, or `None` when there is: Scala 3 read from the binary jar's TASTy, or
+    * Java and Kotlin compiled from the sources jar.
+    */
+  def unsupported(binary: List[String], sources: List[String]): Option[String] =
+    if binary.exists(_.endsWith(".tasty")) || sources.exists(isCompiled) then None
+    else if sources.exists(_.endsWith(".scala")) then
+      Some("it is a Scala 2 library: it carries no TASTy, and Scala 2 sources are not compiled")
+    else Some("its sources jar has no Java, Kotlin or Scala 3 source")
 
   /** What `javac` and the Kotlin indexer are given. Not `META-INF`, where a multi-release
     * jar keeps second copies of its classes for other Java versions.
     */
   def isCompiled(entry: String): Boolean =
     (entry.endsWith(".java") || entry.endsWith(".kt")) && !entry.startsWith("META-INF/")
+
+  /** A source a document can be named after: compiled, or Scala read from TASTy. */
+  def isSource(entry: String): Boolean =
+    isCompiled(entry) || (entry.endsWith(".scala") && !entry.startsWith("META-INF/"))
 
   /** Writes the entries `as` names under `root`, each at the path it gives, and returns
     * how many were written. A path that would leave `root` is skipped; an entry exceeding
@@ -128,36 +121,6 @@ object ArtifactSources {
       val target = (root / relative).normalize
       Option.when(target.startsWith(root.normalize) && target != root.normalize)(target)
     }
-
-  /** The source paths scip-java's TASTy reader asked for and did not find: what the
-    * library's own build called its files, relative to that build's root, which is the
-    * only place the paths are written down.
-    */
-  def missingTastySources(output: String): List[String] =
-    MissingSource.findAllMatchIn(output).map(_.group(1)).toList.distinct
-
-  private val MissingSource = """(?m)^warning: skipping (\S.*?): no such file under """.r
-
-  /** Which sources-jar entry each recorded path is. A sources jar is laid out by package
-    * (`cats/Functor.scala`) and a build by project (`core/src/main/scala/cats/Functor.scala`),
-    * so the entry is the longest tail of the recorded path that the jar has. Returns the
-    * pairs found, entry first, and the recorded paths with no entry.
-    */
-  def placeTastySources(
-      recorded: List[String],
-      entries: List[String]
-  ): (List[(String, String)], List[String]) = {
-    val known = entries.toSet
-    recorded.partitionMap { path =>
-      val segments = path.split('/').toList
-      segments.tails
-        .filter(_.nonEmpty)
-        .map(_.mkString("/"))
-        .find(known.contains)
-        .map(_ -> path)
-        .toLeft(path)
-    }
-  }
 
   private def open(jar: Path): Resource[IO, ZipFile] =
     Resource.fromAutoCloseable(IO.blocking(ZipFile(jar.toNioPath.toFile)))

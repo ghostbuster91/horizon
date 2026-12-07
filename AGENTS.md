@@ -267,11 +267,13 @@ scip  →  scipIndex  →  occurrenceBlob
   check a pull request's commit, so this is the only place it is checked.
   `horizon indexer` is the artifact indexer role (ADR 0037), a client of the API only:
   `ArtifactIndexer` claims a job, `ArtifactSource` fetches the artifact with Coursier from
-  exactly the repositories it was given, `ArtifactIndexBuilder` runs scip-java (`javac` over
-  the sources jar, or its TASTy reader over a Scala 3 binary jar), and the index goes up
-  under the claim. Each job is one trace (`artifact.index`, a child span per stage), and
-  its GraphQL requests carry a `traceparent` the API joins (ADR 0032). scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`),
-  not in the devShell: the suites stand in for both, and a real run needs a real scip-java.
+  exactly the repositories it was given, `ArtifactIndexBuilder` runs our scip-java fork's
+  `index-artifact` on those jars, every input given so it resolves nothing (ADR 0043), and
+  the index goes up under the claim. Each job is one trace (`artifact.index`, a child span
+  per stage), and its GraphQL requests carry a `traceparent` the API joins (ADR 0032).
+  scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`, which refuses a
+  scip-java without `index-artifact`), not in the devShell: the suites stand in for both,
+  and a real run needs a real scip-java.
 
 ### Storage model (Postgres + S3, no graph DB)
 

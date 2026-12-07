@@ -354,7 +354,8 @@ repository instead ([ADR 0037](docs/adr/0037-maven-artifacts-indexed-from-what-t
    moves to later. `revokeArtifactApproval` withdraws it, and `retryArtifactIndex` tries a
    version that failed again. The list covers every repository, private ones included, so
    an admin sees which libraries each uses.
-3. **Run an indexer** wherever there is a JDK, scip-java, and a way to Maven Central. It
+3. **Run an indexer** wherever there is a JDK, a scip-java with `index-artifact` (our fork;
+   upstream has no such command), and a way to Maven Central. It
    needs nothing of Horizon's but a token:
 
    ```sh
@@ -369,8 +370,9 @@ Each library becomes a repository named `maven:<group>/<artifact>` that every si
 person can read, with one release per version (`revision: "33.0.0-jre"`). A version is
 dropped again when nothing indexed depends on it.
 
-- **Java** artifacts are compiled from their sources jar; files that do not compile are
-  left out. **Scala 3** artifacts are read from their TASTy, nothing is compiled.
+- **Java** and **Kotlin** artifacts are compiled from their sources jar; files that do not
+  compile are left out. **Scala 3** artifacts are read from their TASTy, and a library
+  built without `-sourceroot` (Mill) is matched to its sources jar too.
   **Scala 2** artifacts, artifacts with no sources jar, and the JDK show as `UNSUPPORTED`.
 - **The indexer reads Maven Central and nothing else** unless you pass `--repository`.
   The queue also lists your own libraries whose repositories are not indexed yet. Do not
@@ -613,7 +615,7 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
 | `HORIZON_GC_SOURCE_TEXT_GRACE_PERIOD` | `worker` | `24h`. How long a stored file text no snapshot uses any more is kept before it is deleted. Texts are stored once per repository and content ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)) |
 | `HORIZON_URL` | `upload`, `indexed`, `indexer`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
-| `HORIZON_INDEXER_TOKEN`, `JAVA_HOME` | `indexer` | required: the token from `horizon token issue --artifacts`, and a JDK (for `javac`). `scip-java` is found on `PATH`, or named with `--scip-java` |
+| `HORIZON_INDEXER_TOKEN`, `JAVA_HOME` | `indexer` | required: the token from `horizon token issue --artifacts`, and a JDK (for `javac`). `scip-java` is found on `PATH`, or named with `--scip-java`, and must have `index-artifact` ([ADR 0043](docs/adr/0043-artifacts-indexed-by-scip-java-index-artifact.md)) |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
 | `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, an ingest job's `job_id`, `upload_id`, `repo` and `commit`, and an artifact job's `claim_id`, `artifact` and `attempt` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
 | `HORIZON_OTEL_ENABLED` | `api`, `worker`, `indexer` | `false`. `true` sends traces and metrics through the OpenTelemetry SDK, configured by the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, ...). It exports OTLP over `http/protobuf`, the only protocol it ships a sender for. The service name is `horizon-api`, `horizon-worker` or `horizon-indexer` unless `OTEL_SERVICE_NAME` says otherwise |

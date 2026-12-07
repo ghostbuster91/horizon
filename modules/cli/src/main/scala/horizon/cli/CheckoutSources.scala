@@ -47,23 +47,25 @@ object CheckoutSources {
       commit: String,
       maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
   ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
-    open(sourceRoot, Some(commit), maxFileBytes)
+    validateRoot(sourceRoot).map { root => (metadata: ScipMetadata) =>
+      forProjectRoot(root, metadata.projectRoot, Some(commit), maxFileBytes)
+    }
 
   /** Source texts from a plain directory that is not a git checkout (e.g. an unpacked
-    * Maven sources jar for `horizon indexer`, ADR 0037): fills indexed documents from
-    * `sourceRoot` without looking for git-tracked files.
+    * Maven sources jar for `horizon indexer`, ADR 0037, 0043): fills indexed documents
+    * directly from `sourceRoot` without consulting `Metadata.project_root` (which points to
+    * scip-java's own working or temporary directory, not `sourceRoot`) and without looking
+    * for git-tracked files.
     */
   def directory(
       sourceRoot: Path,
       maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
   ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
-    open(sourceRoot, None, maxFileBytes)
+    validateRoot(sourceRoot).map { root => (_: ScipMetadata) =>
+      IO.pure(Checkout(root, root, None, maxFileBytes))
+    }
 
-  private def open(
-      sourceRoot: Path,
-      commit: Option[String],
-      maxFileBytes: Long
-  ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
+  private def validateRoot(sourceRoot: Path): IO[Path] =
     Files[IO]
       .realPath(sourceRoot)
       .adaptError { case _: NoSuchFileException =>
@@ -71,10 +73,7 @@ object CheckoutSources {
       }
       .flatMap { root =>
         Files[IO].isDirectory(root).flatMap {
-          case true =>
-            IO.pure((metadata: ScipMetadata) =>
-              forProjectRoot(root, metadata.projectRoot, commit, maxFileBytes)
-            )
+          case true  => IO.pure(root)
           case false =>
             IO.raiseError(CliException(s"--source-root is not a directory: $sourceRoot"))
         }

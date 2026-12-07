@@ -297,7 +297,7 @@ object Main
       EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build
     ).tupled.use { (telemetry, httpClient) =>
       for {
-        tools   <- ArtifactIndexBuilder.locate(options.scipJava, options.scipJavaLib, sys.env)
+        tools   <- ArtifactIndexBuilder.locate(options.scipJava, sys.env)
         context <- LogContext.instance(telemetry.tracer)
         metrics <- ArtifactMetrics.instance(telemetry.meter)
         indexer  = ArtifactIndexer.instance(

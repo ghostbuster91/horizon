@@ -35,6 +35,47 @@ object CliCommandsSuite extends SimpleIOSuite {
     expect.all(api == Right(CliCommand.Api), worker == Right(CliCommand.Worker))
   }
 
+  pureTest("parses indexer command and rejects the removed --scip-java-lib flag") {
+    val env = Map(
+      "HORIZON_URL"           -> "https://horizon.example.com",
+      "HORIZON_INDEXER_TOKEN" -> "indexer-secret"
+    )
+    val defaults = CliCommands.command.parse(List("indexer"), env)
+    val custom   = CliCommands.command.parse(
+      List(
+        "indexer",
+        "--repository",
+        "https://maven.internal.example/repo",
+        "--scip-java",
+        "/opt/bin/scip-java",
+        "--once"
+      ),
+      env
+    )
+    val removedLib = CliCommands.command.parse(
+      List("indexer", "--scip-java-lib", "/opt/lib"),
+      env
+    )
+    expect.all(
+      defaults.exists {
+        case CliCommand.Indexer(opts) =>
+          opts.token == "indexer-secret" &&
+          opts.repositories.toList == List(ArtifactSource.MavenCentral) &&
+          opts.scipJava.isEmpty &&
+          !opts.once
+        case _ => false
+      },
+      custom.exists {
+        case CliCommand.Indexer(opts) =>
+          opts.repositories.toList == List("https://maven.internal.example/repo") &&
+          opts.scipJava.contains(fs2.io.file.Path("/opt/bin/scip-java")) &&
+          opts.once
+        case _ => false
+      },
+      removedLib.isLeft
+    )
+  }
+
   pureTest("parses session-key rotate, list and retire") {
     def parsed(args: String*): Either[com.monovore.decline.Help, CliCommand] =
       CliCommands.command.parse(args.toList)

@@ -125,6 +125,23 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test("directory sources resolve directly under sourceRoot regardless of project_root") {
+    checkout.use { case (repo, outside) =>
+      for {
+        sources <- CheckoutSources.directory(repo)
+        // Even when Metadata.project_root points at another existing directory (such as
+        // scip-java's own working or temporary directory) or is not a file:// URI.
+        fromSibling <- sources(metadata(outside.toNioPath.toUri.toString))
+        fromNonFile <- sources(metadata("maven:com.acme/lib"))
+        foundA      <- fromSibling.read("src/A.java")
+        foundB      <- fromNonFile.read("src/A.java")
+        escaped     <- fromSibling.read(s"../${outside.fileName}/secret.txt")
+      } yield expect.same(SourceLookup.Found("class A {}\n"), foundA) and
+        expect.same(SourceLookup.Found("class A {}\n"), foundB) and
+        refused(escaped)
+    }
+  }
+
   test("malformed UTF-8 is decoded with replacement characters") {
     checkout.use { case (repo, _) =>
       Files[IO]

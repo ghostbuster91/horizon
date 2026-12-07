@@ -1,10 +1,15 @@
 package horizon.cli
 
+import java.io.ByteArrayInputStream
 import java.util.zip.{ZipEntry, ZipOutputStream}
+
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import cats.effect.IO
 import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
+import org.scip_code.scip as wire
 import weaver.SimpleIOSuite
 
 /** The parts of the artifact indexer that are decided without running scip-java: what an
@@ -12,60 +17,30 @@ import weaver.SimpleIOSuite
   */
 object ArtifactSourcesSuite extends SimpleIOSuite {
 
-  import ArtifactSources.Plan
-
-  pureTest("an artifact is indexed from TASTy if it has any, and from Java sources otherwise") {
+  pureTest("an artifact is indexed if it has TASTy or Java or Kotlin sources, and only then") {
     val scala3  = List("cats/Functor.class", "cats/Functor.tasty")
     val classes = List("org/junit/Assert.class")
     expect.all(
-      ArtifactSources.plan(scala3, Some(List("cats/Functor.scala"))) == Right(Plan.Tasty),
-      ArtifactSources.plan(classes, Some(List("org/junit/Assert.java"))) == Right(Plan.Javac),
-      ArtifactSources.plan(classes, Some(List("okio/Buffer.kt"))) == Right(Plan.Javac),
-      ArtifactSources.plan(classes, None).left.exists(_.contains("no sources jar")),
-      ArtifactSources.plan(scala3, None).left.exists(_.contains("no sources jar")),
+      ArtifactSources.unsupported(scala3, List("cats/Functor.scala")).isEmpty,
+      ArtifactSources.unsupported(classes, List("org/junit/Assert.java")).isEmpty,
+      ArtifactSources.unsupported(classes, List("okio/Buffer.kt")).isEmpty,
       ArtifactSources
-        .plan(classes, Some(List("scalaz/Monad.scala")))
-        .left
+        .unsupported(classes, List("scalaz/Monad.scala"))
         .exists(_.contains("Scala 2")),
-      ArtifactSources.plan(classes, Some(List("META-INF/MANIFEST.MF"))).isLeft,
+      ArtifactSources.unsupported(classes, List("META-INF/MANIFEST.MF")).nonEmpty,
       // A multi-release jar's second copies are not sources of their own.
-      ArtifactSources.plan(classes, Some(List("META-INF/versions/9/module-info.java"))).isLeft
+      ArtifactSources.unsupported(classes, List("META-INF/versions/9/module-info.java")).nonEmpty
     )
   }
 
-  pureTest("the paths scip-java's TASTy reader missed are read off its warnings") {
-    val output =
-      """warning: skipping core/shared/src/main/scala/com/monovore/decline/opts.scala: no such file under /tmp/work/src
-        |warning: skipping core/jvm/src/main/scala/com/monovore/decline/PlatformArguments.scala: no such file under /tmp/work/src
-        |warning: skipping core/shared/src/main/scala/com/monovore/decline/opts.scala: no such file under /tmp/work/src
-        |warning: something else entirely
-        |WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
-        |""".stripMargin
-    expect.same(
-      List(
-        "core/shared/src/main/scala/com/monovore/decline/opts.scala",
-        "core/jvm/src/main/scala/com/monovore/decline/PlatformArguments.scala"
-      ),
-      ArtifactSources.missingTastySources(output)
-    )
-  }
-
-  pureTest("a build's path is matched to the longest tail of it the sources jar has") {
-    val entries           = List("com/monovore/decline/opts.scala", "BinCompat.scala", "opts.scala")
-    val (placed, missing) = ArtifactSources.placeTastySources(
-      List(
-        "core/shared/src/main/scala/com/monovore/decline/opts.scala",
-        "core/shared/src/main/scala-3/BinCompat.scala",
-        "core/shared/src/main/scala/com/monovore/decline/Generated.scala"
-      ),
-      entries
-    )
+  pureTest("the sources unpacked for the fill are the Java, Kotlin and Scala ones") {
     expect.all(
-      placed == List(
-        "com/monovore/decline/opts.scala" -> "core/shared/src/main/scala/com/monovore/decline/opts.scala",
-        "BinCompat.scala"                 -> "core/shared/src/main/scala-3/BinCompat.scala"
-      ),
-      missing == List("core/shared/src/main/scala/com/monovore/decline/Generated.scala")
+      ArtifactSources.isSource("alloy/openapi/OpenEnums.scala"),
+      ArtifactSources.isSource("org/junit/Assert.java"),
+      ArtifactSources.isSource("okio/Buffer.kt"),
+      !ArtifactSources.isSource("META-INF/MANIFEST.MF"),
+      !ArtifactSources.isSource("META-INF/versions/9/Foo.scala"),
+      !ArtifactSources.isSource("alloy/openapi/README.md")
     )
   }
 
@@ -161,12 +136,13 @@ object ArtifactSourcesSuite extends SimpleIOSuite {
     }
   }
 
-  pureTest("stdout without a trailing newline does not glue onto the first stderr warning") {
-    val joined = ArtifactIndexBuilder.joinOutput(
-      "indexing...",
-      "warning: skipping core/Foo.scala: no such file under /tmp/src\n"
+  pureTest("stdout without a trailing newline does not glue onto the first stderr line") {
+    expect.all(
+      ArtifactIndexBuilder.joinOutput("indexing...", "warning: x\n") == "indexing...\nwarning: x\n",
+      ArtifactIndexBuilder
+        .joinOutput("indexing...\n", "warning: x\n") == "indexing...\nwarning: x\n",
+      ArtifactIndexBuilder.joinOutput("", "warning: x\n") == "warning: x\n"
     )
-    expect.same(List("core/Foo.scala"), ArtifactSources.missingTastySources(joined))
   }
 
   test("drainBounded keeps only the tail of a stream while draining it completely") {
@@ -174,43 +150,181 @@ object ArtifactSourcesSuite extends SimpleIOSuite {
     ArtifactIndexBuilder.drainBounded(stream, maxChars = 6).map(expect.same("bbcccc", _))
   }
 
-  test("a TASTy read indexed something when it left a SCIP shard under META-INF/scip") {
-    def touch(file: Path): IO[Unit] =
-      file.parent.traverse_(Files[IO].createDirectories) *>
-        fs2.Stream.emit("x").through(Files[IO].writeUtf8(file)).compile.drain
-    Files[IO].tempDirectory.use { dir =>
-      val shard      = dir / "shard"
-      val semanticdb = dir / "semanticdb"
-      val stray      = dir / "stray"
-      for {
-        _ <- touch(shard / "META-INF/scip/core/src/main/scala/fs2/Stream.scala.scip")
-        // What the check used to look for, and which the reader never writes.
-        _ <-
-          touch(semanticdb / "META-INF/semanticdb/core/src/main/scala/fs2/Stream.scala.semanticdb")
-        _     <- touch(stray / "index.scip")
-        _     <- Files[IO].createDirectories(dir / "empty/META-INF/scip")
-        found <- List(shard, semanticdb, stray, dir / "empty", dir / "absent")
-                   .traverse(ArtifactIndexBuilder.hasShards)
-      } yield expect.same(List(true, false, false, false, false), found)
-    }
-  }
-
-  pureTest("scip-java is told the classpath, the JDK, and to run no annotation processor") {
-    val config = ArtifactIndexBuilder.javacConfig(List("/c/dep.jar", "/c/own.jar"), Path("/jdk"))
+  pureTest("scip-java is given every input, so that it resolves nothing itself") {
+    val own =
+      ResolvedJar(MavenCoordinates("com.monovore", "decline_3", "2.6.2"), Path("/c/decline.jar"))
+    val command = ArtifactIndexBuilder.indexArtifact(
+      ArtifactIndexBuilder.Tools("/bin/scip-java", Path("/jdk")),
+      own,
+      Path("/c/decline-sources.jar"),
+      Path("/w/dependencies.txt"),
+      Path("/w/scip-java"),
+      Path("/w/index.scip")
+    )
     expect.same(
-      """{"javaHome":"/jdk","classpath":["/c/dep.jar","/c/own.jar"],"javacOptions":["-proc:none"]}""",
-      config.noSpaces
+      List(
+        "/bin/scip-java",
+        "index-artifact",
+        "--coordinates",
+        "com.monovore:decline_3:2.6.2",
+        "--binary-jar",
+        "/c/decline.jar",
+        "--sources-jar",
+        "/c/decline-sources.jar",
+        "--dependencies",
+        "/w/dependencies.txt",
+        "--no-default-repositories",
+        "--java-home",
+        "/jdk",
+        "--temporary-directory",
+        "/w/scip-java",
+        "--output",
+        "/w/index.scip"
+      ),
+      command
     )
   }
 
-  pureTest("a TASTy index's packages come from a dependencies file, the artifact's own first") {
-    val own =
-      ResolvedJar(MavenCoordinates("com.monovore", "decline_3", "2.6.2"), Path("/c/decline.jar"))
-    val dep =
+  test("an indexer refuses, at startup, a scip-java that has no index-artifact or is not runnable") {
+    Files[IO].tempDirectory.use { dir =>
+      val oldLauncher = dir / "scip-java-old"
+      val notExec     = dir / "scip-java-noexec"
+      val oldScript   = "#!/bin/sh\necho \"Error: no such subcommand $1\" >&2\nexit 1\n"
+      for {
+        _ <- fs2.Stream.emit(oldScript).through(Files[IO].writeUtf8(oldLauncher)).compile.drain
+        _ <- IO.blocking(oldLauncher.toNioPath.toFile.setExecutable(true))
+        _ <-
+          fs2.Stream.emit("#!/bin/sh\nexit 0\n").through(Files[IO].writeUtf8(notExec)).compile.drain
+        old    <- ArtifactIndexBuilder.locate(Some(oldLauncher), sys.env).attempt
+        noExec <- ArtifactIndexBuilder.locate(Some(notExec), sys.env).attempt
+        aDir   <- ArtifactIndexBuilder.locate(Some(dir), sys.env).attempt
+      } yield expect.all(
+        old.left.exists(e =>
+          e.getMessage.contains("no `index-artifact`") &&
+            e.getMessage.contains("no such subcommand index-artifact")
+        ),
+        noExec.left.exists(e =>
+          e.isInstanceOf[CliException] && e.getMessage.contains("not an executable")
+        ),
+        aDir.left.exists(e =>
+          e.isInstanceOf[CliException] && e.getMessage.contains("not an executable")
+        )
+      )
+    }
+  }
+
+  test("locate accepts a scip-java with index-artifact and resolves relative paths to absolute") {
+    Files[IO].tempDirectory.use { dir =>
+      val launcher = dir / "scip-java"
+      val script   =
+        "#!/bin/sh\n[ \"$1\" = \"index-artifact\" ] && [ \"$2\" = \"--help\" ] && exit 0\nexit 1\n"
+      for {
+        _       <- fs2.Stream.emit(script).through(Files[IO].writeUtf8(launcher)).compile.drain
+        _       <- IO.blocking(launcher.toNioPath.toFile.setExecutable(true))
+        cwd     <- Files[IO].currentWorkingDirectory
+        rel      = cwd.relativize(launcher.absolute)
+        located <- ArtifactIndexBuilder.locate(Some(rel), sys.env)
+      } yield expect.all(
+        Path(located.scipJava).isAbsolute,
+        located.scipJava == launcher.absolute.normalize.toString,
+        located.javaHome.isAbsolute
+      )
+    }
+  }
+
+  test(
+    "build creates the temporary directory and its output fills Java text even when project_root is outside src"
+  ) {
+    Files[IO].tempDirectory.use { dir =>
+      val binJar   = dir / "lib.jar"
+      val srcJar   = dir / "lib-sources.jar"
+      val depJar   = dir / "dep.jar"
+      val template = dir / "template.scip"
+      val launcher = dir / "scip-java"
+      val work     = dir / "work"
+      val javaText = "package com.acme;\npublic class Foo {}\n"
+      val stub     =
+        s"""#!/bin/sh
+           |set -eu
+           |if [ "$$1" = "index-artifact" ] && [ "$${2:-}" = "--help" ]; then exit 0; fi
+           |deps=""
+           |temp=""
+           |out=""
+           |while [ "$$#" -gt 0 ]; do
+           |  case "$$1" in
+           |    --dependencies) deps="$$2"; shift 2 ;;
+           |    --temporary-directory) temp="$$2"; shift 2 ;;
+           |    --output) out="$$2"; shift 2 ;;
+           |    *) shift ;;
+           |  esac
+           |done
+           |[ -d "$$temp" ] || { echo "missing temp dir $$temp" >&2; exit 2; }
+           |[ -f "$$deps" ] || { echo "missing deps file $$deps" >&2; exit 3; }
+           |grep -q "org.dep\tdep\t1.0.0\t${depJar.toString}" "$$deps" || { echo "bad deps" >&2; exit 4; }
+           |cp "${template.toString}" "$$out"
+           |""".stripMargin
+      val scip = wire.Index.newBuilder
+        .setMetadata(
+          wire.Metadata.newBuilder
+            // Deliberately points at scip-java's own temp dir, which still exists on disk.
+            .setProjectRoot((work / "scip-java").toNioPath.toUri.toString)
+            .setToolInfo(wire.ToolInfo.newBuilder.setName("scip-java").setVersion("1"))
+        )
+        .addDocuments(
+          wire.Document.newBuilder.setRelativePath("com/acme/Foo.java").setLanguage("java")
+        )
+        .build
+      for {
+        _ <- zip(binJar, List("com/acme/Foo.class" -> "bytecode"))
+        _ <- zip(srcJar, List("com/acme/Foo.java" -> javaText))
+        _ <- zip(depJar, List("org/dep/Dep.class" -> "bytecode"))
+        _ <- fs2.Stream
+               .emits(scip.toByteArray.toSeq)
+               .through(Files[IO].writeAll(template))
+               .compile
+               .drain
+        _       <- fs2.Stream.emit(stub).through(Files[IO].writeUtf8(launcher)).compile.drain
+        _       <- IO.blocking(launcher.toNioPath.toFile.setExecutable(true))
+        _       <- Files[IO].createDirectories(work)
+        tools   <- ArtifactIndexBuilder.locate(Some(launcher), sys.env)
+        artifact = FetchedArtifact(
+                     ResolvedJar(MavenCoordinates("com.acme", "lib", "1.0.0"), binJar),
+                     Some(srcJar),
+                     List(ResolvedJar(MavenCoordinates("org.dep", "dep", "1.0.0"), depJar))
+                   )
+        built  <- ArtifactIndexBuilder.instance(tools, 1.minute).build(artifact, work)
+        filled <- built match {
+                    case Left(err)    => IO.raiseError(new RuntimeException(s"build failed: $err"))
+                    case Right(index) =>
+                      CheckoutSources.directory(index.sourceRoot).flatMap { sources =>
+                        IndexFill.filled(index.index, sources).use { (filledPath, summary) =>
+                          Files[IO].readAll(filledPath).compile.to(Array).map(_ -> summary)
+                        }
+                      }
+                  }
+      } yield {
+        val (bytes, summary) = filled
+        val docs             = wire.Index.parseFrom(ByteArrayInputStream(bytes)).getDocumentsList.asScala.toList
+        expect.all(
+          summary.filled == 1,
+          summary.missing.isEmpty,
+          summary.refused.isEmpty,
+          docs.map(d => d.getRelativePath -> d.getText) == List("com/acme/Foo.java" -> javaText)
+        )
+      }
+    }
+  }
+
+  pureTest("references are attributed through a dependencies file, one dependency a line") {
+    val cats =
       ResolvedJar(MavenCoordinates("org.typelevel", "cats-core_3", "2.13.0"), Path("/c/cats.jar"))
-    expect.same(
-      "com.monovore\tdecline_3\t2.6.2\t/c/decline.jar\norg.typelevel\tcats-core_3\t2.13.0\t/c/cats.jar\n",
-      ArtifactIndexBuilder.dependenciesTxt(FetchedArtifact(own, None, List(dep)))
+    val kernel =
+      ResolvedJar(MavenCoordinates("org.typelevel", "cats-kernel_3", "2.13.0"), Path("/c/k.jar"))
+    expect.all(
+      ArtifactIndexBuilder.dependenciesTxt(List(cats, kernel)) ==
+        "org.typelevel\tcats-core_3\t2.13.0\t/c/cats.jar\norg.typelevel\tcats-kernel_3\t2.13.0\t/c/k.jar\n",
+      // An empty file, not a missing one: no dependencies, and nothing to resolve.
+      ArtifactIndexBuilder.dependenciesTxt(Nil) == ""
     )
   }
 
