@@ -39,7 +39,7 @@ WORKDIR /src
 # change does not re-resolve the world. The cache mounts keep coursier's and sbt's caches
 # across builds without baking them into any layer.
 COPY build.sbt ./
-COPY project/build.properties project/plugins.sbt project/
+COPY project/build.properties project/plugins.sbt project/*.scala project/
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/root/.sbt \
     sbt -batch update
