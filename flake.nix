@@ -25,9 +25,29 @@
             overlays = [ scala-cli-nix.overlays.default ];
           };
           cli = pkgs.callPackage ./derivation.nix { };
+          browser-extension = pkgs.callPackage ./nix/browser-extension.nix { };
+          extensionManifest = builtins.fromJSON
+            (builtins.readFile ./modules/browser-extension/src/main/extension/manifest.json);
+          firefoxAddonId = extensionManifest.browser_specific_settings.gecko.id;
         in {
-          inherit cli;
+          inherit cli browser-extension;
           default = cli;
+
+          # The Firefox XPI package of the browser extension, in Mozilla's extension
+          # directory layout for home-manager:
+          # `programs.firefox.profiles.<name>.extensions.packages = [ inputs.horizon.packages.<system>.firefox-extension ]`
+          # (or `pkgs.wrapFirefox`). The XPI is unsigned, so Firefox requires
+          # `xpinstall.signatures.required = false` (Developer Edition, Nightly, ESR,
+          # LibreWolf, Zen, ...); otherwise load `browser-extension` unpacked via
+          # `about:debugging`.
+          firefox-extension = pkgs.runCommand "horizon-firefox-extension" {
+            inherit (browser-extension) version;
+            passthru.addonId = firefoxAddonId;
+          } ''
+            dst="$out/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}"
+            mkdir -p "$dst"
+            cp "${browser-extension.zip}/horizon-extension.zip" "$dst/${firefoxAddonId}.xpi"
+          '';
 
           # The Neovim plugin (editors/nvim) from the same commit as the binary, with its
           # default `cmd` pinned to this build's `horizon` (still overridable through

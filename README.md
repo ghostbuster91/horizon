@@ -488,13 +488,19 @@ on files at a commit Horizon indexed; other commits show a "not indexed" note.
 
 ```sh
 sbt browserExtension/packageExtension   # unpacked under target/out/sjs1/scala-3.9.0/horizon-browser-extension/extension/, plus a zip
+nix build .#browser-extension           # unpacked extension directory (`.#browser-extension.zip` for the zip)
+nix build .#firefox-extension           # Firefox XPI under share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/
 ```
 
-Load the unpacked directory (Chrome: `chrome://extensions` → "Load unpacked"; Firefox:
-`about:debugging` → "Load Temporary Add-on", pick `manifest.json`). In its options, enter
-Horizon's and GHE's addresses, grant access to those two sites, and sign in. That is the
-same device flow `horizon login` uses, so GHE's OAuth app needs device flow enabled. The
-session is kept in the extension, and GHE pages never see it.
+Load the unpacked directory (Chrome: `chrome://extensions` → "Load unpacked", or Chromium
+`--load-extension=<store-path>`; Firefox: `about:debugging` → "Load Temporary Add-on", pick
+`manifest.json`). On Nix / home-manager, `inputs.horizon.packages.<system>.firefox-extension`
+can be passed to `programs.firefox.profiles.<name>.extensions.packages` (or `pkgs.wrapFirefox`);
+because the XPI is unsigned, Firefox needs `xpinstall.signatures.required = false` (Developer
+Edition, Nightly, ESR, LibreWolf, Zen, …). In its options, enter Horizon's and GHE's addresses,
+grant access to those two sites, and sign in. That is the same device flow `horizon login` uses,
+so GHE's OAuth app needs device flow enabled. The session is kept in the extension, and GHE pages
+never see it.
 
 ### 7. The GraphQL API
 

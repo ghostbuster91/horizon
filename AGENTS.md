@@ -53,7 +53,10 @@ sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/na
 
 The browser extension: `sbt browserExtension/packageExtension` lays it out unpacked under
 `target/out/sjs1/scala-3.9.0/horizon-browser-extension/extension/` (load it with Chrome's
-"Load unpacked" or Firefox's `about:debugging`) and zips it next to it. sbt 2's cache does
+"Load unpacked" or Firefox's `about:debugging`) and zips it next to it. `nix build .#browser-extension`
+(`nix/browser-extension.nix`) runs that task offline against `scala.lock.json` and exposes
+the unpacked directory (`out`) and archive (`zip`); `nix build .#firefox-extension` wraps
+the archive as an unsigned `.xpi` under Mozilla's extension directory layout. sbt 2's cache does
 not key the link on `scalaJSLinkerConfig`, so after changing that, relink with a fresh
 `Global / localCacheDirectory`.
 
