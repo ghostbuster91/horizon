@@ -836,6 +836,63 @@ object NavigationApiSuite extends SimpleIOSuite {
     }
   }
 
+  test("Snapshot.trees lists several directories in one statement, in the order asked") {
+    database.withConnection { conn =>
+      val rows = Rows(conn)
+      val repo = rows.repo("trees-org", "lib", "public")
+      val snap = rows.snapshot(repo, commitSha = Rows.sha(1751), ref = "refs/heads/main")
+      List(
+        "src/main/a.scala",
+        "src/main/sub/b.scala",
+        "src/top.scala",
+        "100%_done/c.scala",
+        "x.txt"
+      )
+        .foreach(path => rows.document(snap, path))
+    }
+    val tooMany = (0 to TreesArgs.MaxPaths).map(n => s"\"d$n\"").mkString(",")
+
+    for {
+      store <- InMemoryObjectStore.create
+      res   <- withEnv(store) { env =>
+               execute(
+                 env,
+                 """{
+                   |  repository(owner: "trees-org", name: "lib") {
+                   |    snapshot {
+                   |      trees(paths: ["src/main/", "", "src", "missing", "100%_done", "src"]) {
+                   |        path entries { path isDirectory }
+                   |      }
+                   |    }
+                   |  }
+                   |}""".stripMargin
+               )
+             }
+      capped <- withEnv(store) { env =>
+                  execute(
+                    env,
+                    s"""{ repository(owner: "trees-org", name: "lib") {
+                       |  snapshot { trees(paths: [$tooMany]) { path } } } }""".stripMargin
+                  )
+                }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty, res.errors.toString) and
+        expect(
+          s.contains(
+            "\"trees\":[" +
+              """{"path":"src/main/","entries":[{"path":"src/main/a.scala","isDirectory":false},{"path":"src/main/sub","isDirectory":true}]},""" +
+              """{"path":"","entries":[{"path":"100%_done","isDirectory":true},{"path":"src","isDirectory":true},{"path":"x.txt","isDirectory":false}]},""" +
+              """{"path":"src","entries":[{"path":"src/main","isDirectory":true},{"path":"src/top.scala","isDirectory":false}]},""" +
+              """{"path":"missing","entries":[]},""" +
+              """{"path":"100%_done","entries":[{"path":"100%_done/c.scala","isDirectory":false}]}]"""
+          ),
+          s
+        ) and
+        expect(capped.errors.exists(_.toString.contains("at most")), capped.errors.toString)
+    }
+  }
+
   test("Snapshot.documents answers the indexed paths in the order asked, and caps how many") {
     val (repoId, docs) = database.withConnection { conn =>
       val rows = Rows(conn)

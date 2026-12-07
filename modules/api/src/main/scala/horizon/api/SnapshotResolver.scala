@@ -21,6 +21,8 @@ final case class Snapshot(
     indexedAt: Option[Instant],
     tool: ToolInfo,
     tree: TreeArgs => ZQuery[ViewerContext, Throwable, List[TreeEntry]],
+    /** Each of `paths`' `tree`, in the order asked: every directory above a file, say. */
+    trees: TreesArgs => ZQuery[ViewerContext, Throwable, List[TreeListing]],
     /** Indexed file paths containing `query`, case-insensitively, shortest first. */
     files: FilesArgs => ZQuery[ViewerContext, Throwable, List[String]],
     document: DocumentArgs => ZQuery[ViewerContext, Throwable, Option[Document]],
@@ -59,6 +61,7 @@ object SnapshotResolver {
       indexedAt = row.indexedAt,
       tool = ToolInfo(row.toolName, row.toolVersion),
       tree = args => treeQuery(row, args, env),
+      trees = args => treesQuery(row, args, env),
       files = args => filesQuery(row, args, env),
       document = args => documentQuery(row, args, env),
       documents = args => documentsQuery(row, args, env),
@@ -135,19 +138,46 @@ object SnapshotResolver {
       args: TreeArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, List[TreeEntry]] =
-    ZQuery.fromZIO(Bridge.task(fetchTree(env, row.id, args.path))(using env.resources.runner))
+    ZQuery.fromZIO(
+      Bridge.task(
+        fetchTrees(env, row.id, List(args.path.getOrElse(""))).map(_.flatMap(_.entries))
+      )(using env.resources.runner)
+    )
 
-  private def fetchTree(
+  private def treesQuery(
+      row: SnapshotRow,
+      args: TreesArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[TreeListing]] =
+    ZQuery.fromZIO(Bridge.task(fetchTrees(env, row.id, args.paths))(using env.resources.runner))
+
+  /** Every directory of `paths` in one statement, each listed as `tree` lists one. */
+  private def fetchTrees(
       env: Env,
       snapshot: SnapshotId,
-      path: Option[String]
-  ): IO[List[TreeEntry]] = {
-    val prefix = path.map(p => if p.endsWith("/") then p else s"$p/").getOrElse("")
-    env.resources.pool
-      .use(session =>
-        session.execute(Statements.treeEntries)((prefix, snapshot, s"${escapeLike(prefix)}%"))
-      )
-      .map(_.map { case (name, isDir) => TreeEntry(prefix + name, isDir) })
+      paths: List[String]
+  ): IO[List[TreeListing]] = {
+    val wanted = paths.distinct
+    // A directory's prefix: what its documents' paths start with, the root's empty.
+    def prefixOf(path: String): String =
+      if path.isEmpty || path.endsWith("/") then path else s"$path/"
+    val prefixes = wanted.map(prefixOf).distinct
+    if wanted.size > TreesArgs.MaxPaths then
+      IO.raiseError(GraphQLError(s"trees accepts at most ${TreesArgs.MaxPaths} paths"))
+    else if wanted.isEmpty then IO.pure(Nil)
+    else
+      env.resources.pool
+        .use(session =>
+          session.execute(Statements.treeEntries(prefixes.size))(
+            (prefixes.map(prefix => (prefix, s"${escapeLike(prefix)}%")), snapshot)
+          )
+        )
+        .map { rows =>
+          val byPrefix = rows.groupMap(_._1) { case (prefix, name, isDir) =>
+            TreeEntry(prefix + name, isDir)
+          }
+          wanted.map(path => TreeListing(path, byPrefix.getOrElse(prefixOf(path), Nil)))
+        }
   }
 
   /** `Snapshot.files`: a path search over one snapshot's `document` rows, which the
@@ -230,31 +260,42 @@ object SnapshotResolver {
                AND relative_path IN (${text.list(size)})"""
         .query(documentRowDecoder)
 
-    /** Distinct immediate children under `prefix`, capped after collapsing descendants so a
-      * large subdirectory cannot crowd out siblings that sort after it.
+    /** Distinct immediate children under each of `size` prefixes, each given with its LIKE
+      * pattern, as `(prefix, name, is_directory)`. Each prefix is capped on its own, after
+      * collapsing descendants, so a large subdirectory cannot crowd out siblings that sort
+      * after it.
       */
-    val treeEntries: skunk.Query[(String, SnapshotId, String), (String, Boolean)] =
-      sql"""SELECT DISTINCT
-              CASE
-                WHEN slash = 0 THEN remainder
-                ELSE left(remainder, slash - 1)
-              END AS name,
-              slash > 0 AS is_directory
-            FROM (
-              SELECT
-                remainder,
-                strpos(remainder, '/') AS slash
+    def treeEntries(
+        size: Int
+    ): skunk.Query[(List[(String, String)], SnapshotId), (String, String, Boolean)] = {
+      val prefixes: skunk.Encoder[List[(String, String)]] = (text *: text).values.list(size)
+      sql"""SELECT asked.prefix, listed.name, listed.is_directory
+            FROM (VALUES $prefixes) AS asked(prefix, pattern)
+            CROSS JOIN LATERAL (
+              SELECT DISTINCT
+                CASE
+                  WHEN slash = 0 THEN remainder
+                  ELSE left(remainder, slash - 1)
+                END AS name,
+                slash > 0 AS is_directory
               FROM (
-                SELECT substr(relative_path, char_length($text) + 1) AS remainder
-                FROM document
-                WHERE snapshot_id = ${Codecs.snapshotId}
-                  AND relative_path LIKE $text ESCAPE '\'
-              ) under
-              WHERE remainder <> ''
-            ) split
-            ORDER BY name, is_directory
-            LIMIT 2000"""
-        .query(text *: bool)
+                SELECT
+                  remainder,
+                  strpos(remainder, '/') AS slash
+                FROM (
+                  SELECT substr(relative_path, char_length(asked.prefix) + 1) AS remainder
+                  FROM document
+                  WHERE snapshot_id = ${Codecs.snapshotId}
+                    AND relative_path LIKE asked.pattern ESCAPE '\'
+                ) under
+                WHERE remainder <> ''
+              ) split
+              ORDER BY name, is_directory
+              LIMIT 2000
+            ) listed
+            ORDER BY asked.prefix, listed.name, listed.is_directory"""
+        .query(text *: text *: bool)
+    }
 
     val pathsMatching: skunk.Query[(SnapshotId, String, Int), String] =
       sql"""SELECT relative_path FROM document

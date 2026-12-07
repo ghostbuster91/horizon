@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files as JFiles, Path as JPath}
 
 import cats.effect.{IO, Ref, Resource}
+import cats.syntax.all.*
 import org.eclipse.jgit.api.Git
 import weaver.SimpleIOSuite
 
@@ -91,6 +92,20 @@ object NavigatorSuite extends SimpleIOSuite {
           )
         case Some(_) => Nil
       }))
+
+    /** `tree` for each path, as Horizon answers them: in one request, recorded once. */
+    def trees(
+        repo: RepoSlug,
+        revision: String,
+        paths: List[String]
+    ): IO[Option[List[TreeListing]]] =
+      record(Call("trees", None, paths.size, None)) *>
+        paths
+          .traverse(path =>
+            tree(repo, revision, Option.when(path.nonEmpty)(path))
+              .map(_.map(TreeListing(path, _)))
+          )
+          .map(_.sequence)
 
     def definition(doc: DocumentRef, line: Int, character: Int): IO[List[RemoteLocation]] =
       record(Call("definition", Some(doc), line, None))
@@ -291,6 +306,59 @@ object NavigatorSuite extends SimpleIOSuite {
       expect.same(Some(Nil), empty) and
       expect.same(None, unknown) and
       expect.same(None, aFile)
+  }
+
+  test("a file's ancestors are every directory above it, the root first, in one request") {
+    val root = s"horizon://acme/lib@$Snapshot/"
+    for {
+      calls     <- Ref.of[IO, List[Call]](Nil)
+      nav       <- Navigator.instance(FakeApi(Set.empty, calls), Nil, _ => IO.unit)
+      ofFile    <- nav.listAncestors(s"${root}src/my%20dir/b.scala")
+      asked     <- calls.get
+      ofDir     <- nav.listAncestors(s"${root}src/my%20dir/")
+      ofRoot    <- nav.listAncestors(root)
+      atRoot    <- nav.listAncestors(s"${root}build.sbt")
+      unknown   <- nav.listAncestors(s"horizon://acme/lib@${"e" * 40}/src/A.scala")
+      notOurs   <- nav.listAncestors("file:///tmp/A.scala")
+      rootCalls <- calls.get
+    } yield {
+      val rootListing = DirectoryListing(
+        root,
+        List(
+          DirectoryEntry(s"${root}src/", "src", isDirectory = true),
+          DirectoryEntry(s"${root}build.sbt", "build.sbt", isDirectory = false)
+        )
+      )
+      expect.same(
+        Some(
+          List(
+            rootListing,
+            DirectoryListing(s"${root}src/", Nil),
+            DirectoryListing(
+              s"${root}src/my%20dir/",
+              List(
+                DirectoryEntry(s"${root}src/my%20dir/sub/", "sub", isDirectory = true),
+                DirectoryEntry(
+                  s"${root}src/my%20dir/A%2B1.scala",
+                  "A+1.scala",
+                  isDirectory = false
+                ),
+                DirectoryEntry(s"${root}src/my%20dir/b.scala", "b.scala", isDirectory = false)
+              )
+            )
+          )
+        ),
+        ofFile
+      ) and
+        expect.same(List(Call("trees", None, 3, None)), asked) and
+        expect.same(Some(List(rootListing, DirectoryListing(s"${root}src/", Nil))), ofDir) and
+        expect.same(Some(Nil), ofRoot) and
+        expect.same(Some(List(rootListing)), atRoot) and
+        expect.same(None, unknown) and
+        expect.same(None, notOurs) and
+        // The root itself is in no directory: nothing to ask.
+        expect.same(4, rootCalls.count(_.name == "trees"))
+    }
   }
 
   test(

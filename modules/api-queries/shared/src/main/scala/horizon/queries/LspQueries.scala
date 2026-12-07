@@ -135,6 +135,20 @@ object LspQueries {
       |}""".stripMargin
   )
 
+  /** Several directories of a snapshot, `""` for the root: `horizon/listAncestors`, every
+    * directory above a file in one request.
+    */
+  val Trees: PersistedQuery = PersistedQuery(
+    "Trees",
+    """query Trees($owner: String!, $name: String!, $revision: String!, $paths: [String!]!) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      trees(paths: $paths) { path entries { path isDirectory } }
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
   /** `horizon/searchText` (ADR 0039): the search `search_text` makes, each repository at its
     * default branch's head.
     */
@@ -180,6 +194,7 @@ object LspQueries {
       NearestSnapshot,
       DocumentText,
       Tree,
+      Trees,
       Definition,
       References,
       Implementations,

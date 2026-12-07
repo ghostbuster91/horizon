@@ -54,6 +54,9 @@ final case class Relationship(
 
 final case class TreeEntry(path: String, isDirectory: Boolean)
 
+/** One directory's `tree`, under the path it was asked by. */
+final case class TreeListing(path: String, entries: List[TreeEntry])
+
 /** Tier-1 postings, grouped (spec §6): cheap, from Postgres, no blob decode. */
 final case class FileReferenceGroup(repoOwner: String, repoName: String, path: String, count: Int)
 
@@ -151,6 +154,16 @@ final case class RepositoriesArgs(first: Option[Int], after: Option[String], que
 final case class SnapshotArgs(revision: Option[String])
 final case class SnapshotsArgs(first: Option[Int], after: Option[String])
 final case class TreeArgs(path: Option[String])
+
+/** `Snapshot.trees(paths)`: several directories' `tree`s in one statement, `""` for the root,
+  * as an editor showing a file in its repository's tree needs every directory above it. At
+  * most [[TreesArgs.MaxPaths]], deeper than any real path.
+  */
+final case class TreesArgs(paths: List[String])
+
+object TreesArgs {
+  val MaxPaths: Int = 64
+}
 final case class FilesArgs(query: String, first: Option[Int])
 
 object FilesArgs {

@@ -37,6 +37,22 @@ object LspServerSuite extends SimpleIOSuite {
           )
         )
       )
+    def trees(
+        repo: RepoSlug,
+        revision: String,
+        paths: List[String]
+    ): IO[Option[List[TreeListing]]] =
+      IO.pure(
+        Option.when(revision == Sha)(
+          paths.map(path =>
+            TreeListing(
+              path,
+              if path.isEmpty then List(TreeEntry("src", isDirectory = true))
+              else List(TreeEntry(s"$path/Lib.scala", isDirectory = false))
+            )
+          )
+        )
+      )
     def definition(doc: DocumentRef, line: Int, character: Int): IO[List[RemoteLocation]] =
       IO.pure(Nil)
     def references(
@@ -232,6 +248,47 @@ object LspServerSuite extends SimpleIOSuite {
           )
         ),
         result(listed).downField("entries").focus
+      ) and expect.same(Some(Json.Null), result(absent).focus)
+    }
+  }
+
+  test(
+    "horizon/listAncestors lists every directory above a file, and null for a snapshot Horizon lacks"
+  ) {
+    val root = s"horizon://acme/lib@$Sha/"
+    session { editor =>
+      for {
+        _      <- editor.request(1, "initialize", Initialize)
+        listed <- editor.request(2, "horizon/listAncestors", s"""{"uri":"$InLib"}""")
+        absent <- editor.request(
+                    3,
+                    "horizon/listAncestors",
+                    s"""{"uri":"horizon://acme/lib@${"e" * 40}/src/A.scala"}"""
+                  )
+        _ <- editor.send("""{"jsonrpc":"2.0","id":4,"method":"shutdown"}""") *> editor.reply(4)
+        _ <- editor.send("""{"jsonrpc":"2.0","method":"exit"}""")
+      } yield (listed, absent)
+    }.map { case ((listed, absent), _) =>
+      def entry(uri: String, name: String, isDirectory: Boolean): Json =
+        Json.obj(
+          "uri"         -> Json.fromString(uri),
+          "name"        -> Json.fromString(name),
+          "isDirectory" -> Json.fromBoolean(isDirectory)
+        )
+      expect.same(
+        Some(
+          Json.arr(
+            Json.obj(
+              "uri"     -> Json.fromString(root),
+              "entries" -> Json.arr(entry(s"${root}src/", "src", isDirectory = true))
+            ),
+            Json.obj(
+              "uri"     -> Json.fromString(s"${root}src/"),
+              "entries" -> Json.arr(entry(InLib, "Lib.scala", isDirectory = false))
+            )
+          )
+        ),
+        result(listed).downField("directories").focus
       ) and expect.same(Some(Json.Null), result(absent).focus)
     }
   }

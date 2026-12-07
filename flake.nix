@@ -34,11 +34,14 @@
           # `setup({ cmd = ... })`). For home-manager:
           # `programs.neovim.plugins = [ inputs.horizon.packages.<system>.nvim-plugin ]`.
           # Built apart from `cli` rather than installed by it: `cli`'s source is
-          # filtered down to what scala.lock.json lists.
+          # filtered down to what scala.lock.json lists. Its tests (`test/`) are not shipped.
           nvim-plugin = pkgs.vimUtils.buildVimPlugin {
             pname = "horizon-nvim";
             inherit (cli) version;
-            src = ./editors/nvim;
+            src = pkgs.lib.fileset.toSource {
+              root = ./editors/nvim;
+              fileset = pkgs.lib.fileset.unions [ ./editors/nvim/lua ./editors/nvim/README.md ];
+            };
             postPatch = ''
               substituteInPlace lua/horizon/init.lua \
                 --replace-fail 'local HORIZON_BIN = "horizon"' \
@@ -84,12 +87,17 @@
             # nodejs runs the browser extension's tests: they are Scala.js, which sbt runs in
             # Node (ADR 0035).
             #
+            # Neovim runs the Neovim plugin's tests, headless (`editors/nvim/test/run.sh`), and
+            # is named by HORIZON_TEST_NVIM rather than put on PATH: there it would stand in
+            # front of the editor you use, configuration and plugins, whenever the shell is on.
+            #
             # `scn` (scala-cli-nix) regenerates scala.lock.json for `nix build .#cli`:
             # `scn lock-sbt`. Its package exists only on the systems its scala-cli fork
             # ships a binary for (x86_64-linux, aarch64-darwin).
             packages = [ pkgs.sbt pkgs.temurin-bin-21 pkgs.postgresql_16 pkgs.garage_2 pkgs.openssl pkgs.nodejs ]
               ++ pkgs.lib.optional (scala-cli-nix.packages.${system} ? default)
                 scala-cli-nix.packages.${system}.default;
+            HORIZON_TEST_NVIM = "${pkgs.neovim-unwrapped}/bin/nvim";
             shellHook = ''
               echo "horizon dev shell — 'sbt test'"
             '';

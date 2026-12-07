@@ -12,7 +12,8 @@ Requires Neovim 0.10 or later.
       cmd = { "horizon", "lsp" },  -- add "--url", "https://..." if logged in to several
       filetypes = { "scala", "java" },
       on_attach = function(client, bufnr) end,  -- optional, see below
-      mappings = { parent = "-", open = "<CR>" },  -- optional, the tree's keys, see below
+      mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- optional, see below
+      tree = { split = "left", width = 40 },  -- optional, see below
       progress = true,  -- optional, see below
     })
   end }
@@ -55,10 +56,19 @@ Log in once with `horizon login --url https://horizon.example.com`.
   (`▸` becomes `▾`), and collapses it again. In a `horizon://` file, `-` opens the
   directory it is in, with the cursor on the file. In a directory, `-` opens its parent
   with that directory expanded as it was, so going up from a file shows more and more of
-  the repository around it. Only the files Horizon indexed are there: sources, mostly, not
-  the build files or the README. `mappings` renames the two keys, or leaves one (or both,
-  with `mappings = false`) unmapped (`require("horizon").open_parent()` and `.open_entry()`
-  are what they call). Directory buffers have the filetype `horizon`.
+  the repository around it. `_` goes there in one step: it opens the repository's root
+  with every directory down to the file expanded and the cursor on the file (from a
+  directory buffer, on that directory, expanded as it was). Only the files Horizon indexed
+  are there: sources, mostly, not the build files or the README. `mappings` renames the
+  three keys, or leaves one (or all, with `mappings = false`) unmapped
+  (`require("horizon").open_parent()`, `.open_entry()` and `.reveal()` are what they
+  call). Directory buffers have the filetype `horizon`.
+- From a file, `-` and `_` open the tree in a window of its own on the left, 40 columns
+  wide, and go back to it if the tab has one already. `<CR>` there opens a file in the
+  window you came from, beside it. `tree = { split = "right" }` puts it on the right,
+  `width` sets its width, and `split = false` opens directories in the current window
+  instead. A directory you open yourself (`:e horizon://owner/name@sha/`) stays in its
+  window, as does everything opened from it.
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.

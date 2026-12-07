@@ -547,6 +547,9 @@ type Snapshot {
   commitSha: String!   kind: SnapshotKind!   ref: String!
   indexedAt: DateTime!   tool: ToolInfo!
   tree(path: String): [TreeEntry!]!
+  # several `tree`s in one statement, "" for the root, in the order asked (≤ 64): every
+  # directory above a file, for an editor showing it in the repository's tree
+  trees(paths: [String!]!): [TreeListing!]!       # TreeListing { path, entries }
   files(query: String!, first: Int): [String!]!   # indexed paths containing `query`
   document(path: String!): Document
   provides: [Package!]!

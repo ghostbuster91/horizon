@@ -228,9 +228,20 @@ object LspServer {
         asking("listing the directory", None)(_.listFiles(uri)).map(found =>
           ListFilesOutput(
             Nullable.fromOption(
-              found.map(entries =>
-                ListFilesResult(
-                  entries.map(entry => ListFilesEntry(entry.uri, entry.name, entry.isDirectory))
+              found.map(entries => ListFilesResult(entries.map(entryOf)))
+            )
+          )
+        )
+
+      def listAncestors(uri: String): IO[ListAncestorsOutput] =
+        asking("listing the directories", None)(_.listAncestors(uri)).map(found =>
+          ListAncestorsOutput(
+            Nullable.fromOption(
+              found.map(listings =>
+                ListAncestorsResult(
+                  listings.map(listing =>
+                    protocol.DirectoryListing(listing.uri, listing.entries.map(entryOf))
+                  )
                 )
               )
             )
@@ -471,6 +482,9 @@ object LspServer {
         Position(location.range.endLine, location.range.endCharacter)
       )
     )
+
+  private def entryOf(entry: DirectoryEntry): ListFilesEntry =
+    ListFilesEntry(entry.uri, entry.name, entry.isDirectory)
 
   private def fileOf(answer: FileAnswer): ReadFilesFile =
     answer.outcome match {

@@ -45,6 +45,7 @@ service HorizonLanguageServer {
         WorkspaceSymbolOp
         ReadFile
         ListFiles
+        ListAncestors
         SearchText
         ReadFiles
     ]
@@ -168,6 +169,45 @@ structure ListFilesEntry {
 
     @required
     isDirectory: Boolean
+}
+
+/// `horizon/listAncestors { uri } → { directories } | null`: every directory a file or
+/// directory is in, the root first, each with its entries as `horizon/listFiles` lists them,
+/// in one request: what an editor shim shows a file in its repository's tree with. `uri` is
+/// `horizon/readFile`'s or `horizon/listFiles`'s; a directory is not among its own, and the
+/// root's `directories` are empty. `null` is no such snapshot.
+@jsonRpcRequest("horizon/listAncestors")
+operation ListAncestors {
+    input := {
+        @required
+        uri: String
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        @nullable
+        result: ListAncestorsResult
+    }
+}
+
+structure ListAncestorsResult {
+    @required
+    directories: DirectoryListings
+}
+
+list DirectoryListings {
+    member: DirectoryListing
+}
+
+structure DirectoryListing {
+    /// The directory, as `horizon/listFiles` takes it.
+    @required
+    uri: String
+
+    /// What `horizon/listFiles` answers for it.
+    @required
+    entries: ListFilesEntries
 }
 
 /// `horizon/searchText { query, ... } → { matches, truncated, fileCount }`: Horizon's

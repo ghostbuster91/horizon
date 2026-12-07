@@ -44,6 +44,7 @@ given hoverSchema: Schema[ViewerContext, Hover]                                 
 given snapshotWarningSchema: Schema[ViewerContext, SnapshotWarning]                         = Schema.gen
 given relationshipSchema: Schema[ViewerContext, Relationship]                               = Schema.gen
 given treeEntrySchema: Schema[ViewerContext, TreeEntry]                                     = Schema.gen
+given treeListingSchema: Schema[ViewerContext, TreeListing]                                 = Schema.gen
 given fileReferenceGroupSchema: Schema[ViewerContext, FileReferenceGroup]                   = Schema.gen
 given referenceConnectionSchema: Schema[ViewerContext, ReferenceConnection]                 = Schema.gen
 given repositoryConnectionSchema: Schema[ViewerContext, RepositoryConnection]               = Schema.gen

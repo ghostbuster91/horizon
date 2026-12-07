@@ -6,7 +6,8 @@
 --     cmd = { "horizon", "lsp" },          -- add "--url", "https://..." if logged in to several
 --     filetypes = { "scala", "java" },
 --     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
---     mappings = { parent = "-", open = "<CR>" },  -- browsing; false for one unmaps it
+--     mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- browsing; false unmaps one
+--     tree = { split = "left", width = 40 },  -- "right", or false for the current window
 --     progress = true,  -- Horizon's work-done progress as progress messages (Neovim 0.12)
 --   })
 --
@@ -16,7 +17,10 @@
 --
 -- A URI ending in a slash is a directory of that commit, shown as a tree: `-` in a file
 -- opens the directory it is in and `-` again its parent, keeping what was expanded; `<CR>`
--- opens the file under the cursor, and expands or collapses the directory under it.
+-- opens the file under the cursor, and expands or collapses the directory under it; `_`
+-- opens the repository's root with every directory down to the file expanded. From a file,
+-- the tree opens in a window split off on the left, one a tab, and a file opened from
+-- there goes back to the window beside it.
 --
 -- Log in once first: `horizon login --url https://horizon.example.com`.
 
@@ -35,7 +39,11 @@ local defaults = {
   mappings = {
     parent = "-", -- the directory a file is in, and a directory's parent
     open = "<CR>", -- in a directory: open the file, expand or collapse the directory
+    reveal = "_", -- the repository's root, expanded down to this file or directory
   },
+  -- Where a directory opened from a file shows: a window split off on this side ("left"
+  -- or "right"), `width` columns wide, or with `split = false` the current window.
+  tree = { split = "left", width = 40 },
   -- A request Horizon takes a while over shows as a progress message. False leaves that
   -- to whatever else shows LSP progress (`LspProgress`, `vim.lsp.status()`).
   progress = true,
@@ -344,10 +352,104 @@ local function arrive(bufnr, force_render)
   return rendered
 end
 
+-- Which side `tree.split` opens the tree window on, or nil for the current window.
+local function tree_split()
+  local split = type(config.tree) == "table" and config.tree.split or nil
+  return (split == "left" or split == "right") and split or nil
+end
+
+local function tree_width()
+  local width = type(config.tree) == "table" and tonumber(config.tree.width) or nil
+  return width and width >= 1 and math.floor(width) or defaults.tree.width
+end
+
+-- The tree window is marked by a window variable: one a tab, made by `enter_tree_window`.
+local function is_tree_window(win)
+  return vim.w[win].horizon_tree == true
+end
+
+local TREE_WINDOW_OPTIONS =
+  { winfixwidth = true, number = false, relativenumber = false, wrap = false, signcolumn = "no" }
+
+-- Makes current the window a directory opens in, and returns it, whether it was split off
+-- just now, and the window current before. That is the current window if `tree.split` is
+-- off or it shows a directory already, else the tab's tree window, split off if it has none.
+local function enter_tree_window()
+  local current = vim.api.nvim_get_current_win()
+  local split = tree_split()
+  local name = vim.api.nvim_buf_get_name(0)
+  if not split or is_tree_window(current) or (vim.startswith(name, SCHEME) and is_directory(name)) then
+    return current, false, current
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if is_tree_window(win) then
+      vim.api.nvim_set_current_win(win)
+      return win, false, current
+    end
+  end
+  vim.cmd((split == "right" and "botright" or "topleft") .. " vsplit")
+  local win = vim.api.nvim_get_current_win()
+  vim.w[win].horizon_tree = true
+  for option, value in pairs(TREE_WINDOW_OPTIONS) do
+    vim.wo[win][option] = value
+  end
+  vim.api.nvim_win_set_width(win, tree_width())
+  return win, true, current
+end
+
+-- Makes current the window a file opened from the tree window goes to: the one last used,
+-- else another in the tab, else one split off beside the tree window.
+local function enter_file_window(tree_win)
+  local candidates = { vim.fn.win_getid(vim.fn.winnr("#")) }
+  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
+  for _, win in ipairs(candidates) do
+    if
+      win ~= 0
+      and win ~= tree_win
+      and vim.api.nvim_win_is_valid(win)
+      and not is_tree_window(win)
+      and vim.api.nvim_win_get_config(win).relative == ""
+    then
+      vim.api.nvim_set_current_win(win)
+      return
+    end
+  end
+  vim.cmd((tree_split() == "right" and "topleft" or "botright") .. " vsplit")
+  local win = vim.api.nvim_get_current_win()
+  -- A split copies the tree window's options, which are not for a file.
+  vim.w[win].horizon_tree = nil
+  for option in pairs(TREE_WINDOW_OPTIONS) do
+    vim.wo[win][option] = vim.go[option]
+  end
+  vim.api.nvim_win_set_width(tree_win, tree_width())
+end
+
+-- Shows directory `uri` in the window `enter_tree_window` picks, to be finished with
+-- `state` from `pending[uri]`; `state.win` is filled in with that window. A window that
+-- shows it already is left as it is, since editing it again would read it again.
+local function open_directory(uri, pending, state)
+  local win, created, from = enter_tree_window()
+  state.win = win
+  pending[uri] = state
+  if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == uri then
+    return
+  end
+  local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(uri))
+  if not ok then
+    pending[uri] = nil
+    if created and vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
+    end
+    if vim.api.nvim_win_is_valid(from) then
+      vim.api.nvim_set_current_win(from)
+    end
+    error(err)
+  end
+end
+
 -- Opens the directory the current `horizon://` buffer is in, a directory's parent included.
 function M.open_parent()
   local bufnr = vim.api.nvim_get_current_buf()
-  local win = vim.api.nvim_get_current_win()
   local uri = vim.api.nvim_buf_get_name(bufnr)
   local parent = vim.startswith(uri, SCHEME) and parent_of(uri) or nil
   if not parent then
@@ -355,20 +457,28 @@ function M.open_parent()
   end
   local tree = trees[bufnr]
   local focus = tree and tree.rows[vim.api.nvim_win_get_cursor(0)[1]]
-  came_from[parent] = {
+  open_directory(parent, came_from, {
     uri = uri,
-    win = win,
     -- A copy: this buffer keeps its own tree, to come back to.
     nodes = tree and vim.deepcopy(tree.nodes) or nil,
     focus = focus and focus.uri or nil,
-  }
-  local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(parent))
-  if not ok then
-    came_from[parent] = nil
-    error(err)
-  end
+  })
   -- A directory that was still loaded is not read again, so nothing else finishes this.
   arrive(vim.api.nvim_get_current_buf(), false)
+end
+
+-- What `reveal` is to do in the repository root it opened, by that root's URI: the
+-- directories to expand, top down, the entry to put the cursor on, the window, and the
+-- listings of `horizon/listAncestors` once they are there.
+local reveals = {}
+
+-- Finishes a reveal in the root's buffer; defined with `reveal`.
+local resume_reveal
+
+-- Drops what was to finish in a directory buffer that will not show its listing.
+local function forget(uri)
+  came_from[uri] = nil
+  reveals[uri] = nil
 end
 
 -- Sends a request to a Horizon client, starting one if none runs, without waiting for it:
@@ -409,6 +519,10 @@ function M.open_entry()
     return
   end
   if not node.directory then
+    local win = vim.api.nvim_get_current_win()
+    if is_tree_window(win) then
+      enter_file_window(win)
+    end
     vim.cmd.edit(vim.fn.fnameescape(node.uri))
   elseif node.expanded or node.children then
     node.expanded = not node.expanded
@@ -448,6 +562,7 @@ local function show_file(bufnr, _, client, file)
     vim.bo[bufnr].filetype = language_id
   end
   map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the directory")
+  map(bufnr, config.mappings.reveal, M.reveal, "horizon: show the file in the repository's tree")
   vim.lsp.buf_attach_client(bufnr, client.id)
 end
 
@@ -460,20 +575,24 @@ local function show_directory(bufnr, uri, _, result)
   vim.bo[bufnr].filetype = "horizon"
   map(bufnr, config.mappings.open, M.open_entry, "horizon: open the file, or expand the directory")
   map(bufnr, config.mappings.parent, M.open_parent, "horizon: open the parent directory")
+  map(bufnr, config.mappings.reveal, M.reveal, "horizon: show the directory in the repository's tree")
   if #trees[bufnr].nodes == 0 then
+    reveals[uri] = nil
     fail(uri, "Horizon has no indexed files there")
+    return
   end
+  resume_reveal(bufnr)
 end
 
 -- Hands a server's answer for a buffer to `show`, or reports why there is none.
 local function answered(bufnr, uri, client, err, result, show)
   if not vim.api.nvim_buf_is_loaded(bufnr) then
-    came_from[uri] = nil
+    forget(uri)
     return
   end
   vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
   if err or type(result) ~= "table" then
-    came_from[uri] = nil
+    forget(uri)
     fail(uri, err and err.message or "not found in Horizon")
     return
   end
@@ -491,9 +610,16 @@ local function read_remote(bufnr, uri)
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].modifiable = false
+  local revealing = reveals[uri]
+  if revealing and revealing.asking then
+    -- `reveal` asked for every directory above its file, this root among them: it is shown
+    -- from that answer rather than read twice.
+    revealing.deferred = true
+    return
+  end
   local client = horizon_client() or start_detached(bufnr)
   if not client then
-    came_from[uri] = nil
+    forget(uri)
     fail(uri, "the Horizon language server could not be started")
     return
   end
@@ -517,11 +643,11 @@ local function read_remote(bufnr, uri)
   })
   when_initialized(client, function(ready)
     if not vim.api.nvim_buf_is_loaded(bufnr) then
-      came_from[uri] = nil
+      forget(uri)
       return
     end
     if not ready then
-      came_from[uri] = nil
+      forget(uri)
       vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
       fail(uri, "the Horizon language server did not start (its output is in Neovim's LSP log)")
       return
@@ -540,6 +666,177 @@ local function read_remote(bufnr, uri)
       )
     end
   end)
+end
+
+local function find_node(nodes, uri)
+  local wanted = canonical_uri(uri)
+  for _, node in ipairs(nodes or {}) do
+    if canonical_uri(node.uri) == wanted then
+      return node
+    end
+  end
+  return nil
+end
+
+-- The loaded buffer named `uri`, if any.
+local function loaded_buffer(uri)
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.api.nvim_buf_get_name(bufnr) == uri then
+      return bufnr
+    end
+  end
+  return nil
+end
+
+-- Whether a root's tree lacks a listing on the way down `dirs`, which only Horizon can fill
+-- in. A directory missing from a listing it has is not that: no answer would add it.
+local function lacks_listing(tree, dirs)
+  if not tree then
+    return true
+  end
+  local nodes = tree.nodes
+  for _, dir in ipairs(dirs) do
+    local node = find_node(nodes, dir)
+    if not node or not node.directory then
+      return false
+    end
+    if not node.children then
+      return true
+    end
+    nodes = node.children
+  end
+  return false
+end
+
+-- Asks `horizon/listAncestors` for every directory above the reveal's target, in one
+-- request, and goes on with the reveal of `root` once it is answered: in the root's buffer
+-- if it is waiting for the root's own listing (`deferred`), else from its tree.
+local function ask_ancestors(root, wanted)
+  wanted.asking = true
+  M.request("horizon/listAncestors", { uri = wanted.target }, function(err, result)
+    wanted.asking = false
+    if err or type(result) ~= "table" then
+      wanted.error = err and err.message or "not found in Horizon"
+    else
+      wanted.listings = {}
+      for _, listing in ipairs(type(result.directories) == "table" and result.directories or {}) do
+        if type(listing) == "table" and type(listing.uri) == "string" then
+          wanted.listings[canonical_uri(listing.uri)] = listing
+        end
+      end
+    end
+    if reveals[root] ~= wanted then
+      -- Superseded, or gone. A read of the root it was holding back goes to the reveal now
+      -- asking, or is made now.
+      local current = reveals[root]
+      if wanted.deferred and current and current.asking then
+        current.deferred = true
+      elseif wanted.deferred and vim.api.nvim_buf_is_loaded(wanted.bufnr) then
+        read_remote(wanted.bufnr, root)
+      end
+      return
+    end
+    -- Answered at once, before the root was opened, which then goes on with the reveal.
+    if not wanted.bufnr then
+      return
+    end
+    if not wanted.deferred then
+      resume_reveal(wanted.bufnr)
+      return
+    end
+    wanted.deferred = nil
+    local own = wanted.listings and wanted.listings[canonical_uri(root)]
+    if own then
+      answered(wanted.bufnr, root, nil, nil, own, show_directory)
+    else
+      read_remote(wanted.bufnr, root)
+    end
+  end)
+end
+
+-- Finishes `reveal` in the repository root's buffer once it has its tree and every listing
+-- it asked for: expands each directory on the way down, then draws the tree once, with the
+-- cursor on the target, or on the deepest directory reached if the way stopped.
+function resume_reveal(bufnr)
+  local uri = vim.api.nvim_buf_get_name(bufnr)
+  local wanted, tree = reveals[uri], trees[bufnr]
+  if not wanted or not tree or wanted.asking then
+    return
+  end
+  local nodes, reached = tree.nodes, nil
+  local function stop(why)
+    reveals[uri] = nil
+    render(bufnr)
+    put_cursor(bufnr, tree, reached, wanted.win)
+    fail(wanted.target, why)
+  end
+  for _, dir in ipairs(wanted.dirs) do
+    local node = find_node(nodes, dir)
+    if not node or not node.directory then
+      return stop("Horizon has no indexed files at " .. dir)
+    end
+    if not node.children then
+      local listing = wanted.listings and wanted.listings[canonical_uri(dir)]
+      if listing then
+        node.children = nodes_of(listing)
+      elseif not wanted.listings and not wanted.error then
+        -- Listed when the reveal began, collapsed out of the tree since: asked now.
+        return ask_ancestors(uri, wanted)
+      else
+        return stop(wanted.error or ("Horizon has no indexed files at " .. dir))
+      end
+    end
+    node.expanded = true
+    nodes, reached = node.children, node.uri
+  end
+  reveals[uri] = nil
+  local target = find_node(nodes, wanted.target)
+  if target and target.directory and wanted.nodes then
+    target.children, target.expanded = wanted.nodes, true
+  end
+  render(bufnr)
+  put_cursor(bufnr, tree, target and (wanted.focus or wanted.target) or reached, wanted.win)
+end
+
+-- Opens the repository root of the current `horizon://` buffer as a tree, with every
+-- directory down to the buffer's file expanded and the cursor on that file. From a
+-- directory buffer, that directory is shown expanded as it was, the cursor on the same entry.
+-- What the root's tree does not hold yet comes in one `horizon/listAncestors`, sent before
+-- the root opens so that a root not loaded yet is drawn from the same answer.
+function M.reveal()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local uri = vim.api.nvim_buf_get_name(bufnr)
+  if not vim.startswith(uri, SCHEME) then
+    return
+  end
+  -- The directories above `uri`, from the root down; each path segment is its own.
+  local dirs = {}
+  local dir = parent_of(uri)
+  while dir do
+    table.insert(dirs, 1, dir)
+    dir = parent_of(dir)
+  end
+  local root = table.remove(dirs, 1)
+  if not root then
+    return -- the root itself
+  end
+  local tree = trees[bufnr]
+  local focus = tree and tree.rows[vim.api.nvim_win_get_cursor(0)[1]]
+  local wanted = {
+    dirs = dirs,
+    target = uri,
+    -- A copy: this buffer keeps its own tree, to come back to.
+    nodes = tree and vim.deepcopy(tree.nodes) or nil,
+    focus = focus and focus.uri or nil,
+  }
+  local root_buffer = loaded_buffer(root)
+  if lacks_listing(root_buffer and trees[root_buffer], dirs) then
+    ask_ancestors(root, wanted)
+  end
+  open_directory(root, reveals, wanted)
+  wanted.bufnr = vim.api.nvim_get_current_buf()
+  -- Read already, or just now; else `show_directory` or the answer goes on with it.
+  resume_reveal(wanted.bufnr)
 end
 
 -- `horizon/searchText`: `query` in every repository's default branch, into the quickfix
@@ -670,7 +967,7 @@ function M.setup(opts)
     pattern = SCHEME .. "*",
     callback = function(args)
       trees[args.buf] = nil
-      came_from[vim.api.nvim_buf_get_name(args.buf)] = nil
+      forget(vim.api.nvim_buf_get_name(args.buf))
     end,
   })
 end

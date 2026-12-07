@@ -26,6 +26,9 @@ final case class ReadFileResult(text: String, languageId: String)
 /** One line of a directory listing: `uri` opens it, a [[HorizonDirectory]]'s for a directory. */
 final case class DirectoryEntry(uri: String, name: String, isDirectory: Boolean)
 
+/** A directory and what is directly in it, as `horizon/listFiles` lists it. */
+final case class DirectoryListing(uri: String, entries: List[DirectoryEntry])
+
 /** `horizon/searchText` as the editor asked it: repositories as `owner/name`, defaults unfilled. */
 final case class TextSearchRequest(
     query: String,
@@ -130,13 +133,28 @@ final class Navigator private (
     HorizonDirectory.parse(uri) match {
       case None      => IO.pure(None)
       case Some(dir) =>
+        api.tree(dir.repo, dir.commitSha, dir.path).map(_.map(Navigator.entriesOf(dir, _)))
+    }
+
+  /** `horizon/listAncestors`: every directory a file or directory is in, the root first, each
+    * listed as `listFiles` lists it, in one request to Horizon. A directory is not among its
+    * own, and the root is in none. `None` is no such snapshot, or not a `horizon:` URI.
+    */
+  def listAncestors(uri: String): IO[Option[List[DirectoryListing]]] =
+    Navigator.ancestorsOf(uri) match {
+      case None                    => IO.pure(None)
+      case Some(Nil)               => IO.pure(Some(Nil))
+      case Some(dirs @ (dir :: _)) =>
         api
-          .tree(dir.repo, dir.commitSha, dir.path)
-          .map(_.map { entries =>
-            entries
-              .filter(_.path.nonEmpty)
-              .map(Navigator.entryOf(dir, _))
-              .sortBy(entry => (!entry.isDirectory, entry.name))
+          .trees(dir.repo, dir.commitSha, dirs.map(_.path.getOrElse("")))
+          .map(_.map { listings =>
+            val byPath = listings.map(listing => listing.path -> listing.entries).toMap
+            dirs.map(dir =>
+              DirectoryListing(
+                dir.render,
+                Navigator.entriesOf(dir, byPath.getOrElse(dir.path.getOrElse(""), Nil))
+              )
+            )
           })
     }
 
@@ -421,6 +439,31 @@ object Navigator {
     )
 
   def refOf(uri: HorizonUri): DocumentRef = DocumentRef(uri.repo, uri.commitSha, uri.path)
+
+  /** The directories a `horizon:` file or directory is in, the root first. */
+  def ancestorsOf(uri: String): Option[List[HorizonDirectory]] = {
+    val located =
+      HorizonDirectory
+        .parse(uri)
+        .map(dir => (dir.repo, dir.commitSha, dir.path.getOrElse("")))
+        .orElse(HorizonUri.parse(uri).map(file => (file.repo, file.commitSha, file.path)))
+    located.map { (repo, commitSha, path) =>
+      path.split('/').toList.filter(_.nonEmpty) match {
+        case Nil      => Nil
+        case segments =>
+          segments.init.inits.toList.reverse.map(above =>
+            HorizonDirectory(repo, commitSha, Option.when(above.nonEmpty)(above.mkString("/")))
+          )
+      }
+    }
+  }
+
+  /** A directory's entries as `horizon/listFiles` answers them: directories first, by name. */
+  private def entriesOf(dir: HorizonDirectory, entries: List[TreeEntry]): List[DirectoryEntry] =
+    entries
+      .filter(_.path.nonEmpty)
+      .map(entryOf(dir, _))
+      .sortBy(entry => (!entry.isDirectory, entry.name))
 
   private def entryOf(dir: HorizonDirectory, entry: TreeEntry): DirectoryEntry = {
     val name = entry.path.substring(entry.path.lastIndexOf('/') + 1)

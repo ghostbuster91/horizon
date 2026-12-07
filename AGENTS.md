@@ -57,6 +57,12 @@ The browser extension: `sbt browserExtension/packageExtension` lays it out unpac
 not key the link on `scalaJSLinkerConfig`, so after changing that, relink with a fresh
 `Global / localCacheDirectory`.
 
+The Neovim plugin (`editors/nvim`) is Lua, outside sbt, so `sbt test` does not run its
+tests: `editors/nvim/test/run.sh` does, each `*_test.lua` in a clean headless Neovim against
+a fake Horizon server (`test/harness.lua`). Nothing runs them automatically; run them after
+touching the plugin. The devShell names its pinned Neovim by `HORIZON_TEST_NVIM` and keeps it
+off `PATH`, so the `nvim` you edit with is still your own inside the shell.
+
 To run the binary outside sbt, `sbt cli/stage` (sbt-native-packager) gives
 `target/out/jvm/scala-3.9.0/horizon-cli/universal/stage/bin/horizon`. The `Dockerfile`
 (`podman build -t horizon .`) copies that stage's `lib/` onto distroless's Java 21 image
@@ -194,7 +200,10 @@ scip  →  scipIndex  →  occurrenceBlob
   `NullableHover` does. stdout is the protocol, so nothing may print there. Horizon's own
   requests are `horizon/readFile` for a `HorizonUri` and `horizon/listFiles` for a
   `HorizonDirectory`, the same URI ending in a slash (the root's has no path); a file's
-  never ends in one, so each parser refuses the other's. `horizon/searchText` and
+  never ends in one, so each parser refuses the other's. `horizon/listAncestors` takes
+  either and lists every directory above it in one request (`Snapshot.trees`, one SQL
+  statement), which is how an editor shows a file in its repository's tree; an editor
+  must not walk down with one `horizon/listFiles` per directory. `horizon/searchText` and
   `horizon/readFiles` are the `search_text` and `read_files` tools for an editor, answering
   with `horizon:` URIs; a request the editor got wrong is `InvalidParams` (`-32602`). Any
   request still waiting on Horizon after 150 ms reports LSP work-done progress
