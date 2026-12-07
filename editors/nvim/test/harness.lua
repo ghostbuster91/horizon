@@ -116,7 +116,10 @@ return function(tree, files)
   end
 
   h.horizon = require("horizon")
-  h.horizon.setup({ cmd = fake_server, tree = tree })
+  function h.setup(opts)
+    h.horizon.setup(vim.tbl_extend("force", { cmd = fake_server, tree = tree }, opts or {}))
+  end
+  h.setup()
 
   local failures = 0
 

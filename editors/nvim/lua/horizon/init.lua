@@ -7,7 +7,7 @@
 --     filetypes = { "scala", "java" },
 --     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
 --     mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- browsing; false unmaps one
---     tree = { split = "left", width = 40 },  -- "right", or false for the current window
+--     tree = { split = "left", width = 40, icons = true },  -- "right", or false for the current window
 --     progress = true,  -- Horizon's work-done progress as progress messages (Neovim 0.12)
 --   })
 --
@@ -43,7 +43,9 @@ local defaults = {
   },
   -- Where a directory opened from a file shows: a window split off on this side ("left"
   -- or "right"), `width` columns wide, or with `split = false` the current window.
-  tree = { split = "left", width = 40 },
+  -- `icons` shows icons from `mini.icons` or `nvim-web-devicons` when installed; false
+  -- turns them off, or pass a function(entry) returning `icon, hl_group`.
+  tree = { split = "left", width = 40, icons = true },
   -- A request Horizon takes a while over shows as a progress message. False leaves that
   -- to whatever else shows LSP progress (`LspProgress`, `vim.lsp.status()`).
   progress = true,
@@ -147,6 +149,20 @@ local function canonical_uri(uri)
   end, 1))
 end
 
+-- Decodes `%XX` escapes in a URI path segment, leaving NUL bytes untouched.
+local function percent_decode(text)
+  return (text:gsub("%%(%x%x)", function(hex)
+    local byte = tonumber(hex, 16)
+    return byte ~= 0 and string.char(byte) or ("%" .. hex)
+  end))
+end
+
+-- The decoded repository-relative path in a `horizon://` URI, or nil for a repository root.
+local function repo_path(uri)
+  local path = uri:match("^horizon://[^/]+/[^/@]+@[^/]+/(.+)$")
+  return path and percent_decode(path) or nil
+end
+
 -- On Neovim 0.10 `vim.lsp.start` ignores `attach = false` and attaches to the directory
 -- buffer; detach it so tree renders do not send `didChange` and user `on_attach` skips it.
 local function on_attach_detached(client, bufnr)
@@ -223,8 +239,8 @@ end
 -- A directory buffer is a tree: its own entries, and under each directory that was
 -- expanded, that directory's. By buffer: `nodes` are the top entries, `rows` and `cols` the
 -- node and the column of its name on each line as last drawn, `pending` the directories
--- being asked for. A node is `{ uri, label, directory, expanded, children }`; `children`
--- outlive a collapse, so expanding again asks nothing.
+-- being asked for. A node is `{ uri, name, path, label, directory, expanded, children }`;
+-- `children` outlive a collapse, so expanding again asks nothing.
 local trees = {}
 
 local listing = vim.api.nvim_create_namespace("horizon.listing")
@@ -241,14 +257,70 @@ local function nodes_of(result)
       and vim.startswith(entry.uri, SCHEME)
     then
       local directory = entry.isDirectory == true
+      local name = entry.name:gsub("[\r\n]", " ")
+      local path = repo_path(entry.uri)
+      if path and directory then
+        path = path:gsub("/+$", "")
+      end
       nodes[#nodes + 1] = {
         uri = entry.uri,
-        label = entry.name:gsub("[\r\n]", " ") .. (directory and "/" or ""),
+        name = name,
+        path = path,
+        label = name .. (directory and "/" or ""),
         directory = directory,
       }
     end
   end
   return nodes
+end
+
+-- Resolves the icon provider for the tree: a user function if given, else `mini.icons`
+-- (once set up, i.e. `_G.MiniIcons`) or `nvim-web-devicons` when installed, else nil.
+local function resolve_icon_provider()
+  local setting = defaults.tree.icons
+  if type(config.tree) == "table" and config.tree.icons ~= nil then
+    setting = config.tree.icons
+  end
+  if setting == false then
+    return nil
+  end
+  if type(setting) == "function" then
+    return setting
+  end
+  if setting ~= true then
+    return nil
+  end
+  local mini = type(_G.MiniIcons) == "table" and _G.MiniIcons or nil
+  if not mini then
+    local ok, loaded = pcall(require, "mini.icons")
+    if ok and type(_G.MiniIcons) == "table" then
+      mini = type(loaded) == "table" and loaded or _G.MiniIcons
+    end
+  end
+  if mini and type(mini.get) == "function" then
+    return function(entry)
+      local category = entry.directory and "directory" or "file"
+      local ok, icon, hl = pcall(mini.get, category, entry.path or entry.name)
+      if ok and type(icon) == "string" and icon ~= "" then
+        return icon, type(hl) == "string" and hl or nil
+      end
+      return nil
+    end
+  end
+  local ok_dev, devicons = pcall(require, "nvim-web-devicons")
+  if ok_dev and type(devicons) == "table" and type(devicons.get_icon) == "function" then
+    return function(entry)
+      if entry.directory then
+        return nil
+      end
+      local ok, icon, hl = pcall(devicons.get_icon, entry.name, nil, { default = true })
+      if ok and type(icon) == "string" and icon ~= "" then
+        return icon, type(hl) == "string" and hl or nil
+      end
+      return nil
+    end
+  end
+  return nil
 end
 
 -- The line a node is drawn on, by its URI.
@@ -303,12 +375,31 @@ local function render(bufnr)
   tree.rows, tree.cols = rows, cols
   replace_lines(bufnr, lines)
   vim.api.nvim_buf_clear_namespace(bufnr, listing, 0, -1)
+  local icon_of = resolve_icon_provider()
   for row, node in ipairs(rows) do
     if node.directory then
       vim.api.nvim_buf_set_extmark(bufnr, listing, row - 1, 0, {
         end_col = #lines[row],
         hl_group = "Directory",
       })
+    end
+    if icon_of then
+      local ok, icon, hl = pcall(icon_of, {
+        name = node.name,
+        path = node.path,
+        uri = node.uri,
+        directory = node.directory,
+        expanded = node.expanded == true,
+      })
+      local glyph = ok and type(icon) == "string" and icon:gsub("[\r\n]", " "):gsub("%s+$", "") or ""
+      if glyph ~= "" then
+        local chunks = { type(hl) == "string" and hl ~= "" and { glyph, hl } or { glyph }, { " " } }
+        vim.api.nvim_buf_set_extmark(bufnr, listing, row - 1, cols[row], {
+          virt_text = chunks,
+          virt_text_pos = "inline",
+          hl_mode = "combine",
+        })
+      end
     end
   end
   for win, node in pairs(under_cursor) do
@@ -545,20 +636,11 @@ function M.open_entry()
   end
 end
 
--- Decodes `%XX` escapes in a URI path segment, leaving NUL bytes untouched.
-local function percent_decode(text)
-  return (text:gsub("%%(%x%x)", function(hex)
-    local byte = tonumber(hex, 16)
-    return byte ~= 0 and string.char(byte) or ("%" .. hex)
-  end))
-end
-
 -- Detects a `horizon://` buffer's filetype from its path in the repository and its
 -- contents, falling back to the server's `languageId` when Neovim has no match.
 local function set_filetype(bufnr, uri, language_id)
-  local path = uri:match("^horizon://[^/]+/[^/@]+@[^/]+/(.+)$")
   local detected, on_detect = vim.filetype.match({
-    filename = path and percent_decode(path) or uri,
+    filename = repo_path(uri) or uri,
     buf = bufnr,
   })
   if detected then

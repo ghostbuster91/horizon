@@ -13,7 +13,7 @@ Requires Neovim 0.10 or later.
       filetypes = { "scala", "java" },
       on_attach = function(client, bufnr) end,  -- optional, see below
       mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- optional, see below
-      tree = { split = "left", width = 40 },  -- optional, see below
+      tree = { split = "left", width = 40, icons = true },  -- optional, see below
       progress = true,  -- optional, see below
     })
   end }
@@ -68,7 +68,9 @@ Log in once with `horizon login --url https://horizon.example.com`.
   window you came from, beside it. `tree = { split = "right" }` puts it on the right,
   `width` sets its width, and `split = false` opens directories in the current window
   instead. A directory you open yourself (`:e horizon://owner/name@sha/`) stays in its
-  window, as does everything opened from it.
+  window, as does everything opened from it. When `mini.icons` or `nvim-web-devicons` is
+  installed, the tree displays its icons alongside entries (`icons = false` turns them
+  off, or pass a `function(entry)` returning `icon, hl_group`).
 - A `horizon://` buffer gets its language's filetype, for highlighting. If your language
   server attaches by filetype (nvim-metals, nvim-jdtls), have it skip buffers whose name
   starts with `horizon://`: there is no file behind them for it to read.
