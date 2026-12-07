@@ -1,13 +1,37 @@
 package horizon.cli
 
-import cats.effect.std.Console
-import cats.effect.{IO, Ref}
+import java.util.concurrent.ConcurrentLinkedQueue
+
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+
+import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
+import ch.qos.logback.classic.LoggerContext
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import fs2.io.file.{Files, Path}
+import io.circe.Json
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+import io.opentelemetry.context.propagation.ContextPropagators
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.common.CompletableResultCode
+import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.`export`.{SimpleSpanProcessor, SpanExporter}
+import io.opentelemetry.sdk.trace.data.SpanData
+import org.http4s.circe.*
+import org.http4s.client.Client
+import org.http4s.{HttpApp, Method, Response, Status, Uri}
+import org.slf4j.LoggerFactory
+import org.typelevel.ci.CIString
+import org.typelevel.otel4s.oteljava.OtelJava
+import org.typelevel.otel4s.trace.{SpanContext, Tracer}
 import weaver.SimpleIOSuite
 
 import horizon.api.CrossRepoFixture.{Mention, RepoFixture, SourceFile}
 import horizon.api.GqlSnapshotKind
+import horizon.telemetry.LogContext
 
 /** What the artifact indexer tells Horizon about each way a job can end, with Horizon,
   * the Maven repository and scip-java all stood in for.
@@ -116,7 +140,7 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
     for {
       told  <- Ref.of[IO, List[Told]](Nil)
       queue <- Ref.of[IO, List[ArtifactJob]](jobs)
-      taken <- ArtifactIndexer.instance(horizon(told, queue), source, builder, Quiet).drain
+      taken <- ArtifactIndexer.instance(horizon(told, queue), source, builder).drain
       said  <- told.get
     } yield (taken, said)
 
@@ -198,11 +222,229 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
     }
   }
 
-  private object Quiet extends Console[IO] {
-    def readLineWithCharset(charset: java.nio.charset.Charset): IO[String] = IO.pure("")
-    def print[A](a: A)(using cats.Show[A]): IO[Unit]                       = IO.unit
-    def println[A](a: A)(using cats.Show[A]): IO[Unit]                     = IO.unit
-    def error[A](a: A)(using cats.Show[A]): IO[Unit]                       = IO.unit
-    def errorln[A](a: A)(using cats.Show[A]): IO[Unit]                     = IO.unit
+  /** What the indexer measured over one job: each landing, then each build, by label. */
+  private def measured(
+      source: ArtifactSource[IO],
+      builder: ArtifactIndexBuilder[IO]
+  ): IO[(List[String], List[String])] =
+    for {
+      told   <- Ref.of[IO, List[Told]](Nil)
+      queue  <- Ref.of[IO, List[ArtifactJob]](List(job))
+      landed <- Ref.of[IO, List[String]](Nil)
+      builds <- Ref.of[IO, List[String]](Nil)
+      metrics = new ArtifactMetrics {
+                  def job(landing: ArtifactJobLanding, took: FiniteDuration): IO[Unit] =
+                    landed.update(_ :+ landing.label)
+                  def build(outcome: ArtifactBuildOutcome, took: FiniteDuration): IO[Unit] =
+                    builds.update(_ :+ outcome.label)
+                }
+      _ <- ArtifactIndexer
+             .instance(horizon(told, queue), source, builder, metrics = metrics)
+             .drain
+      jobs    <- landed.get
+      scipRun <- builds.get
+    } yield (jobs, scipRun)
+
+  test("every job is measured by how it landed, and scip-java's run by how it ended") {
+    withJars { (sources, binary) =>
+      val published = publishing(Right(fetched(sources, binary)))
+      for {
+        uploaded    <- measured(published, building(indexWith(index)))
+        broken      <- measured(published, building(_ => IO.pure(Left(BuildFailure.Failed("x")))))
+        errored     <- measured(published, building(_ => IO.raiseError(java.io.IOException("x"))))
+        unsupported <- measured(
+                         publishing(Left(FetchFailure.NotPublished("x"))),
+                         building(indexWith(index))
+                       )
+      } yield expect.all(
+        uploaded == (List("uploaded"), List("built")),
+        broken == (List("failed"), List("failed")),
+        errored == (List("retry"), List("error")),
+        unsupported == (List("unsupported"), Nil)
+      )
+    }
+  }
+
+  /** Every span `tracer` ends, kept as the SDK would export it. */
+  private final class Kept extends SpanExporter {
+    private val spans                                                                   = ConcurrentLinkedQueue[SpanData]()
+    def all: IO[List[SpanData]]                                                         = IO(spans.asScala.toList)
+    override def `export`(batch: java.util.Collection[SpanData]): CompletableResultCode = {
+      spans.addAll(batch)
+      CompletableResultCode.ofSuccess()
+    }
+    override def flush(): CompletableResultCode    = CompletableResultCode.ofSuccess()
+    override def shutdown(): CompletableResultCode = CompletableResultCode.ofSuccess()
+  }
+
+  /** The SDK as `HORIZON_OTEL_ENABLED=true` starts it, but exporting into memory. */
+  private val tracing: Resource[IO, (Tracer[IO], Kept)] =
+    Resource.eval(IO(Kept())).flatMap { kept =>
+      OtelJava
+        .resource[IO](
+          IO(
+            OpenTelemetrySdk
+              .builder()
+              .setTracerProvider(
+                SdkTracerProvider
+                  .builder()
+                  .addSpanProcessor(SimpleSpanProcessor.create(kept))
+                  .build()
+              )
+              .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+              .build()
+          )
+        )
+        .evalMap(_.tracerProvider.get("test"))
+        .map(_ -> kept)
+    }
+
+  /** logback, once SLF4J has started: the suite's tests run together, and one that asks
+    * while another is starting SLF4J is handed a stand-in factory.
+    */
+  private def logback: IO[LoggerContext] =
+    IO(LoggerFactory.getILoggerFactory).flatMap {
+      case context: LoggerContext => IO.pure(context)
+      case _                      => IO.sleep(10.millis) *> logback
+    }
+
+  /** The lines the indexer writes while `io` runs. */
+  private def logged[A](io: IO[A]): IO[(A, List[ILoggingEvent])] =
+    Resource
+      .make(logback.map { context =>
+        val logger   = context.getLogger("horizon.cli.ArtifactIndexer")
+        val appender = ListAppender[ILoggingEvent]()
+        appender.setContext(context)
+        appender.start()
+        logger.addAppender(appender)
+        (logger, appender)
+      }) { case (logger, appender) => IO(logger.detachAppender(appender)).void }
+      .use { case (_, appender) => io.map(a => (a, appender.list.asScala.toList)) }
+
+  test("a job is one trace, its stages children of its span, and every line it logs names both") {
+    val traced = job.copy(claimId = "claim-traced")
+    tracing.use { (tracer, kept) =>
+      withJars { (sources, binary) =>
+        for {
+          told     <- Ref.of[IO, List[Told]](Nil)
+          queue    <- Ref.of[IO, List[ArtifactJob]](List(traced))
+          uploadIn <- Ref.of[IO, Option[SpanContext]](None)
+          inner     = horizon(told, queue)
+          api       = new ArtifactIndexerApi[IO] {
+                  def claim: IO[Option[ArtifactJob]]                                       = inner.claim
+                  def upload(job: ArtifactJob, index: Path, commitSha: String): IO[String] =
+                    tracer.currentSpanContext.flatMap(uploadIn.set) *>
+                      inner.upload(job, index, commitSha)
+                  def fail(job: ArtifactJob, o: ArtifactJobOutcome, d: String): IO[Boolean] =
+                    inner.fail(job, o, d)
+                }
+          context    <- LogContext.instance(tracer)
+          (_, lines) <- logged(
+                          ArtifactIndexer
+                            .instance(
+                              api,
+                              publishing(Right(fetched(sources, binary))),
+                              building(indexWith(index)),
+                              context,
+                              tracer
+                            )
+                            .drain
+                        )
+          spans   <- kept.all
+          current <- uploadIn.get
+        } yield {
+          val root     = spans.filter(_.getName == "artifact.index")
+          val trace    = root.map(_.getTraceId)
+          val children = spans.filterNot(_.getName == "artifact.index")
+          val upload   = children.find(_.getName == "upload")
+          val mine     = lines.filter(_.getMDCPropertyMap.get("claim_id") == "claim-traced")
+          val mdc      = mine.map(_.getMDCPropertyMap.asScala.toMap)
+          expect.all(
+            root.size == 1,
+            root.forall(!_.getParentSpanContext.isValid),
+            root.map(_.getAttributes.get(AttributeKey.stringKey("horizon.artifact.outcome"))) ==
+              List("uploaded"),
+            root.map(_.getAttributes.get(AttributeKey.stringKey("horizon.artifact.claim_id"))) ==
+              List("claim-traced"),
+            children.map(_.getName).toSet == Set("claim", "fetch", "build", "fill", "upload"),
+            children.forall(span =>
+              root.map(_.getSpanId) == List(span.getParentSpanId) &&
+                trace == List(span.getTraceId)
+            ),
+            current.map(_.spanIdHex) == upload.map(_.getSpanId),
+            mine.nonEmpty,
+            mdc.forall(fields =>
+              trace == fields.get("trace_id").toList &&
+                fields.get("span_id").nonEmpty &&
+                fields.get("artifact").contains("com.acme:lib:1.0.0")
+            ),
+            mine
+              .filter(_.getFormattedMessage.startsWith("Uploaded"))
+              .map(_.getMDCPropertyMap.get("job_id")) == List("ingest-7")
+          )
+        }
+      }
+    }
+  }
+
+  test(
+    "Horizon's GraphQL requests carry the current span, and the PUT to object storage does not"
+  ) {
+    val traceparent = CIString("traceparent")
+    tracing.use { (tracer, _) =>
+      Files[IO].tempFile.use { index =>
+        for {
+          _    <- fs2.Stream.emit("index").through(Files[IO].writeUtf8(index)).compile.drain
+          seen <- Ref.of[IO, List[(Method, Option[String])]](Nil)
+          app   = HttpApp[IO] { request =>
+                  val answer =
+                    if request.method == Method.PUT then IO.pure(Json.obj())
+                    else
+                      request.as[String].map { body =>
+                        if body.contains("claimArtifactIndex") then
+                          Json.obj("claimArtifactIndex" -> Json.Null)
+                        else if body.contains("createArtifactIndexUpload") then
+                          Json.obj(
+                            "createArtifactIndexUpload" -> Json.obj(
+                              "uploadId"        -> Json.fromString("u-1"),
+                              "presignedPutUrl" -> Json.fromString("http://store.test/put")
+                            )
+                          )
+                        else
+                          Json.obj(
+                            "finalizeArtifactIndexUpload" -> Json.obj(
+                              "ingestJobId" -> Json.fromString("7")
+                            )
+                          )
+                      }
+                  seen.update(
+                    _ :+ (request.method, request.headers.get(traceparent).map(_.head.value))
+                  ) *>
+                    answer.map(data => Response[IO](Status.Ok).withEntity(Json.obj("data" -> data)))
+                }
+          api = ArtifactIndexerApi.instance(
+                  Client.fromHttpApp(app),
+                  Uri.unsafeFromString("http://horizon.test/api/graphql"),
+                  "token",
+                  tracer
+                )
+          claimed <- api.claim
+          span    <-
+            tracer.span("upload").use(span => api.upload(job, index, "c" * 64).as(span.context))
+          sent <- seen.get
+        } yield {
+          val joined = s"00-${span.traceIdHex}-${span.spanIdHex}-${span.traceFlags.toHex}"
+          expect.all(
+            claimed.isEmpty,
+            sent == List(
+              Method.POST -> None,
+              Method.POST -> Some(joined),
+              Method.PUT  -> None,
+              Method.POST -> Some(joined)
+            )
+          )
+        }
+      }
+    }
   }
 }

@@ -24,6 +24,12 @@ object Correlation {
     val Commit: String     = "commit"
     val Attempt: String    = "attempt"
     val Worker: String     = "worker"
+
+    /** The artifact indexer's lease on a job (ADR 0037), new with every attempt. */
+    val ClaimId: String = "claim_id"
+
+    /** A Maven artifact's `group:artifact:version`. */
+    val Artifact: String = "artifact"
   }
 
   private val AcceptedRequestId = "[A-Za-z0-9._:-]{1,128}".r

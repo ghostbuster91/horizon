@@ -2,8 +2,7 @@ package horizon.cli
 
 import scala.concurrent.duration.FiniteDuration
 
-import cats.effect.IO
-import cats.effect.std.Console
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.hashing.{HashAlgorithm, Hashing}
 import fs2.io.file.{Files, Path}
@@ -12,7 +11,15 @@ import io.circe.{Decoder, Json}
 import org.http4s.circe.*
 import org.http4s.client.Client
 import org.http4s.headers.{Accept, Authorization, `Content-Length`}
-import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
+import org.http4s.{AuthScheme, Credentials, Header, Headers, MediaType, Method, Request, Uri}
+import org.typelevel.ci.CIString
+import org.typelevel.otel4s.Attribute
+import org.typelevel.otel4s.metrics.{Histogram, Meter}
+import org.typelevel.otel4s.trace.{Span, StatusCode, Tracer}
+
+import horizon.scip.index.{FillSummary, ScipMetadata, SourceTexts}
+import horizon.telemetry.Correlation.Fields
+import horizon.telemetry.{Log, LogContext}
 
 /** A job the indexer holds (ADR 0037). `claimId` is what it uploads and reports under. */
 final case class ArtifactJob(
@@ -28,6 +35,9 @@ final case class ArtifactJob(
 /** How a job ended when not in an upload, in the API's words. */
 enum ArtifactJobOutcome {
   case RETRY, FAILED, UNSUPPORTED
+
+  /** How the indexer's log lines and metrics name it. */
+  def label: String = toString.toLowerCase(java.util.Locale.ROOT)
 }
 
 /** Horizon, as an artifact indexer talks to it: nothing but the four fields its token
@@ -72,7 +82,16 @@ object ArtifactIndexerApi {
   private val Fail: String =
     "mutation ($input: ArtifactIndexFailureInput!) { failArtifactIndex(input: $input) }"
 
-  def instance(client: Client[IO], endpoint: Uri, token: String): ArtifactIndexerApi[IO] =
+  /** Each GraphQL request carries the current span of `tracer` as a W3C `traceparent`, so
+    * that the API's span for it joins the indexer's job (ADR 0032). The presigned PUT does
+    * not: it goes to object storage, which has no part in the trace and signed none of it.
+    */
+  def instance(
+      client: Client[IO],
+      endpoint: Uri,
+      token: String,
+      tracer: Tracer[IO] = Tracer.noop[IO]
+  ): ArtifactIndexerApi[IO] =
     new ArtifactIndexerApi[IO] {
 
       def claim: IO[Option[ArtifactJob]] =
@@ -135,45 +154,126 @@ object ArtifactIndexerApi {
           }
 
       private def post[A: Decoder](query: String, variables: Json, field: String): IO[A] =
-        client
-          .run(
-            Request[IO](
-              method = Method.POST,
-              uri = endpoint,
-              headers = Headers(
-                Authorization(Credentials.Token(AuthScheme.Bearer, token)),
-                Accept(MediaType.application.json)
-              )
-            ).withEntity(Json.obj("query" -> query.asJson, "variables" -> variables))
-          )
-          .use { response =>
-            if !response.status.isSuccess then
-              response.bodyText.compile.string.flatMap(body =>
-                IO.raiseError(
-                  CliException(s"Horizon answered ${response.status.code}: ${body.take(300)}")
-                )
-              )
-            else
-              response.asJson.flatMap { json =>
-                val errors = json.hcursor
-                  .downField("errors")
-                  .as[List[Json]]
-                  .getOrElse(Nil)
-                  .flatMap(_.hcursor.get[String]("message").toOption)
-                if errors.nonEmpty then IO.raiseError(CliException(errors.mkString("; ")))
-                else
-                  IO.fromEither(
-                    json.hcursor
-                      .downField("data")
-                      .downField(field)
-                      .as[A]
-                      .leftMap(error =>
-                        CliException(s"unexpected answer for $field: ${error.getMessage}")
-                      )
+        tracer.propagate(Map.empty[String, String]).flatMap { trace =>
+          client
+            .run(
+              Request[IO](
+                method = Method.POST,
+                uri = endpoint,
+                headers = Headers(
+                  Authorization(Credentials.Token(AuthScheme.Bearer, token)),
+                  Accept(MediaType.application.json)
+                ).put(trace.toList.map((name, value) => Header.Raw(CIString(name), value)))
+              ).withEntity(Json.obj("query" -> query.asJson, "variables" -> variables))
+            )
+            .use { response =>
+              if !response.status.isSuccess then
+                response.bodyText.compile.string.flatMap(body =>
+                  IO.raiseError(
+                    CliException(s"Horizon answered ${response.status.code}: ${body.take(300)}")
                   )
-              }
-          }
+                )
+              else
+                response.asJson.flatMap { json =>
+                  val errors = json.hcursor
+                    .downField("errors")
+                    .as[List[Json]]
+                    .getOrElse(Nil)
+                    .flatMap(_.hcursor.get[String]("message").toOption)
+                  if errors.nonEmpty then IO.raiseError(CliException(errors.mkString("; ")))
+                  else
+                    IO.fromEither(
+                      json.hcursor
+                        .downField("data")
+                        .downField(field)
+                        .as[A]
+                        .leftMap(error =>
+                          CliException(s"unexpected answer for $field: ${error.getMessage}")
+                        )
+                    )
+                }
+            }
+        }
     }
+}
+
+/** How one claimed job landed: uploaded as an ingest job, or reported to Horizon with an
+  * outcome. What the indexer logs and measures it by (ADR 0032).
+  */
+enum ArtifactJobLanding(val label: String) {
+  case Uploaded(ingestJobId: String) extends ArtifactJobLanding("uploaded")
+  case Reported(outcome: ArtifactJobOutcome, detail: String)
+      extends ArtifactJobLanding(outcome.label)
+}
+
+/** How scip-java's run over one artifact ended: `Errored` when it did not get as far as an
+  * answer (a timeout, a missing file), which the job then retries.
+  */
+enum ArtifactBuildOutcome(val label: String) {
+  case Built       extends ArtifactBuildOutcome("built")
+  case Unsupported extends ArtifactBuildOutcome("unsupported")
+  case Failed      extends ArtifactBuildOutcome("failed")
+  case Errored     extends ArtifactBuildOutcome("error")
+}
+
+object ArtifactBuildOutcome {
+  def of(result: Either[Throwable, Either[BuildFailure, BuiltIndex]]): ArtifactBuildOutcome =
+    result match {
+      case Right(Right(_))                          => Built
+      case Right(Left(BuildFailure.Unsupported(_))) => Unsupported
+      case Right(Left(BuildFailure.Failed(_)))      => Failed
+      case Left(_)                                  => Errored
+    }
+}
+
+/** The indexer's instruments (ADR 0032): how long a job takes, by how it landed, and how
+  * long scip-java takes, which is most of it. Made once per process, since an instrument is
+  * looked up by name each time it is created.
+  */
+trait ArtifactMetrics {
+  def job(landing: ArtifactJobLanding, took: FiniteDuration): IO[Unit]
+  def build(outcome: ArtifactBuildOutcome, took: FiniteDuration): IO[Unit]
+}
+
+object ArtifactMetrics {
+
+  val noop: ArtifactMetrics = new ArtifactMetrics {
+    override def job(landing: ArtifactJobLanding, took: FiniteDuration): IO[Unit]     = IO.unit
+    override def build(outcome: ArtifactBuildOutcome, took: FiniteDuration): IO[Unit] = IO.unit
+  }
+
+  def instance(meter: Meter[IO]): IO[ArtifactMetrics] =
+    (
+      meter
+        .histogram[Double]("horizon.artifact.job.duration")
+        .withUnit("s")
+        .withDescription("Time from claiming an artifact indexing job to landing it.")
+        .create,
+      meter
+        .histogram[Double]("horizon.artifact.build.duration")
+        .withUnit("s")
+        .withDescription("Time scip-java takes to index one artifact.")
+        .create
+    ).mapN(Instance(_, _))
+
+  private def seconds(took: FiniteDuration): Double = took.toNanos.toDouble / 1e9
+
+  private final class Instance private[ArtifactMetrics] (
+      jobs: Histogram[IO, Double],
+      builds: Histogram[IO, Double]
+  ) extends ArtifactMetrics {
+
+    override def job(landing: ArtifactJobLanding, took: FiniteDuration): IO[Unit] =
+      jobs.record(seconds(took), Attribute("horizon.artifact.outcome", landing.label))
+
+    override def build(outcome: ArtifactBuildOutcome, took: FiniteDuration): IO[Unit] =
+      builds.record(seconds(took), Attribute("horizon.artifact.build.outcome", outcome.label))
+  }
+
+  private object Instance {
+    def apply(jobs: Histogram[IO, Double], builds: Histogram[IO, Double]): Instance =
+      new Instance(jobs, builds)
+  }
 }
 
 /** `horizon indexer` (ADR 0037): takes the versions of approved libraries off Horizon's
@@ -181,21 +281,28 @@ object ArtifactIndexerApi {
   *
   * It holds no state between jobs and none of Horizon's: a second indexer beside it, or
   * this one restarted in the middle of a job, changes nothing but how long the job takes.
+  *
+  * Each claimed job is one root span of `tracer`, `artifact.index`, with a child per stage
+  * (`claim`, `fetch`, `build`, `fill`, `upload`, `fail`); the API's own span for each
+  * request the job makes is a child of the stage that made it. Every line logged while it
+  * runs carries its `claim_id`, `artifact` and `attempt`, and when it lands one summary
+  * line is logged and `metrics` recorded (ADR 0032).
   */
 final class ArtifactIndexer private (
     api: ArtifactIndexerApi[IO],
     source: ArtifactSource[IO],
     builder: ArtifactIndexBuilder[IO],
-    console: Console[IO]
+    context: LogContext,
+    tracer: Tracer[IO],
+    metrics: ArtifactMetrics
 ) {
+
+  private val log: Log[IO] = Log.instance[IO]("horizon.cli.ArtifactIndexer", context.current)
 
   /** Works until the queue is empty. Returns how many jobs it took. */
   def drain: IO[Int] = {
     def loop(taken: Int): IO[Int] =
-      api.claim.flatMap {
-        case None      => IO.pure(taken)
-        case Some(job) => handle(job) *> loop(taken + 1)
-      }
+      next.flatMap(claimed => if claimed then loop(taken + 1) else IO.pure(taken))
     loop(0)
   }
 
@@ -205,49 +312,122 @@ final class ArtifactIndexer private (
       .handleErrorWith(error =>
         // Horizon is away, or the token stopped working. Neither is a job's fault, and
         // both may pass.
-        console.errorln(s"could not ask for work: ${error.getMessage}")
+        log.warn(s"Could not ask for work: ${ArtifactIndexer.describe(error)}")
       )
       .productR(IO.sleep(interval))
       .foreverM
 
+  /** Asks for one job and runs it. `true` iff there was one.
+    *
+    * The claim is asked outside any span: most claims find nothing, and a trace per poll
+    * would bury the jobs. Once one is claimed, its span and its `claim` child are started
+    * back at the moment it was asked for, so the trace still covers it whole. The claim's
+    * request is therefore the one the API sees without a `traceparent`.
+    */
+  private def next: IO[Boolean] =
+    for {
+      asked   <- IO.realTime
+      claimed <- api.claim
+      got     <- IO.realTime
+      _       <- claimed.traverse_(handle(_, asked, got))
+    } yield claimed.isDefined
+
   /** One job, to an upload or to a reason. Whatever goes wrong that is not the artifact's
     * doing is reported as worth another try, so the job is not lost with this attempt.
     */
-  private def handle(job: ArtifactJob): IO[Unit] = {
-    val name = job.coordinates.render
-    console.println(s"indexing $name (attempt ${job.attempt})") *>
-      index(job)
-        .handleError(error => Left(ArtifactJobOutcome.RETRY -> error.toString.take(2000)))
-        .flatMap {
-          case Right(ingestJob) =>
-            console.println(s"uploaded $name as ingest job $ingestJob")
-          case Left((outcome, detail)) =>
-            console.errorln(
-              s"$name: ${outcome.toString.toLowerCase}: ${detail.linesIterator.take(1).mkString}"
-            ) *>
-              api
-                .fail(job, outcome, detail)
-                .void
-                .handleErrorWith(error =>
-                  // The lease will run out and the job go back to the queue by itself.
-                  console.errorln(s"could not report $name: ${error.getMessage}")
-                )
+  private def handle(job: ArtifactJob, asked: FiniteDuration, got: FiniteDuration): IO[Unit] =
+    tracer
+      .spanBuilder("artifact.index")
+      .root
+      .withStartTimestamp(asked)
+      .addAttributes(ArtifactIndexer.jobAttributes(job))
+      .build
+      .use { span =>
+        context.scoped(ArtifactIndexer.jobFields(job)) {
+          for {
+            started <- IO.monotonic
+            claim   <- tracer.spanBuilder("claim").withStartTimestamp(asked).build.startUnmanaged
+            _       <- claim.end(got)
+            _       <- log.info(s"Indexing ${job.coordinates.render} (attempt ${job.attempt})")
+            landing <- index(job).handleErrorWith(error =>
+                         span
+                           .recordException(error)
+                           .as(
+                             ArtifactJobLanding
+                               .Reported(ArtifactJobOutcome.RETRY, error.toString.take(2000))
+                           )
+                       )
+            _ <- landing match {
+                   case ArtifactJobLanding.Reported(outcome, detail) =>
+                     report(job, outcome, detail)
+                   case ArtifactJobLanding.Uploaded(_) => IO.unit
+                 }
+            took <- IO.monotonic.map(_ - started)
+            _    <- land(job, span, landing, took)
+          } yield ()
         }
+      }
+
+  /** Tells Horizon how the job ended. When that cannot be said, the lease runs out and the
+    * job goes back to the queue by itself.
+    */
+  private def report(job: ArtifactJob, outcome: ArtifactJobOutcome, detail: String): IO[Unit] =
+    tracer
+      .span("fail", Attribute("horizon.artifact.outcome", outcome.label))
+      .surround(api.fail(job, outcome, detail))
+      .flatMap(held =>
+        log
+          .warn(s"The claim on ${job.coordinates.render} was no longer this indexer's")
+          .unlessA(held)
+      )
+      .handleErrorWith(error =>
+        log.warn(s"Could not report ${job.coordinates.render}: ${ArtifactIndexer.describe(error)}")
+      )
+
+  /** The job's one summary line, and its measurements. */
+  private def land(
+      job: ArtifactJob,
+      span: Span[IO],
+      landing: ArtifactJobLanding,
+      took: FiniteDuration
+  ): IO[Unit] = {
+    val name  = job.coordinates.render
+    val after = s"after ${took.toMillis} ms"
+    val said  = landing match {
+      case ArtifactJobLanding.Uploaded(ingestJob) =>
+        // `job_id` is the ingest job's, as in the worker's lines about it, so a query for
+        // one also finds the artifact job that made it.
+        span.addAttribute(Attribute("horizon.artifact.ingest_job_id", ingestJob)) *>
+          log
+            .withFields(Map(Fields.JobId -> ingestJob))
+            .info(s"Uploaded $name as ingest job $ingestJob $after")
+      case ArtifactJobLanding.Reported(outcome, detail) =>
+        val first = detail.linesIterator.nextOption().getOrElse("")
+        span
+          .setStatus(StatusCode.Error, first)
+          .unlessA(outcome == ArtifactJobOutcome.UNSUPPORTED) *>
+          log.warn(s"$name ${outcome.label} $after: $first")
+    }
+    span.addAttribute(Attribute("horizon.artifact.outcome", landing.label)) *>
+      said *>
+      metrics.job(landing, took)
   }
 
-  private def index(job: ArtifactJob): IO[Either[(ArtifactJobOutcome, String), String]] =
-    source.fetch(job.coordinates).flatMap {
+  private def index(job: ArtifactJob): IO[ArtifactJobLanding] = {
+    def reported(outcome: ArtifactJobOutcome, detail: String): IO[ArtifactJobLanding] =
+      IO.pure(ArtifactJobLanding.Reported(outcome, detail))
+    tracer.span("fetch").surround(source.fetch(job.coordinates)).flatMap {
       case Left(FetchFailure.NotPublished(detail)) =>
-        IO.pure(Left(ArtifactJobOutcome.UNSUPPORTED -> detail))
+        reported(ArtifactJobOutcome.UNSUPPORTED, detail)
       case Left(FetchFailure.Unreachable(detail)) =>
-        IO.pure(Left(ArtifactJobOutcome.RETRY -> detail))
+        reported(ArtifactJobOutcome.RETRY, detail)
       case Right(fetched) =>
         Files[IO].tempDirectory(None, "horizon-artifact-", None).use { work =>
-          builder.build(fetched, work).flatMap {
+          build(fetched, work).flatMap {
             case Left(BuildFailure.Unsupported(detail)) =>
-              IO.pure(Left(ArtifactJobOutcome.UNSUPPORTED -> detail))
+              reported(ArtifactJobOutcome.UNSUPPORTED, detail)
             case Left(BuildFailure.Failed(detail)) =>
-              IO.pure(Left(ArtifactJobOutcome.FAILED -> detail))
+              reported(ArtifactJobOutcome.FAILED, detail)
             case Right(built) =>
               for {
                 // A published artifact has no commit. Hashing the version together with both
@@ -257,39 +437,94 @@ final class ArtifactIndexer private (
                 commit <-
                   ArtifactIndexer.commitSha(job.version, fetched.sources, fetched.binary.jar)
                 sources <- CheckoutSources.directory(built.sourceRoot)
-                outcome <-
-                  IndexFill
-                    .filled(built.index, sources)
-                    .use { (filled, summary) =>
-                      if summary.documents == 0 then
-                        IO.pure(
-                          Left(
-                            ArtifactJobOutcome.FAILED ->
-                              "scip-java produced an index with no documents"
-                          )
-                        )
-                      else
-                        IndexFill
-                          .describe(summary)
-                          .traverse_(line => console.errorln(s"${job.coordinates.render}: $line"))
-                          .whenA(summary.missing.nonEmpty || summary.refused.nonEmpty) *>
-                          api.upload(job, filled, commit).map(Right(_))
-                    }
-              } yield outcome
+                landing <-
+                  fill(built.index, sources).use { (filled, summary) =>
+                    if summary.documents == 0 then
+                      reported(
+                        ArtifactJobOutcome.FAILED,
+                        "scip-java produced an index with no documents"
+                      )
+                    else
+                      IndexFill
+                        .describe(summary)
+                        .traverse_(line => log.warn(line.trim))
+                        .whenA(summary.missing.nonEmpty || summary.refused.nonEmpty) *>
+                        tracer
+                          .span("upload")
+                          .surround(api.upload(job, filled, commit))
+                          .map(ArtifactJobLanding.Uploaded(_))
+                  }
+              } yield landing
           }
         }
     }
+  }
+
+  /** scip-java's run, timed whether it answers or fails. */
+  private def build(fetched: FetchedArtifact, work: Path): IO[Either[BuildFailure, BuiltIndex]] =
+    tracer.span("build").use { span =>
+      builder.build(fetched, work).attempt.timed.flatMap { (took, result) =>
+        val outcome = ArtifactBuildOutcome.of(result)
+        span.addAttribute(Attribute("horizon.artifact.build.outcome", outcome.label)) *>
+          metrics.build(outcome, took) *>
+          IO.fromEither(result)
+      }
+    }
+
+  /** [[IndexFill.filled]], its span covering the fill alone and not the upload that uses
+    * the filled index.
+    */
+  private def fill(
+      index: Path,
+      sources: ScipMetadata => IO[SourceTexts[IO]]
+  ): Resource[IO, (Path, FillSummary)] =
+    Resource
+      .make(
+        tracer.span("fill").use { span =>
+          IndexFill.filled(index, sources).allocated.flatTap { case ((_, summary), _) =>
+            span.addAttributes(
+              Attribute("horizon.artifact.documents", summary.documents.toLong),
+              Attribute("horizon.artifact.missing_source_text", summary.missing.size.toLong)
+            )
+          }
+        }
+      )((_, release) => release)
+      .map((filled, _) => filled)
 }
 
 object ArtifactIndexer {
 
+  /** `context`, `tracer` and `metrics` are the role's own (ADR 0032); a test that looks at
+    * none of them leaves them out.
+    */
   def instance(
       api: ArtifactIndexerApi[IO],
       source: ArtifactSource[IO],
       builder: ArtifactIndexBuilder[IO],
-      console: Console[IO] = Console[IO]
+      context: LogContext = LogContext.detached,
+      tracer: Tracer[IO] = Tracer.noop[IO],
+      metrics: ArtifactMetrics = ArtifactMetrics.noop
   ): ArtifactIndexer =
-    new ArtifactIndexer(api, source, builder, console)
+    new ArtifactIndexer(api, source, builder, context, tracer, metrics)
+
+  private def jobFields(job: ArtifactJob): Map[String, String] =
+    Map(
+      Fields.ClaimId  -> job.claimId,
+      Fields.Artifact -> job.coordinates.render,
+      Fields.Attempt  -> job.attempt.toString
+    )
+
+  private def jobAttributes(job: ArtifactJob): List[Attribute[?]] =
+    List(
+      Attribute("horizon.artifact.claim_id", job.claimId),
+      Attribute("horizon.artifact.group_id", job.groupId),
+      Attribute("horizon.artifact.artifact_id", job.artifactId),
+      Attribute("horizon.artifact.version", job.version),
+      Attribute("horizon.artifact.attempt", job.attempt.toLong)
+    )
+
+  private def describe(error: Throwable): String =
+    Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.getClass.getName)
 
   /** Deterministic 64-char SHA-256 over the version and both jars. */
   private[cli] def commitSha(version: String, sources: Option[Path], binary: Path): IO[String] = {

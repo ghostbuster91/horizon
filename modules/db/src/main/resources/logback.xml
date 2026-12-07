@@ -6,7 +6,8 @@
        report at every start.
 
        Each line's MDC is its context (ADR 0032): `request_id`, `trace_id` and `span_id`
-       for a request, `job_id`, `upload_id`, `repo`, `commit` for an ingest job. -->
+       for a request, `job_id`, `upload_id`, `repo`, `commit` for an ingest job, `claim_id`,
+       `artifact`, `attempt` for an artifact indexer's job. -->
   <include resource="logback-${HORIZON_LOG_FORMAT:-text}.xml"/>
 
   <logger name="horizon" level="${HORIZON_LOG_LEVEL:-INFO}"/>

@@ -12,6 +12,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import horizon.api.http.GraphQLRoutes
 import horizon.client.Credentials
 import horizon.db.Sessions
+import horizon.telemetry.{LogContext, Telemetry}
 
 /** Unified binary entrypoint (spec §4, §5, §6):
   *
@@ -279,19 +280,32 @@ object Main
 
   /** The artifact indexer role (ADR 0037). It finds scip-java and a JDK before it asks for
     * work, so that one that cannot index says so here and takes no job.
+    *
+    * Traced and measured like the other two roles (ADR 0032): `HORIZON_OTEL_ENABLED=true`
+    * starts the SDK, which is released after the HTTP client, so that the last job's spans
+    * are exported before the process exits.
     */
   private def runIndexer(options: IndexerOptions): IO[ExitCode] =
-    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
+    (
+      Telemetry.fromEnv("horizon-indexer"),
+      EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build
+    ).tupled.use { (telemetry, httpClient) =>
       for {
-        tools  <- ArtifactIndexBuilder.locate(options.scipJava, options.scipJavaLib, sys.env)
-        indexer = ArtifactIndexer.instance(
+        tools   <- ArtifactIndexBuilder.locate(options.scipJava, options.scipJavaLib, sys.env)
+        context <- LogContext.instance(telemetry.tracer)
+        metrics <- ArtifactMetrics.instance(telemetry.meter)
+        indexer  = ArtifactIndexer.instance(
                     ArtifactIndexerApi.instance(
                       httpClient,
                       UploadClient.graphqlEndpoint(options.url),
-                      options.token
+                      options.token,
+                      telemetry.tracer
                     ),
                     ArtifactSource.coursier(options.repositories.toList),
-                    ArtifactIndexBuilder.instance(tools, options.buildTimeout)
+                    ArtifactIndexBuilder.instance(tools, options.buildTimeout),
+                    context,
+                    telemetry.tracer,
+                    metrics
                   )
         _ <- Console[IO].println(
                s"artifact indexer: scip-java at ${tools.scipJava}, JDK at ${tools.javaHome}, " +

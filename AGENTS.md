@@ -129,8 +129,8 @@ scip  →  scipIndex  →  occurrenceBlob
   coordinates, the two hash keys (`symbol_hash`, `symbol_key`). Dependency-free on
   purpose: ingest, the API, and future tooling all share it without dragging in a
   database or protobuf runtime.
-- **`telemetry`** — what both server roles log and trace with (ADR 0032). `LogContext` is
-  a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
+- **`telemetry`** — what the `api`, `worker` and `indexer` roles log and trace with (ADR
+  0032). `LogContext` is a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
   into SLF4J's MDC for the one call that writes a line: never set the MDC any other way,
   since a fiber changes threads. `Telemetry` is otel4s's `Tracer` and `Meter`, no-op unless
   `HORIZON_OTEL_ENABLED=true`, and also handed to Skunk (`Sessions.pooled`), so statements
@@ -244,7 +244,8 @@ scip  →  scipIndex  →  occurrenceBlob
   `ArtifactIndexer` claims a job, `ArtifactSource` fetches the artifact with Coursier from
   exactly the repositories it was given, `ArtifactIndexBuilder` runs scip-java (`javac` over
   the sources jar, or its TASTy reader over a Scala 3 binary jar), and the index goes up
-  under the claim. scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`),
+  under the claim. Each job is one trace (`artifact.index`, a child span per stage), and
+  its GraphQL requests carry a `traceparent` the API joins (ADR 0032). scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`),
   not in the devShell: the suites stand in for both, and a real run needs a real scip-java.
 
 ### Storage model (Postgres + S3, no graph DB)

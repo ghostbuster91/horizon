@@ -605,8 +605,8 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_URL` | `upload`, `indexed`, `indexer`, `login`, `logout`, `lsp`, `mcp` | stands in for `--url` |
 | `HORIZON_INDEXER_TOKEN`, `JAVA_HOME` | `indexer` | required: the token from `horizon token issue --artifacts`, and a JDK (for `javac`). `scip-java` is found on `PATH`, or named with `--scip-java` |
 | `HORIZON_LOG_LEVEL` | all | `INFO` |
-| `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, and an ingest job's `job_id`, `upload_id`, `repo` and `commit` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
-| `HORIZON_OTEL_ENABLED` | `api`, `worker` | `false`. `true` sends traces and metrics through the OpenTelemetry SDK, configured by the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, ...). It exports OTLP over `http/protobuf`, the only protocol it ships a sender for. The service name is `horizon-api` or `horizon-worker` unless `OTEL_SERVICE_NAME` says otherwise |
+| `HORIZON_LOG_FORMAT` | all | `text`; `json` for one JSON object per line. Either way a request's lines carry `request_id`, `trace_id` and `span_id`, an ingest job's `job_id`, `upload_id`, `repo` and `commit`, and an artifact job's `claim_id`, `artifact` and `attempt` ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
+| `HORIZON_OTEL_ENABLED` | `api`, `worker`, `indexer` | `false`. `true` sends traces and metrics through the OpenTelemetry SDK, configured by the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, ...). It exports OTLP over `http/protobuf`, the only protocol it ships a sender for. The service name is `horizon-api`, `horizon-worker` or `horizon-indexer` unless `OTEL_SERVICE_NAME` says otherwise |
 
 ### Actions OIDC
 
@@ -812,7 +812,7 @@ to the occurrences ([ADR 0014](docs/adr/0014-source-text-from-upload.md)).
 | Module | What it is |
 |---|---|
 | `modules/scip` | The SCIP wire vocabulary: symbol parsing, descriptors, package coordinates, and `symbol_hash` / `symbol_key` ([spec §2](docs/spec.md#2-domain-model)) |
-| `modules/telemetry` | What both roles log and trace with: the per-request and per-job log context copied into the MDC, request ids, and otel4s backed by the OpenTelemetry SDK when enabled ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
+| `modules/telemetry` | What the api, worker and indexer roles log and trace with: the per-request and per-job log context copied into the MDC, request ids, and otel4s backed by the OpenTelemetry SDK when enabled ([ADR 0032](docs/adr/0032-logging-context-and-telemetry.md)) |
 | `modules/scip-index` | Streaming reader for an aggregated `index.scip`, one document at a time, never the whole file *(notes §1, §6)* |
 | `modules/db` | Flyway schema migrations, surrogate IDs, Skunk codecs, and session plumbing ([spec §3](docs/spec.md#3-storage)) |
 | `modules/occurrence-blob` | The stored format for a file's occurrences: per-document symbol dictionary, delta-encoded ranges, zstd *(spec §3)* |
