@@ -102,13 +102,15 @@ lazy val scip = (project in file("modules/scip"))
 // the binding (logback) is the binary's choice, made in `db`.
 lazy val otel4sVersion        = "0.16.0"
 lazy val openTelemetryVersion = "1.61.0"
+lazy val otel4sTestkit        = "org.typelevel" %% "otel4s-oteljava-testkit" % otel4sVersion % Test
 
 lazy val telemetry = (project in file("modules/telemetry"))
   .settings(
     name := "horizon-telemetry",
     libraryDependencies ++= Seq(
-      "org.typelevel" %% "cats-effect"     % catsEffectVersion,
-      "org.typelevel" %% "otel4s-oteljava" % otel4sVersion,
+      "org.typelevel" %% "cats-effect"                    % catsEffectVersion,
+      "org.typelevel" %% "otel4s-oteljava"                % otel4sVersion,
+      "org.typelevel" %% "otel4s-instrumentation-metrics" % otel4sVersion,
       // OTLP export over the JDK's own HTTP client, not the default OkHttp sender, which
       // would bring OkHttp, Okio and the Kotlin standard library along for one POST.
       ("io.opentelemetry" % "opentelemetry-exporter-otlp" % openTelemetryVersion)
@@ -117,6 +119,7 @@ lazy val telemetry = (project in file("modules/telemetry"))
       "org.slf4j"        % "slf4j-api"                         % "2.0.17",
       scodecBits,
       logback % Test,
+      otel4sTestkit,
       weaver
     )
   )
@@ -278,6 +281,7 @@ lazy val ingest = (project in file("modules/ingest"))
       ciris,
       logback,
       scodecBits,
+      otel4sTestkit,
       weaver
     )
   )

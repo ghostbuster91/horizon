@@ -29,11 +29,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796319162,
-        "narHash": "sha256-o5/2PmBP4KeMjUwYftVafbb1Omy5BQNl1qB8pK4KMGI=",
+        "lastModified": 1796664948,
+        "narHash": "sha256-z8b1jjyJgN/0s2lSVw7HNSxPGfqPft98HWySdi73sJk=",
         "owner": "ghostbuster91",
         "repo": "scala-cli-nix",
-        "rev": "e73e1f8dd7fa670204f87aef2570b19d2fd969fd",
+        "rev": "190c8d193ca814986c210f6cddf21ef7d7b8dbec",
         "type": "github"
       },
       "original": {

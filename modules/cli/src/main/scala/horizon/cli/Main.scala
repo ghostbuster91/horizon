@@ -44,8 +44,14 @@ object Main
     }
 
   private def runCommand(command: CliCommand): IO[ExitCode] = command match {
-    case CliCommand.Api                                  => horizon.api.Main.serve
-    case CliCommand.Worker                               => horizon.ingest.Main.run(Nil)
+    case CliCommand.Api =>
+      Telemetry
+        .fromEnv("horizon-api", Option(runtime).map(_.metrics))
+        .use(horizon.api.Main.serveWith)
+    case CliCommand.Worker =>
+      Telemetry
+        .fromEnv("horizon-worker", Option(runtime).map(_.metrics))
+        .use(horizon.ingest.Main.runWith)
     case CliCommand.Upload(options)                      => runUpload(options)
     case CliCommand.Indexed(options)                     => runIndexed(options)
     case CliCommand.RegisterRepo(opts)                   => runRegisterRepo(opts)
@@ -287,7 +293,7 @@ object Main
     */
   private def runIndexer(options: IndexerOptions): IO[ExitCode] =
     (
-      Telemetry.fromEnv("horizon-indexer"),
+      Telemetry.fromEnv("horizon-indexer", Option(runtime).map(_.metrics)),
       EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build
     ).tupled.use { (telemetry, httpClient) =>
       for {

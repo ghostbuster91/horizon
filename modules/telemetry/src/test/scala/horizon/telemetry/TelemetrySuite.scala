@@ -1,5 +1,6 @@
 package horizon.telemetry
 
+import cats.effect.unsafe.IORuntime
 import weaver.SimpleIOSuite
 
 object TelemetrySuite extends SimpleIOSuite {
@@ -10,7 +11,7 @@ object TelemetrySuite extends SimpleIOSuite {
   // default protocol, gRPC, failed exactly that way.
   test("the OpenTelemetry SDK starts and stops with Horizon's defaults") {
     Telemetry
-      .sdk("horizon-test")
+      .sdk("horizon-test", Some(IORuntime.global.metrics))
       .use(telemetry =>
         telemetry.tracer.span("probe").surround(telemetry.tracer.currentSpanContext)
       )

@@ -37,7 +37,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0029](0029-sync-repository-uploads-for-its-organization.md) | A sync repository uploads for the rest of its organization | Accepted |
 | [0030](0030-skipping-an-upload-whose-snapshot-is-there.md) | An uploader may ask whether its upload's snapshot is already there | Accepted |
 | [0031](0031-ranges-that-describe-no-text.md) | scalac's backwards ranges are decoded; any other range that describes no text is dropped and recorded | Accepted |
-| [0032](0032-logging-context-and-telemetry.md) | Log lines carry their request's or job's context, and telemetry goes through otel4s | Accepted |
+| [0032](0032-logging-context-and-telemetry.md) | Log lines carry their request's or job's context, and telemetry goes through otel4s | Accepted (extended with JVM, Cats Effect, and DB size metrics by 0040) |
 | [0033](0033-every-tracked-file-stored-once-per-content.md) | Every tracked file is uploaded, and a repository's texts are stored once per content | Accepted |
 | [0034](0034-client-startup-from-a-build-time-cds-archive.md) | The client commands start from a class-data-sharing archive made at build time | Accepted |
 | [0035](0035-browser-extension-for-ghe-file-views.md) | A browser extension makes GHE's file view navigable | Accepted |
@@ -45,6 +45,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0037](0037-maven-artifacts-indexed-from-what-they-published.md) | A library from a Maven repository is indexed from what it published | Accepted |
 | [0038](0038-a-release-keeps-what-a-branch-head-keeps.md) | A release keeps its occurrences and postings | Accepted |
 | [0039](0039-cross-repo-text-search.md) | Cross-repository text search over `source_text` with Postgres `pg_trgm` and RE2J | Accepted |
+| [0040](0040-jvm-runtime-and-database-size-metrics.md) | JVM runtime, Cats Effect runtime, and database size metrics | Accepted |
 
 ## Conventions
 

@@ -130,11 +130,14 @@ scip  →  scipIndex  →  occurrenceBlob
   purpose: ingest, the API, and future tooling all share it without dragging in a
   database or protobuf runtime.
 - **`telemetry`** — what the `api`, `worker` and `indexer` roles log and trace with (ADR
-  0032). `LogContext` is a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
+  0032, 0040). `LogContext` is a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
   into SLF4J's MDC for the one call that writes a line: never set the MDC any other way,
   since a fiber changes threads. `Telemetry` is otel4s's `Tracer` and `Meter`, no-op unless
   `HORIZON_OTEL_ENABLED=true`, and also handed to Skunk (`Sessions.pooled`), so statements
-  are child spans. Log from `IO` through a `Log` on the role's `LogContext`, not a raw
+  are child spans. When enabled, `Telemetry.sdk` also registers `JvmMetrics` (over
+  `java.lang.management`) and `IORuntimeMetrics` (`otel4s-instrumentation-metrics`), and
+  the worker role registers `DbSizeMetrics` (`horizon.db.size` and `horizon.db.table.size`,
+  with partitions rolled up). Log from `IO` through a `Log` on the role's `LogContext`, not a raw
   SLF4J logger, or the line carries no request or job.
 - **`scip-index`** — streams an aggregated `index.scip` one `Document` at a time. Not one
   protobuf message: the aggregator concatenates a metadata-only `Index` with one `Index`

@@ -62,7 +62,7 @@ import horizon.telemetry.{Log, LogContext, Telemetry}
 object Main extends IOApp {
 
   override def run(args: List[String]): IO[ExitCode] =
-    serve
+    Telemetry.fromEnv("horizon-api", Option(runtime).map(_.metrics)).use(serveWith)
 
   /** The role itself, for callers that are not this `IOApp` — the unified CLI's `horizon
     * api`. It needs nothing from the `IOApp` it runs in: the `Dispatcher` every `Bridge`

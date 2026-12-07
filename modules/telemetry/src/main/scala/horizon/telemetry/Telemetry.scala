@@ -3,8 +3,10 @@ package horizon.telemetry
 import scala.jdk.CollectionConverters.*
 
 import cats.effect.std.Env
+import cats.effect.unsafe.metrics.IORuntimeMetrics as CatsIORuntimeMetrics
 import cats.effect.{IO, Resource}
-import org.typelevel.otel4s.metrics.Meter
+import org.typelevel.otel4s.instrumentation.ce.IORuntimeMetrics
+import org.typelevel.otel4s.metrics.{Meter, MeterProvider}
 import org.typelevel.otel4s.oteljava.OtelJava
 import org.typelevel.otel4s.trace.Tracer
 
@@ -30,17 +32,27 @@ object Telemetry {
   val noop: Telemetry = Telemetry(Tracer.noop[IO], Meter.noop[IO])
 
   /** The role's telemetry, named `serviceName` unless `OTEL_SERVICE_NAME` says otherwise.
+    *
+    * Pass `runtimeMetrics` from the entrypoint `IOApp`'s own `runtime` (not a delegated
+    * `IOApp`, whose `runtime` is null when invoked via `horizon.cli.Main`) so Cats Effect
+    * compute-pool and starvation metrics are registered alongside [[JvmMetrics]].
     */
-  def fromEnv(serviceName: String): Resource[IO, Telemetry] =
+  def fromEnv(
+      serviceName: String,
+      runtimeMetrics: Option[CatsIORuntimeMetrics] = None
+  ): Resource[IO, Telemetry] =
     Resource.eval(Env[IO].get(EnabledVariable)).flatMap {
-      case Some(value) if value.trim.equalsIgnoreCase("true") => sdk(serviceName)
+      case Some(value) if value.trim.equalsIgnoreCase("true") => sdk(serviceName, runtimeMetrics)
       case _                                                  => Resource.pure(noop)
     }
 
   /** Instrumentation scope: the library doing the measuring, which is Horizon itself. */
   private val Scope: String = "horizon"
 
-  private[telemetry] def sdk(serviceName: String): Resource[IO, Telemetry] =
+  private[telemetry] def sdk(
+      serviceName: String,
+      runtimeMetrics: Option[CatsIORuntimeMetrics] = None
+  ): Resource[IO, Telemetry] =
     OtelJava
       .autoConfigured[IO](
         // Defaults only: the SDK lets environment variables and system properties override
@@ -57,10 +69,15 @@ object Telemetry {
           ).asJava
         )
       )
-      .evalMap(otel =>
+      .flatMap { otel =>
+        given MeterProvider[IO] = otel.meterProvider
         for {
-          tracer <- otel.tracerProvider.get(Scope)
-          meter  <- otel.meterProvider.get(Scope)
+          tracer <- Resource.eval(otel.tracerProvider.get(Scope))
+          meter  <- Resource.eval(otel.meterProvider.get(Scope))
+          _      <- JvmMetrics.register(meter)
+          _      <- runtimeMetrics.fold(Resource.unit[IO])(
+                 IORuntimeMetrics.register[IO](_, IORuntimeMetrics.Config.default)
+               )
         } yield Telemetry(tracer, meter)
-      )
+      }
 }

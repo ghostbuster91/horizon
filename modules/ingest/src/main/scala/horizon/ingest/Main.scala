@@ -17,7 +17,7 @@ object Main extends IOApp {
   private type Resources = (Resource[IO, Session[IO]], ObjectStore[IO])
 
   override def run(args: List[String]): IO[ExitCode] =
-    Telemetry.fromEnv("horizon-worker").use(runWith)
+    Telemetry.fromEnv("horizon-worker", Option(runtime).map(_.metrics)).use(runWith)
 
   /** The role, tracing and measuring through `telemetry` (ADR 0032): [[run]] builds it
     * from the environment; a deployment's own entrypoint may hand in another.
@@ -95,10 +95,14 @@ object Main extends IOApp {
                } yield ()
              val loop = IngestWorkerLoop.instance(context)
              logger.info(s"Starting Horizon ingest worker '${config.workerId}'") *>
-               loop
-                 .runMaintenance(config.maintenanceInterval)(maintenance)
-                 .background
-                 .use(_ => loop.run(worker, config.minPollInterval, config.maxPollInterval))
+               DbSizeMetrics
+                 .register(sessions, telemetry, logger)
+                 .surround(
+                   loop
+                     .runMaintenance(config.maintenanceInterval)(maintenance)
+                     .background
+                     .use(_ => loop.run(worker, config.minPollInterval, config.maxPollInterval))
+                 )
            }
     } yield ExitCode.Success
   }
