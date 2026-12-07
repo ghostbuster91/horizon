@@ -216,16 +216,16 @@ object ArtifactIndexBuilder {
                 _ <- ArtifactSources.unpack(sources, root, placed.toMap.get)
                 _ <- Files[IO].deleteRecursively(targetroot).handleError(_ => ())
                 // It exits with 1 when any file is still missing, so a non-zero exit alone
-                // is not fatal; a timeout (-1) or producing no semanticdb files at all is.
-                second     <- run(read, work)
-                semanticdb <- hasSemanticdb(targetroot)
-                built      <-
+                // is not fatal; a timeout (-1) or producing no SCIP shards at all is.
+                second <- run(read, work)
+                shards <- hasShards(targetroot)
+                built  <-
                   if second.exit == -1 then IO.pure(Left(BuildFailure.Failed(second.tail)))
-                  else if !semanticdb then
+                  else if !shards then
                     IO.pure(
                       Left(
                         BuildFailure.Failed(
-                          s"scip-java's TASTy reader produced no semanticdb files (exit ${second.exit}):\n${second.tail}"
+                          s"scip-java's TASTy reader produced no SCIP shards (exit ${second.exit}):\n${second.tail}"
                         )
                       )
                     )
@@ -259,19 +259,6 @@ object ArtifactIndexBuilder {
               } yield built
         } yield built
       }
-
-      private def hasSemanticdb(targetroot: Path): IO[Boolean] =
-        Files[IO]
-          .exists(targetroot)
-          .ifM(
-            Files[IO]
-              .walk(targetroot)
-              .exists(_.fileName.toString.endsWith(".semanticdb"))
-              .compile
-              .lastOrError
-              .handleError(_ => false),
-            IO.pure(false)
-          )
 
       private def layout(work: Path): (Path, Path, Path, Path) =
         (work / "src", work / "targetroot", work / "scip-java.json", work / "index.scip")
@@ -318,6 +305,26 @@ object ArtifactIndexBuilder {
             IO.pure(Ran(-1, s"${command.take(2).mkString(" ")} did not finish within $timeout"))
           )
     }
+
+  /** Whether scip-java's TASTy reader indexed anything. It writes no SemanticDB: each source
+    * file becomes one SCIP shard, `META-INF/scip/<relative source>.scip` under the targetroot,
+    * the layout of the javac and kotlinc plugins, which `scip-java aggregate` reads.
+    */
+  private[cli] def hasShards(targetroot: Path): IO[Boolean] = {
+    val shards = targetroot / "META-INF" / "scip"
+    Files[IO]
+      .isDirectory(shards)
+      .ifM(
+        Files[IO]
+          .walk(shards)
+          .evalFilter(Files[IO].isRegularFile)
+          .exists(_.fileName.toString.endsWith(".scip"))
+          .compile
+          .lastOrError
+          .handleError(_ => false),
+        IO.pure(false)
+      )
+  }
 
   private[cli] def drainBounded(stream: fs2.Stream[IO, Byte], maxChars: Int): IO[String] =
     stream

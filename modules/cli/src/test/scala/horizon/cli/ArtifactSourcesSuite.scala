@@ -174,6 +174,27 @@ object ArtifactSourcesSuite extends SimpleIOSuite {
     ArtifactIndexBuilder.drainBounded(stream, maxChars = 6).map(expect.same("bbcccc", _))
   }
 
+  test("a TASTy read indexed something when it left a SCIP shard under META-INF/scip") {
+    def touch(file: Path): IO[Unit] =
+      file.parent.traverse_(Files[IO].createDirectories) *>
+        fs2.Stream.emit("x").through(Files[IO].writeUtf8(file)).compile.drain
+    Files[IO].tempDirectory.use { dir =>
+      val shard      = dir / "shard"
+      val semanticdb = dir / "semanticdb"
+      val stray      = dir / "stray"
+      for {
+        _ <- touch(shard / "META-INF/scip/core/src/main/scala/fs2/Stream.scala.scip")
+        // What the check used to look for, and which the reader never writes.
+        _ <-
+          touch(semanticdb / "META-INF/semanticdb/core/src/main/scala/fs2/Stream.scala.semanticdb")
+        _     <- touch(stray / "index.scip")
+        _     <- Files[IO].createDirectories(dir / "empty/META-INF/scip")
+        found <- List(shard, semanticdb, stray, dir / "empty", dir / "absent")
+                   .traverse(ArtifactIndexBuilder.hasShards)
+      } yield expect.same(List(true, false, false, false, false), found)
+    }
+  }
+
   pureTest("scip-java is told the classpath, the JDK, and to run no annotation processor") {
     val config = ArtifactIndexBuilder.javacConfig(List("/c/dep.jar", "/c/own.jar"), Path("/jdk"))
     expect.same(
