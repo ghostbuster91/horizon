@@ -11,6 +11,7 @@ object PanelSuite extends SimpleIOSuite {
   private val guava = Coordinates("com.google.guava", "guava")
   private val junit = Coordinates("junit", "junit")
   private val slf4j = Coordinates("org.slf4j", "slf4j-api")
+  private val cats  = Coordinates("org.typelevel", "cats-core")
 
   private def library(of: Coordinates, uses: Int, approved: Boolean, state: VersionState) =
     Library(
@@ -25,6 +26,7 @@ object PanelSuite extends SimpleIOSuite {
     List(
       library(guava, 9, approved = false, VersionState.NotApproved),
       library(slf4j, 5, approved = true, VersionState.Failed),
+      library(cats, 3, approved = true, VersionState.Queued),
       library(junit, 2, approved = false, VersionState.NotApproved)
     )
 
@@ -52,8 +54,9 @@ object PanelSuite extends SimpleIOSuite {
     val byName = run(ready, Action.ShowOnly(Show.All), Action.SortBy(Order.Name))._1
     expect.all(
       ready.shown.map(_.coordinates) == List(guava, junit),
+      run(ready, Action.ShowOnly(Show.InProgress))._1.shown.map(_.coordinates) == List(cats),
       run(ready, Action.ShowOnly(Show.Failed))._1.shown.map(_.coordinates) == List(slf4j),
-      byName.shown.map(_.coordinates) == List(guava, junit, slf4j)
+      byName.shown.map(_.coordinates) == List(guava, junit, slf4j, cats)
     )
   }
 

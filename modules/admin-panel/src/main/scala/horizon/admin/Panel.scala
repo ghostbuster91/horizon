@@ -8,17 +8,20 @@ enum Tab {
   case Approvals
 }
 
-/** Which libraries the list shows, of those the API answered with. */
+/** Which libraries the list shows, of those the API answered with. Apart from `All`, the
+  * filters split the list: a version fails only once its library is approved, so an
+  * "approved" filter would hold every failed library too.
+  */
 enum Show(val label: String) {
   case All         extends Show("All")
   case NotApproved extends Show("Not approved")
-  case Approved    extends Show("Approved")
+  case InProgress  extends Show("In progress")
   case Failed      extends Show("Failed")
 
   def admits(library: Library): Boolean = this match {
     case All         => true
     case NotApproved => !library.approved
-    case Approved    => library.approved
+    case InProgress  => library.approved && !library.failed
     case Failed      => library.failed
   }
 }
