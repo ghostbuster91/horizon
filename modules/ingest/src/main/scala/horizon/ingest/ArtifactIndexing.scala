@@ -2,7 +2,7 @@ package horizon.ingest
 
 import java.time.Instant
 
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -165,7 +165,9 @@ final class ArtifactIndexing private (session: Session[IO]) {
         session.execute(ArtifactStatements.enqueueApproved) *>
         session.execute(ArtifactStatements.requeueCollected) *>
         session.execute(ArtifactStatements.abandonSilent)(ArtifactIndexing.MaxAttempts) *>
-        session.option(ArtifactStatements.claim)((token, lease.toMillis / 1000.0))
+        session.option(ArtifactStatements.claim)(
+          (ArtifactIndexing.MaxAttempts, token, lease.toMillis / 1000.0)
+        )
     }
 
   /** The claim, while it is `token`'s and its lease has not run out. */
@@ -184,23 +186,29 @@ final class ArtifactIndexing private (session: Session[IO]) {
   def uploaded(claim: ArtifactClaimId, token: Long): IO[Boolean] =
     session.execute(ArtifactStatements.uploaded)((claim, token)).map(changed)
 
-  /** A held job ended without an upload. */
+  /** A held job ended without an upload. On [[ArtifactOutcome.Retry]], the job waits for
+    * exponential backoff based on `retryBackoff` before it can be claimed again so a brief
+    * outage does not burn all attempts in a tight loop.
+    */
   def giveUp(
       claim: ArtifactClaimId,
       token: Long,
       outcome: ArtifactOutcome,
-      detail: String
+      detail: String,
+      retryBackoff: FiniteDuration = ArtifactIndexing.RetryBackoff
   ): IO[Boolean] = {
     val status = outcome match {
       case ArtifactOutcome.Retry       => ArtifactJobStatus.Queued
       case ArtifactOutcome.Failed      => ArtifactJobStatus.Failed
       case ArtifactOutcome.Unsupported => ArtifactJobStatus.Unsupported
     }
+    val backoffSeconds = math.max(0.0, retryBackoff.toMillis.toDouble / 1000.0)
     session
       .execute(ArtifactStatements.giveUp)(
         (
           status,
           ArtifactIndexing.MaxAttempts,
+          backoffSeconds,
           detail.take(ArtifactIndexing.MaxDetail),
           claim,
           token
@@ -230,6 +238,9 @@ object ArtifactIndexing {
   /** How many times a job is claimed before it is given up on. */
   val MaxAttempts: Int = 3
 
+  /** Base delay before a retried job can be claimed again (doubles per attempt). */
+  val RetryBackoff: FiniteDuration = 1.minute
+
   /** An indexer's account of a failure is a compiler's output: kept, but not all of it. */
   val MaxDetail: Int = 4000
 
@@ -242,16 +253,21 @@ object ArtifactIndexing {
       approved: Boolean,
       job: Option[ArtifactJobStatus],
       jobDetail: Option[String],
-      ingest: Option[IngestOutcome]
+      ingest: Option[IngestOutcome],
+      leaseExpired: Boolean = false,
+      attempts: Int = 0
   ): (ArtifactState, Option[String]) =
     if !approved then (ArtifactState.NotApproved, None)
     else
       job match {
-        case None | Some(ArtifactJobStatus.Queued) => (ArtifactState.Queued, None)
-        case Some(ArtifactJobStatus.Running)       => (ArtifactState.Indexing, None)
-        case Some(ArtifactJobStatus.Failed)        => (ArtifactState.Failed, jobDetail)
-        case Some(ArtifactJobStatus.Unsupported)   => (ArtifactState.Unsupported, jobDetail)
-        case Some(ArtifactJobStatus.Uploaded)      =>
+        case None | Some(ArtifactJobStatus.Queued)                                      => (ArtifactState.Queued, None)
+        case Some(ArtifactJobStatus.Running) if leaseExpired && attempts >= MaxAttempts =>
+          (ArtifactState.Failed, Some(silentFailureDetail(attempts)))
+        case Some(ArtifactJobStatus.Running) if leaseExpired => (ArtifactState.Queued, None)
+        case Some(ArtifactJobStatus.Running)                 => (ArtifactState.Indexing, None)
+        case Some(ArtifactJobStatus.Failed)                  => (ArtifactState.Failed, jobDetail)
+        case Some(ArtifactJobStatus.Unsupported)             => (ArtifactState.Unsupported, jobDetail)
+        case Some(ArtifactJobStatus.Uploaded)                =>
           ingest match {
             case Some(IngestOutcome(JobStatus.Queued | JobStatus.Running, _, _)) =>
               (ArtifactState.Ingesting, None)
@@ -266,6 +282,9 @@ object ArtifactIndexing {
               (ArtifactState.Queued, None)
           }
       }
+
+  def silentFailureDetail(attempts: Int): String =
+    s"given up after $attempts attempts: each indexer that took it stopped answering"
 
   val NothingUnderCoordinates: String =
     "its index was ingested, but nothing in it is defined under these coordinates"
@@ -283,6 +302,8 @@ private final case class UnindexedRow(
     approvedBy: Option[String],
     job: Option[ArtifactJobStatus],
     jobDetail: Option[String],
+    leaseExpired: Boolean,
+    attempts: Int,
     ingest: Option[JobStatus],
     ingestError: Option[String],
     hasSnapshot: Boolean
@@ -293,7 +314,9 @@ private final case class UnindexedRow(
         approved = approvedBy.isDefined,
         job = job,
         jobDetail = jobDetail,
-        ingest = ingest.map(IngestOutcome(_, ingestError, hasSnapshot))
+        ingest = ingest.map(IngestOutcome(_, ingestError, hasSnapshot)),
+        leaseExpired = leaseExpired,
+        attempts = attempts
       )
       UnindexedVersion(artifact, version, consumerRepos.toInt, approvedBy, state, detail)
     }
@@ -335,15 +358,28 @@ private object ArtifactStatements {
   val retry: Command[(String, String)] =
     sql"""UPDATE artifact_index_job j
              SET status = 'queued', attempts = 0, detail = NULL, upload_id = NULL,
-                 updated_at = now()
+                 next_attempt_at = now(), updated_at = now()
             FROM package p
            WHERE p.id = j.package_id AND p.name = $text AND p.version = $text
-             AND j.status IN ('failed', 'unsupported', 'uploaded')""".command
+             AND (
+               j.status IN ('failed', 'unsupported')
+               OR (
+                 j.status = 'uploaded'
+                 AND j.package_id IN (SELECT package_id FROM unprovided_package)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM ingest_job ij
+                    WHERE ij.upload_id = j.upload_id
+                      AND ij.status IN ('queued', 'running')
+                 )
+               )
+             )""".command
 
-  /** A waiting job for a version that has been provided since, or is no longer used. */
+  /** A waiting or lease-expired job for a version that has been provided since, or is no
+    * longer used.
+    */
   val dropProvided: Command[Void] =
     sql"""DELETE FROM artifact_index_job
-           WHERE status = 'queued'
+           WHERE (status = 'queued' OR (status = 'running' AND lease_expires_at < now()))
              AND package_id NOT IN (SELECT package_id FROM unprovided_package)""".command
 
   val enqueueApproved: Command[Void] =
@@ -361,7 +397,7 @@ private object ArtifactStatements {
   val requeueCollected: Command[Void] =
     sql"""UPDATE artifact_index_job j
              SET status = 'queued', attempts = 0, detail = NULL, upload_id = NULL,
-                 updated_at = now()
+                 next_attempt_at = now(), updated_at = now()
            WHERE j.status = 'uploaded'
              AND j.package_id IN (SELECT package_id FROM unprovided_package)
              AND (
@@ -376,6 +412,7 @@ private object ArtifactStatements {
   val abandonSilent: Command[Int] =
     sql"""UPDATE artifact_index_job
              SET status = 'failed', claim_id = NULL, claimed_by = NULL, lease_expires_at = NULL,
+                 upload_id = NULL,
                  detail = 'given up after ' || attempts
                           || ' attempts: each indexer that took it stopped answering',
                  updated_at = now()
@@ -393,14 +430,17 @@ private object ArtifactStatements {
   /** One statement, as `IngestJobs.claim` is, so that two indexers asking at once cannot
     * both be given the job. A `running` job whose lease ran out is taken like a queued one.
     */
-  val claim: Query[(Long, Double), ArtifactClaim] =
+  val claim: Query[(Int, Long, Double), ArtifactClaim] =
     sql"""WITH next AS (
             SELECT j.package_id
               FROM artifact_index_job j
               JOIN package p ON p.id = j.package_id
-             WHERE (j.status = 'queued' OR (j.status = 'running' AND j.lease_expires_at < now()))
+             WHERE ((j.status = 'queued' AND j.next_attempt_at <= now())
+                    OR (j.status = 'running' AND j.lease_expires_at < now()))
+               AND j.attempts < $int4
+               AND j.package_id IN (SELECT package_id FROM unprovided_package)
                AND $approved
-             ORDER BY j.created_at, j.package_id
+             ORDER BY j.next_attempt_at, j.created_at, j.package_id
              FOR UPDATE OF j SKIP LOCKED
              LIMIT 1
           )
@@ -443,28 +483,38 @@ private object ArtifactStatements {
                  lease_expires_at = NULL, updated_at = now()
            WHERE $stillHeld""".command
 
-  /** A retry that has used up its attempts ends as a failure instead. */
-  val giveUp: Command[(ArtifactJobStatus, Int, String, ArtifactClaimId, Long)] =
+  /** A retry that has used up its attempts ends as a failure instead; otherwise it waits
+    * for exponential backoff before the next claim.
+    */
+  val giveUp: Command[(ArtifactJobStatus, Int, Double, String, ArtifactClaimId, Long)] =
     sql"""UPDATE artifact_index_job j
              SET status = CASE
                             WHEN ${Codecs.artifactJobStatus} = 'queued' AND j.attempts >= $int4
                               THEN 'failed'
                             ELSE ${Codecs.artifactJobStatus}
                           END,
+                 next_attempt_at = CASE
+                                     WHEN ${Codecs.artifactJobStatus} = 'queued' AND j.attempts < $int4
+                                       THEN now() + make_interval(
+                                              secs => $float8 * power(2, GREATEST(j.attempts - 1, 0))
+                                            )
+                                     ELSE now()
+                                   END,
                  detail = $text, claim_id = NULL, claimed_by = NULL, lease_expires_at = NULL,
                  updated_at = now()
            WHERE $stillHeld""".command
-      .contramap[(ArtifactJobStatus, Int, String, ArtifactClaimId, Long)] {
-        case (status, max, detail, claim, token) =>
-          (status, max, status, detail, (claim, token))
+      .contramap[(ArtifactJobStatus, Int, Double, String, ArtifactClaimId, Long)] {
+        case (status, max, backoffSeconds, detail, claim, token) =>
+          (status, max, status, status, max, backoffSeconds, detail, (claim, token))
       }
 
   private val unindexedDecoder: Decoder[UnindexedRow] =
-    (text *: text *: int8 *: text.opt *: Codecs.artifactJobStatus.opt *: text.opt *:
-      Codecs.jobStatus.opt *: text.opt *: bool).to[UnindexedRow]
+    (text *: text *: int8 *: text.opt *: Codecs.artifactJobStatus.opt *: text.opt *: bool *:
+      int4 *: Codecs.jobStatus.opt *: text.opt *: bool).to[UnindexedRow]
 
   val unindexed: Query[Option[String], UnindexedRow] =
     sql"""SELECT u.name, u.version, u.consumer_repos, a.approved_by, j.status, j.detail,
+                 COALESCE(j.lease_expires_at < now(), false), COALESCE(j.attempts, 0),
                  ij.status, ij.last_error, ij.snapshot_id IS NOT NULL
             FROM unprovided_package u
             LEFT JOIN artifact_approval a

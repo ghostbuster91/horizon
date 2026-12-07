@@ -83,22 +83,24 @@ object ArtifactSource {
                   )
                 )
               case Some(binary) =>
-                sourcesOf(dependency, coordinates).map(sources =>
-                  Right(FetchedArtifact(binary, sources, jars.filterNot(_ == binary)))
+                sourcesOf(dependency, coordinates).map(
+                  _.map(sources => FetchedArtifact(binary, sources, jars.filterNot(_ == binary)))
                 )
             }
           }
           .recover { case error: CoursierError => Left(classify(coordinates, error)) }
       }
 
-      /** `None` when the artifact publishes no sources jar: Coursier reports a missing
-        * classifier as a failed download, and that is the one failure here that is an
-        * answer rather than an accident.
+      /** `Right(None)` when the artifact publishes no sources jar: Coursier reports a missing
+        * classifier as a "not found" error, and that is the one failure here that is an
+        * answer rather than an accident. Any other `CoursierError` (network outage, 5xx,
+        * timeout) stays `Left(FetchFailure.Unreachable)` so the job is retried rather than
+        * permanently marked unsupported.
         */
       private def sourcesOf(
           dependency: Dependency,
           coordinates: MavenCoordinates
-      ): IO[Option[Path]] =
+      ): IO[Either[FetchFailure, Option[Path]]] =
         IO.blocking(
           fetcher
             .addDependencies(dependency.withTransitive(false))
@@ -107,10 +109,18 @@ object ArtifactSource {
             .fetch()
             .asScala
             .toList
-        ).map(
-          _.map(file => Path.fromNioPath(file.toPath))
-            .find(_.fileName.toString == sourcesName(coordinates))
-        ).recover { case _: CoursierError => None }
+        ).map(files =>
+          Right(
+            files
+              .map(file => Path.fromNioPath(file.toPath))
+              .find(_.fileName.toString == sourcesName(coordinates))
+          )
+        ).recover { case error: CoursierError =>
+          classify(coordinates, error) match {
+            case _: FetchFailure.NotPublished => Right(None)
+            case unreachable                  => Left(unreachable)
+          }
+        }
     }
 
   private[cli] def sourcesName(coordinates: MavenCoordinates): String =
@@ -132,14 +142,16 @@ object ArtifactSource {
   }
 
   /** Coursier says "not found" for a module no repository has, and something else for a
-    * repository it could not reach. Only the first is worth telling an admin about.
+    * repository it could not reach. Keep a trimmed excerpt of Coursier's own message so a
+    * missing transitive dependency is not obscured behind the target artifact's coordinates.
     */
   private[cli] def classify(coordinates: MavenCoordinates, error: CoursierError): FetchFailure = {
     val message = Option(error.getMessage).getOrElse(error.toString)
-    if message.contains("not found") then
+    if message.toLowerCase.contains("not found") then
       FetchFailure.NotPublished(
-        s"${coordinates.render} is not in the Maven repositories this indexer reads. If it is " +
-          "one of your own libraries, index its repository instead."
+        s"${coordinates.render} (or one of its dependencies) is not in the Maven repositories " +
+          "this indexer reads. If it is one of your own libraries, index its repository " +
+          s"instead.\n${message.take(1000)}"
       )
     else FetchFailure.Unreachable(message.take(1000))
   }

@@ -25,10 +25,18 @@ object ArtifactSources {
     case Javac
   }
 
-  /** No source file of a real library comes near this, and one that claims to is not
-    * unpacked past it.
+  /** Raised when an untrusted jar exceeds the per-file or cumulative unpack size budget. */
+  final case class LimitExceeded(message: String) extends RuntimeException(message)
+
+  /** No source file of a real library comes near this, and one that exceeds it fails
+    * unpacking rather than being silently truncated.
     */
   val MaxFileBytes: Long = 16L * 1024 * 1024
+
+  /** Cumulative cap on bytes unpacked from one jar, so a zip bomb with many entries cannot
+    * exhaust disk space.
+    */
+  val MaxTotalBytes: Long = 512L * 1024 * 1024
 
   val MaxEntries: Int = 200_000
 
@@ -55,26 +63,62 @@ object ArtifactSources {
     (entry.endsWith(".java") || entry.endsWith(".kt")) && !entry.startsWith("META-INF/")
 
   /** Writes the entries `as` names under `root`, each at the path it gives, and returns
-    * how many were written. A path that would leave `root` is skipped.
+    * how many were written. A path that would leave `root` is skipped; an entry exceeding
+    * `maxFileBytes` or a jar exceeding `maxTotalBytes` fails with [[LimitExceeded]].
     */
-  def unpack(jar: Path, root: Path, as: String => Option[String]): IO[Int] =
+  def unpack(
+      jar: Path,
+      root: Path,
+      as: String => Option[String],
+      maxFileBytes: Long = MaxFileBytes,
+      maxTotalBytes: Long = MaxTotalBytes
+  ): IO[Int] =
     open(jar).use { zip =>
-      IO.blocking(zip.entries.asScala.filterNot(_.isDirectory).take(MaxEntries).toList)
-        .flatMap(_.traverse { entry =>
-          as(entry.getName).flatMap(confined(root, _)) match {
-            case None         => IO.pure(0)
-            case Some(target) =>
-              target.parent.traverse_(Files[IO].createDirectories) *>
-                fs2.io
-                  .readInputStream(IO.blocking(zip.getInputStream(entry)), ChunkSize)
-                  .take(MaxFileBytes)
-                  .through(Files[IO].writeAll(target))
-                  .compile
-                  .drain
-                  .as(1)
-          }
-        })
-        .map(_.sum)
+      IO.blocking(zip.entries.asScala.filterNot(_.isDirectory).take(MaxEntries).toList).flatMap {
+        entries =>
+          def loop(rest: List[java.util.zip.ZipEntry], written: Int, totalBytes: Long): IO[Int] =
+            rest match {
+              case Nil           => IO.pure(written)
+              case entry :: tail =>
+                as(entry.getName).flatMap(confined(root, _)) match {
+                  case None         => loop(tail, written, totalBytes)
+                  case Some(target) =>
+                    val allowed = math.min(maxFileBytes, maxTotalBytes - totalBytes)
+                    for {
+                      _     <- target.parent.traverse_(Files[IO].createDirectories)
+                      bytes <-
+                        writeBounded(zip, entry, target, allowed, maxFileBytes, maxTotalBytes)
+                      done <- loop(tail, written + 1, totalBytes + bytes)
+                    } yield done
+                }
+            }
+          loop(entries, 0, 0L)
+      }
+    }
+
+  private def writeBounded(
+      zip: ZipFile,
+      entry: java.util.zip.ZipEntry,
+      target: Path,
+      allowed: Long,
+      maxFileBytes: Long,
+      maxTotalBytes: Long
+  ): IO[Long] =
+    fs2.io
+      .readInputStream(IO.blocking(zip.getInputStream(entry)), ChunkSize)
+      .take(allowed + 1L)
+      .through(Files[IO].writeAll(target))
+      .compile
+      .drain *> Files[IO].size(target).flatMap { actual =>
+      if actual > allowed then
+        Files[IO].deleteIfExists(target) *> IO.raiseError(
+          LimitExceeded(
+            if actual > maxFileBytes then
+              s"sources jar entry ${entry.getName} exceeds $maxFileBytes-byte limit"
+            else s"unpacked sources exceed $maxTotalBytes-byte total limit"
+          )
+        )
+      else IO.pure(actual)
     }
 
   /** `root/relative`, unless that is not under `root`. */

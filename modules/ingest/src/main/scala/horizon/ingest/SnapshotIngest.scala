@@ -201,8 +201,8 @@ final class SnapshotIngest private (
     } yield tally
   }
 
-  /** Both snapshot kinds keep their text, unlike their occurrence blobs: a `release` is
-    * where an exact cross-repo jump lands (spec §2), and the file has to show.
+  /** Both snapshot kinds keep their text: a `release` is where an exact cross-repo jump
+    * lands (spec §2), and the file has to show.
     *
     * Once per repository and content (ADR 0033): a text this repository already has stored
     * is claimed and not written again, which is most of them, since consecutive snapshots

@@ -45,9 +45,11 @@ is GHE's, who says which libraries are fetched, and where the indexing runs.
    `repository(owner: "maven:com.google.guava", name: "guava")` and its snapshots read
    like any other, `revision: "33.0.0-jre"` names one, and a version is dropped by the
    existing release GC when nothing indexed depends on it any more (ADR 0005).
-3. **Its commit is the SHA-1 of what was indexed**: the sources jar, which is Maven's own
-   checksum of that file. A published artifact has no commit. This is 40 hex characters
-   that are the same for the same bytes, so indexing a version again replaces its snapshot.
+3. **Its commit is the SHA-256 of the version and the jars that were indexed**: a
+   published artifact has no commit. Hashing the version together with both jars yields 64
+   hex characters that stay identical when the same version is indexed again (so re-indexing
+   replaces its snapshot) while preventing two versions with identical sources jars from
+   colliding on `(repo_id, commit_sha, tool_name)`.
 4. **It is `internal`**: every signed-in person reads it, nobody else does. Not `public`:
    what the indexer fetches is whatever the repositories it is given serve (item 9).
    Fixed, not GHE's answer (ADR 0018), because there is no repository for GHE to describe.

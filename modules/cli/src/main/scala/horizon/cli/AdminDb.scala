@@ -9,8 +9,9 @@ import skunk.*
 import skunk.codec.all.*
 import skunk.implicits.*
 
-import horizon.auth.{UploadTokenId, UploadTokenSummary, UploadTokens}
+import horizon.auth.{GheRepositoryLookup, UploadTokenId, UploadTokenSummary, UploadTokens}
 import horizon.db.{Codecs, DbConfig}
+import horizon.ingest.MavenArtifact
 import horizon.scip.RepoId
 
 /** Database configuration for CLI admin commands (`repo register`, `token issue|list|revoke`),
@@ -41,7 +42,15 @@ final class AdminSql private (session: Session[IO]) {
       name: String,
       defaultBranch: String
   ): IO[RepoId] =
-    session.unique(AdminStatements.upsertRepo)((org, name, defaultBranch))
+    if MavenArtifact.isMavenOrg(org.toLowerCase) then
+      IO.raiseError(
+        CliException(
+          s"Cannot register Maven artifact repository '$org/$name': Maven artifacts are managed via approveArtifact."
+        )
+      )
+    else if !GheRepositoryLookup.isValidSegment(org) || !GheRepositoryLookup.isValidSegment(name)
+    then IO.raiseError(CliException(s"Invalid GHE repository name: '$org/$name'"))
+    else session.unique(AdminStatements.upsertRepo)((org, name, defaultBranch))
 
   def findRepoId(org: String, name: String): IO[Option[RepoId]] =
     session.option(AdminStatements.findRepoId)((org, name))

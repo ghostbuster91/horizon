@@ -223,7 +223,7 @@ object DocumentResolver {
   /** Resolves the symbol at `(line, character)` and hands it to `use`: the occurrence
     * covering the position — the narrowest by span, when more than one does, which happens
     * for a definition's name sitting inside its own enclosing range — or, in a document
-    * with no blob (a `release` snapshot, spec §3's known cliff), the definition covering it,
+    * with no blob (a `release` snapshot ingested before ADR 0038), the definition covering it,
     * which Postgres holds precisely for every snapshot kind. That fallback is what lets an
     * editor that jumped into a release ask for the references of what it landed on
     * (ADR 0010). `None` when nothing sits at the position.

@@ -330,9 +330,9 @@ final case class ArtifactIndexClaim(
 )
 
 /** The upload a claimed job makes. Which repository, ref and kind it is for come from the
-  * claim, not from the indexer. `commitSha` is the SHA-1 of what was indexed (the sources
-  * jar, or the binary jar where there is none): a published artifact has no commit, and
-  * this is what makes indexing the same bytes again replace the same snapshot.
+  * claim, not from the indexer. `commitSha` is the SHA-256 of the version and the jars
+  * that were indexed: a published artifact has no commit, and this makes indexing the same
+  * version and bytes again replace the same snapshot without two versions colliding.
   */
 final case class CreateArtifactIndexUploadInput(
     claimId: String,

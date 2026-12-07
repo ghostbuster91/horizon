@@ -119,6 +119,61 @@ object ArtifactSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test("unpacking rejects an entry exceeding the per-file limit or the cumulative total limit") {
+    Files[IO].tempDirectory.use { dir =>
+      val jar = dir / "big-sources.jar"
+      for {
+        _ <- zip(
+               jar,
+               List(
+                 "a/One.java" -> ("x" * 12),
+                 "a/Two.java" -> ("y" * 12)
+               )
+             )
+        tooBigFile <- Files[IO].tempDirectory.use { root =>
+                        ArtifactSources
+                          .unpack(
+                            jar,
+                            root,
+                            Some(_),
+                            maxFileBytes = 10,
+                            maxTotalBytes = 100
+                          )
+                          .attempt
+                          .flatMap(res => Files[IO].exists(root / "a/One.java").map(res -> _))
+                      }
+        tooBigTotal <- Files[IO].tempDirectory.use { root =>
+                         ArtifactSources
+                           .unpack(
+                             jar,
+                             root,
+                             Some(_),
+                             maxFileBytes = 20,
+                             maxTotalBytes = 20
+                           )
+                           .attempt
+                       }
+      } yield expect.all(
+        tooBigFile._1.left.exists(_.isInstanceOf[ArtifactSources.LimitExceeded]),
+        !tooBigFile._2,
+        tooBigTotal.left.exists(_.isInstanceOf[ArtifactSources.LimitExceeded])
+      )
+    }
+  }
+
+  pureTest("stdout without a trailing newline does not glue onto the first stderr warning") {
+    val joined = ArtifactIndexBuilder.joinOutput(
+      "indexing...",
+      "warning: skipping core/Foo.scala: no such file under /tmp/src\n"
+    )
+    expect.same(List("core/Foo.scala"), ArtifactSources.missingTastySources(joined))
+  }
+
+  test("drainBounded keeps only the tail of a stream while draining it completely") {
+    val stream = fs2.Stream("aaaa", "bbbb", "cccc").through(fs2.text.utf8.encode)
+    ArtifactIndexBuilder.drainBounded(stream, maxChars = 6).map(expect.same("bbcccc", _))
+  }
+
   pureTest("scip-java is told the classpath, the JDK, and to run no annotation processor") {
     val config = ArtifactIndexBuilder.javacConfig(List("/c/dep.jar", "/c/own.jar"), Path("/jdk"))
     expect.same(
@@ -154,15 +209,15 @@ object ArtifactSourcesSuite extends SimpleIOSuite {
   }
 
   pureTest("only a library no repository has is said to be unpublished") {
-    val guava = MavenCoordinates("com.acme", "internal-lib", "1.0.0")
+    val guava    = MavenCoordinates("com.acme", "internal-lib", "1.0.0")
+    val notFound = ArtifactSource.classify(
+      guava,
+      coursierapi.error.CoursierError
+        .of("Error fetching artifacts:\nnot found: https://repo1.maven.org/dep.jar")
+    )
     expect.all(
-      ArtifactSource
-        .classify(
-          guava,
-          coursierapi.error.CoursierError
-            .of("Error fetching artifacts:\nnot found: https://repo1.maven.org/...")
-        )
-        .isInstanceOf[FetchFailure.NotPublished],
+      notFound.isInstanceOf[FetchFailure.NotPublished],
+      notFound.detail.contains("https://repo1.maven.org/dep.jar"),
       ArtifactSource
         .classify(guava, coursierapi.error.CoursierError.of("download error: Connection refused"))
         .isInstanceOf[FetchFailure.Unreachable]

@@ -49,6 +49,25 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
       state(approved = true, None, None, None) == (ArtifactState.Queued, None),
       state(approved = true, Some(ArtifactJobStatus.Running), None, None) ==
         (ArtifactState.Indexing, None),
+      state(
+        approved = true,
+        Some(ArtifactJobStatus.Running),
+        None,
+        None,
+        leaseExpired = true,
+        attempts = 1
+      ) == (ArtifactState.Queued, None),
+      state(
+        approved = true,
+        Some(ArtifactJobStatus.Running),
+        None,
+        None,
+        leaseExpired = true,
+        attempts = ArtifactIndexing.MaxAttempts
+      ) == (
+        ArtifactState.Failed,
+        Some(ArtifactIndexing.silentFailureDetail(ArtifactIndexing.MaxAttempts))
+      ),
       state(approved = true, Some(ArtifactJobStatus.Unsupported), Some("no sources"), None) ==
         (ArtifactState.Unsupported, Some("no sources")),
       state(
@@ -185,7 +204,13 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
                   for {
                     made <- claim(harness, token).map(_.getOrElse(unexpected("no claim")))
                     _    <- withQueue(harness)(
-                           _.giveUp(made.id, token, ArtifactOutcome.Retry, "connection reset")
+                           _.giveUp(
+                             made.id,
+                             token,
+                             ArtifactOutcome.Retry,
+                             "connection reset",
+                             retryBackoff = Duration.Zero
+                           )
                          )
                     listed <- withQueue(harness)(_.unindexed(None))
                   } yield listed.map(v => (v.state, v.detail))
@@ -195,6 +220,50 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
       states.init.forall(_ == List((ArtifactState.Queued, None))),
       states.last == List((ArtifactState.Failed, Some("connection reset"))),
       after.isEmpty
+    )
+  }
+
+  test("a retried job waits for its backoff before another claim can take it") {
+    for {
+      harness <- IngestHarness.create("artifact_retry_backoff")
+      token    = seed(harness)(_.uses(guava, "33.0.0-jre"))
+      _       <- withQueue(harness)(_.approve(guava, "octocat"))
+      made    <- claim(harness, token).map(_.getOrElse(unexpected("no claim")))
+      _       <- withQueue(harness)(
+             _.giveUp(made.id, token, ArtifactOutcome.Retry, "503", retryBackoff = 10.minutes)
+           )
+      tooSoon <- claim(harness, token)
+    } yield expect(tooSoon.isEmpty)
+  }
+
+  test(
+    "an expired running job is not reclaimed if its package was provided since, and does not show as indexing"
+  ) {
+    for {
+      harness <- IngestHarness.create("artifact_expired_provided")
+      token    = seed(harness) { rows =>
+                rows.uses(guava, "33.0.0-jre")
+                rows.uses(junit, "4.13.2")
+              }
+      _           <- withQueue(harness)(_.approve(guava, "octocat"))
+      _           <- withQueue(harness)(_.approve(junit, "octocat"))
+      _           <- claim(harness, token, lease = Duration.Zero)
+      _           <- claim(harness, token, lease = Duration.Zero)
+      expiredList <- withQueue(harness)(_.unindexed(None))
+      _            = harness.database.withConnection { connection =>
+            val rows     = Rows(connection)
+            val repo     = rows.repo("maven:com.google.guava", "guava")
+            val snapshot = rows.snapshot(repo, Rows.sha(7), kind = "release", status = "ready")
+            rows.provides(packageId(connection, guava, "33.0.0-jre"), snapshot)
+          }
+      next <- claim(harness, token)
+      done <- claim(harness, token)
+    } yield expect.all(
+      // Before any indexer polls again, an expired lease shows as queued rather than stuck indexing.
+      expiredList.map(_.state).forall(_ == ArtifactState.Queued),
+      // guava was provided while its lease was expired, so only junit is reclaimed.
+      next.map(_.artifact) == Some(junit),
+      done.isEmpty
     )
   }
 
@@ -257,16 +326,17 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
 
   test("an indexed version is indexed again only once its snapshot has been collected") {
     for {
-      harness <- IngestHarness.create("artifact_collected")
-      token    = seed(harness)(_.uses(guava, "33.0.0-jre"))
-      _       <- withQueue(harness)(_.approve(guava, "octocat"))
-      made    <- claim(harness, token).map(_.getOrElse(unexpected("no claim")))
-      upload  <- withSession(harness)(finalizedUpload(harness, _, guava, "33.0.0-jre"))
-      _       <- withQueue(harness)(_.uploading(made.id, token, upload))
-      known   <- withQueue(harness)(_.uploadOf(made.id, token))
-      _       <- withQueue(harness)(_.uploaded(made.id, token))
-      waiting <- withQueue(harness)(_.unindexed(None))
-      during  <- claim(harness, token)
+      harness      <- IngestHarness.create("artifact_collected")
+      token         = seed(harness)(_.uses(guava, "33.0.0-jre"))
+      _            <- withQueue(harness)(_.approve(guava, "octocat"))
+      made         <- claim(harness, token).map(_.getOrElse(unexpected("no claim")))
+      upload       <- withSession(harness)(finalizedUpload(harness, _, guava, "33.0.0-jre"))
+      _            <- withQueue(harness)(_.uploading(made.id, token, upload))
+      known        <- withQueue(harness)(_.uploadOf(made.id, token))
+      _            <- withQueue(harness)(_.uploaded(made.id, token))
+      waiting      <- withQueue(harness)(_.unindexed(None))
+      retryRunning <- withQueue(harness)(_.retry(guava, "33.0.0-jre"))
+      during       <- claim(harness, token)
       // Ingested, and its snapshot is there but provides nothing under the coordinates:
       // indexing it again would change nothing.
       _ = harness.database.withConnection { connection =>
@@ -286,6 +356,8 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
     } yield expect.all(
       known == Some(upload),
       waiting.map(_.state) == List(ArtifactState.Ingesting),
+      // While ingest is still queued/running, retry refuses to reset the job.
+      !retryRunning,
       during.isEmpty,
       empty.map(v => (v.state, v.detail)) ==
         List((ArtifactState.Failed, Some(ArtifactIndexing.NothingUnderCoordinates))),

@@ -41,6 +41,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
       val admin = AdminSql.sql(session)
       for {
         missing    <- admin.issueToken("ci", List(RepoSlug("acme", "missing")), None).attempt
+        mavenReg   <- admin.registerRepo("maven:com.google.guava", "guava", "main").attempt
         repoId     <- admin.registerRepo("acme", "widgets", "main")
         registered <- visibilityOf(session, repoId)
         // An upload records GHE's answer; re-registering must not undo it.
@@ -63,6 +64,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
         table         = AdminSql.formatTokenTable(listedAfter, Instant.now())
       } yield expect.all(
         missing.isLeft,
+        mavenReg.isLeft,
         repoId == sameId,
         registered == "private",
         reRegistered == "public",

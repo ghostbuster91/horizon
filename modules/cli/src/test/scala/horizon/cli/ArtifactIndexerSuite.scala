@@ -33,21 +33,28 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
         told.update(_ :+ Told.Failed(outcome, detail)).as(true)
     }
 
-  private def publishing(result: Path => Either[FetchFailure, FetchedArtifact]) =
-    new ArtifactSource[IO] {
-      def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
-        Files[IO].tempFile.use(_ => IO.unit) *> sourcesJar.map(result)
+  private def withJars[A](use: (Path, Path) => IO[A]): IO[A] =
+    Files[IO].tempDirectory.use { dir =>
+      val sources = dir / "lib-sources.jar"
+      val binary  = dir / "lib.jar"
+      fs2.Stream.emit("abc").through(Files[IO].writeUtf8(sources)).compile.drain *>
+        fs2.Stream.emit("bin").through(Files[IO].writeUtf8(binary)).compile.drain *>
+        use(sources, binary)
     }
 
-  /** A file to stand for the sources jar: `abc`, whose SHA-1 is well known. */
-  private val sourcesJar: IO[Path] =
-    Files[IO].createTempFile.flatTap(file =>
-      fs2.Stream.emit("abc").through(Files[IO].writeUtf8(file)).compile.drain
-    )
+  private def publishing(result: Either[FetchFailure, FetchedArtifact]) =
+    new ArtifactSource[IO] {
+      def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
+        IO.pure(result)
+    }
 
-  private def fetched(sources: Path): FetchedArtifact =
+  private def fetched(
+      sources: Path,
+      binary: Path,
+      coords: MavenCoordinates = job.coordinates
+  ): FetchedArtifact =
     FetchedArtifact(
-      ResolvedJar(job.coordinates, Path("/nowhere/lib-1.0.0.jar")),
+      ResolvedJar(coords, binary),
       Some(sources),
       Nil
     )
@@ -80,11 +87,21 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
     )
   ).indexBytes
 
-  private def emptyIndex(work: Path): IO[Either[BuildFailure, BuiltIndex]] = {
+  private val zeroDocIndex = RepoFixture(
+    "lib",
+    "0" * 40,
+    "refs/tags/1.0.0",
+    GqlSnapshotKind.RELEASE,
+    Nil
+  ).indexBytes
+
+  private def indexWith(
+      bytes: scodec.bits.ByteVector
+  )(work: Path): IO[Either[BuildFailure, BuiltIndex]] = {
     val root = work / "src"
     Files[IO].createDirectories(root) *>
       fs2.Stream
-        .chunk(fs2.Chunk.byteVector(index))
+        .chunk(fs2.Chunk.byteVector(bytes))
         .through(Files[IO].writeAll(work / "index.scip"))
         .compile
         .drain
@@ -93,23 +110,42 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
 
   private def run(
       source: ArtifactSource[IO],
-      builder: ArtifactIndexBuilder[IO]
+      builder: ArtifactIndexBuilder[IO],
+      jobs: List[ArtifactJob] = List(job)
   ): IO[(Int, List[Told])] =
     for {
       told  <- Ref.of[IO, List[Told]](Nil)
-      queue <- Ref.of[IO, List[ArtifactJob]](List(job))
+      queue <- Ref.of[IO, List[ArtifactJob]](jobs)
       taken <- ArtifactIndexer.instance(horizon(told, queue), source, builder, Quiet).drain
       said  <- told.get
     } yield (taken, said)
 
-  test("an index is uploaded under the SHA-1 of the sources jar") {
-    run(publishing(sources => Right(fetched(sources))), building(emptyIndex)).map { (taken, said) =>
-      expect.same(1, taken) and
-        // sha1("abc")
-        expect.same(
-          List(Told.Uploaded("a9993e364706816aba3e25717850c26c9cd0d89d", index.size)),
-          said
-        )
+  test("an index is uploaded under a deterministic version-scoped SHA-256 of the jars") {
+    withJars { (sources, binary) =>
+      for {
+        expected   <- ArtifactIndexer.commitSha("1.0.0", Some(sources), binary)
+        otherVer   <- ArtifactIndexer.commitSha("1.0.1", Some(sources), binary)
+        (taken, s) <- run(publishing(Right(fetched(sources, binary))), building(indexWith(index)))
+      } yield expect.all(
+        taken == 1,
+        expected.length == 64,
+        expected != otherVer,
+        s == List(Told.Uploaded(expected, index.size))
+      )
+    }
+  }
+
+  test("an index with zero documents is reported as failed rather than uploaded") {
+    withJars { (sources, binary) =>
+      run(publishing(Right(fetched(sources, binary))), building(indexWith(zeroDocIndex))).map {
+        (taken, said) =>
+          expect.all(
+            taken == 1,
+            said.collect { case Told.Failed(ArtifactJobOutcome.FAILED, detail) =>
+              detail.contains("no documents")
+            } == List(true)
+          )
+      }
     }
   }
 
@@ -118,9 +154,9 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
   ) {
     for {
       absent <-
-        run(publishing(_ => Left(FetchFailure.NotPublished("not public"))), building(emptyIndex))
+        run(publishing(Left(FetchFailure.NotPublished("not public"))), building(indexWith(index)))
       offline <-
-        run(publishing(_ => Left(FetchFailure.Unreachable("timed out"))), building(emptyIndex))
+        run(publishing(Left(FetchFailure.Unreachable("timed out"))), building(indexWith(index)))
     } yield expect.all(
       absent._2 == List(Told.Failed(ArtifactJobOutcome.UNSUPPORTED, "not public")),
       offline._2 == List(Told.Failed(ArtifactJobOutcome.RETRY, "timed out"))
@@ -128,33 +164,37 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
   }
 
   test("what scip-java could not index is a failure, with what it said") {
-    for {
-      scala2 <- run(
-                  publishing(sources => Right(fetched(sources))),
-                  building(_ => IO.pure(Left(BuildFailure.Unsupported("a Scala 2 library"))))
-                )
-      broken <- run(
-                  publishing(sources => Right(fetched(sources))),
-                  building(_ => IO.pure(Left(BuildFailure.Failed("javac exited with code 1"))))
-                )
-    } yield expect.all(
-      scala2._2 == List(Told.Failed(ArtifactJobOutcome.UNSUPPORTED, "a Scala 2 library")),
-      broken._2 == List(Told.Failed(ArtifactJobOutcome.FAILED, "javac exited with code 1"))
-    )
+    withJars { (sources, binary) =>
+      for {
+        scala2 <- run(
+                    publishing(Right(fetched(sources, binary))),
+                    building(_ => IO.pure(Left(BuildFailure.Unsupported("a Scala 2 library"))))
+                  )
+        broken <- run(
+                    publishing(Right(fetched(sources, binary))),
+                    building(_ => IO.pure(Left(BuildFailure.Failed("javac exited with code 1"))))
+                  )
+      } yield expect.all(
+        scala2._2 == List(Told.Failed(ArtifactJobOutcome.UNSUPPORTED, "a Scala 2 library")),
+        broken._2 == List(Told.Failed(ArtifactJobOutcome.FAILED, "javac exited with code 1"))
+      )
+    }
   }
 
   test("anything else that goes wrong is worth another try, and the indexer goes on") {
-    run(
-      publishing(sources => Right(fetched(sources))),
-      building(_ => IO.raiseError(java.io.IOException("No space left on device")))
-    ).map { (taken, said) =>
-      expect.all(
-        taken == 1,
-        said.collect { case Told.Failed(outcome, detail) =>
-          (outcome, detail.contains("No space left"))
-        } ==
-          List((ArtifactJobOutcome.RETRY, true))
-      )
+    withJars { (sources, binary) =>
+      run(
+        publishing(Right(fetched(sources, binary))),
+        building(_ => IO.raiseError(java.io.IOException("No space left on device")))
+      ).map { (taken, said) =>
+        expect.all(
+          taken == 1,
+          said.collect { case Told.Failed(outcome, detail) =>
+            (outcome, detail.contains("No space left"))
+          } ==
+            List((ArtifactJobOutcome.RETRY, true))
+        )
+      }
     }
   }
 

@@ -170,8 +170,9 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       // same order — unsorted `Map` iteration order here is exactly what turns two
       // workers' overlapping batches into a deadlock instead of one waiting on the other.
       val distinct = rows.distinctBy(_.hash).sortBy(row => (row.hash.hi, row.hash.lo))
-      // The rows this updates were locked by the upsert just before, in the same
-      // transaction, so it takes no lock a concurrent worker could be waiting behind.
+      // Newly inserted rows were locked by the upsert just before, in the same transaction;
+      // pre-existing rows whose `display_name` is still null were skipped by the upsert's
+      // WHERE clause and are named here in hash order.
       val unnamed = distinct.flatMap { row =>
         if row.displayName.isEmpty then row.fallbackName.map(row.hash -> _) else None
       }

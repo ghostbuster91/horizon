@@ -190,11 +190,14 @@ final class ArtifactIndexer private (
 ) {
 
   /** Works until the queue is empty. Returns how many jobs it took. */
-  def drain: IO[Int] =
-    api.claim.flatMap {
-      case None      => IO.pure(0)
-      case Some(job) => handle(job) *> drain.map(_ + 1)
-    }
+  def drain: IO[Int] = {
+    def loop(taken: Int): IO[Int] =
+      api.claim.flatMap {
+        case None      => IO.pure(taken)
+        case Some(job) => handle(job) *> loop(taken + 1)
+      }
+    loop(0)
+  }
 
   /** Works for as long as it runs, asking again every `interval` while there is nothing. */
   def forever(interval: FiniteDuration): IO[Nothing] =
@@ -247,14 +250,32 @@ final class ArtifactIndexer private (
               IO.pure(Left(ArtifactJobOutcome.FAILED -> detail))
             case Right(built) =>
               for {
-                // A published artifact has no commit. The SHA-1 of what was indexed stands
-                // in for one: Maven's own checksum of the file, the same for the same bytes.
-                commit  <- ArtifactIndexer.sha1(fetched.sources.getOrElse(fetched.binary.jar))
+                // A published artifact has no commit. Hashing the version together with both
+                // jars gives a deterministic idempotency key that replaces on re-index while
+                // keeping two versions with identical sources jars from colliding on
+                // (repo_id, commit_sha, tool_name).
+                commit <-
+                  ArtifactIndexer.commitSha(job.version, fetched.sources, fetched.binary.jar)
                 sources <- CheckoutSources.instance(built.sourceRoot)
-                job     <- IndexFill
-                         .filled(built.index, sources)
-                         .use((filled, _) => api.upload(job, filled, commit))
-              } yield Right(job)
+                outcome <-
+                  IndexFill
+                    .filled(built.index, sources)
+                    .use { (filled, summary) =>
+                      if summary.documents == 0 then
+                        IO.pure(
+                          Left(
+                            ArtifactJobOutcome.FAILED ->
+                              "scip-java produced an index with no documents"
+                          )
+                        )
+                      else
+                        IndexFill
+                          .describe(summary)
+                          .traverse_(line => console.errorln(s"${job.coordinates.render}: $line"))
+                          .whenA(summary.missing.nonEmpty || summary.refused.nonEmpty) *>
+                          api.upload(job, filled, commit).map(Right(_))
+                    }
+              } yield outcome
           }
         }
     }
@@ -270,11 +291,19 @@ object ArtifactIndexer {
   ): ArtifactIndexer =
     new ArtifactIndexer(api, source, builder, console)
 
-  private[cli] def sha1(file: Path): IO[String] =
-    Files[IO]
-      .readAll(file)
-      .through(Hashing[IO].hash(HashAlgorithm.SHA1))
+  /** Deterministic 64-char SHA-256 over the version and both jars. */
+  private[cli] def commitSha(version: String, sources: Option[Path], binary: Path): IO[String] = {
+    val sep   = fs2.Stream.emit(0.toByte)
+    val bytes =
+      fs2.Stream.emits(version.getBytes(java.nio.charset.StandardCharsets.UTF_8)) ++
+        sep ++
+        sources.fold(fs2.Stream.empty)(Files[IO].readAll(_)) ++
+        sep ++
+        Files[IO].readAll(binary)
+    bytes
+      .through(Hashing[IO].hash(HashAlgorithm.SHA256))
       .compile
       .lastOrError
       .map(_.bytes.toByteVector.toHex)
+  }
 }

@@ -128,8 +128,10 @@ object ArtifactIndexerEndToEndSuite extends IOSuite {
       server  <- serve(Router(s"/${GraphQLRoutes.DefaultApiPath}" -> mounted.graphql))
       http    <- EmberClientBuilder.default[IO].build
       sources <- Files[IO].tempFile
+      binary  <- Files[IO].tempFile
       _       <- Resource.eval(
-             fs2.Stream.emit("abc").through(Files[IO].writeUtf8(sources)).compile.drain
+             fs2.Stream.emit("abc").through(Files[IO].writeUtf8(sources)).compile.drain *>
+               fs2.Stream.emit("bin").through(Files[IO].writeUtf8(binary)).compile.drain
            )
       indexed <- Resource.eval {
                    val endpoint =
@@ -148,13 +150,13 @@ object ArtifactIndexerEndToEndSuite extends IOSuite {
                                    endpoint,
                                    token
                                  ),
-                                 publishing(sources),
+                                 publishing(sources, binary),
                                  building
                                )
                      taken  <- indexer.drain
                      worker  = IngestWorker.instance(resources.pool, ingested.harness.objects, "e2e")
                      _      <- worker.runOnce.iterateWhile(identity)
-                     commit <- ArtifactIndexer.sha1(sources)
+                     commit <- ArtifactIndexer.commitSha("1.1.0", Some(sources), binary)
                    } yield Indexed(env, before, taken, commit)
                  }
     } yield indexed
@@ -275,14 +277,14 @@ object ArtifactIndexerEndToEndSuite extends IOSuite {
 
   // ---- stand-ins ----
 
-  /** The Maven repository: the sources jar is `abc`, and the binary jar is never opened. */
-  private def publishing(sources: Path): ArtifactSource[IO] =
+  /** The Maven repository: stand-in sources and binary jars. */
+  private def publishing(sources: Path, binary: Path): ArtifactSource[IO] =
     new ArtifactSource[IO] {
       def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
         IO.pure(
           Right(
             FetchedArtifact(
-              ResolvedJar(coordinates, Path("/nowhere/mylib-1.1.0.jar")),
+              ResolvedJar(coordinates, binary),
               Some(sources),
               Nil
             )

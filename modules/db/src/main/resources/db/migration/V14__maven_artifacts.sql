@@ -8,7 +8,7 @@
 -- last of those true whatever a later handshake tries.
 ALTER TABLE repo
     ADD CONSTRAINT repo_maven_has_no_ghe_id
-        CHECK (ghe_repo_id IS NULL OR ghe_org NOT LIKE 'maven:%');
+        CHECK (ghe_repo_id IS NULL OR lower(ghe_org) NOT LIKE 'maven:%');
 
 -- What an upload token is for. `repositories` is every token so far: bound to an explicit
 -- set of repositories (`upload_token_repo`). `artifacts` is an artifact indexer's: bound
@@ -60,6 +60,7 @@ CREATE TABLE artifact_index_job (
     lease_expires_at timestamptz,
     upload_id        uuid        REFERENCES index_upload ON DELETE SET NULL,
     detail           text,
+    next_attempt_at  timestamptz NOT NULL DEFAULT now(),
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now(),
     CHECK ((status = 'running') = (claim_id IS NOT NULL)),
@@ -69,6 +70,6 @@ CREATE TABLE artifact_index_job (
 CREATE UNIQUE INDEX artifact_index_job_claim ON artifact_index_job (claim_id)
     WHERE claim_id IS NOT NULL;
 
--- The claim's index: the oldest job an indexer could take.
-CREATE INDEX artifact_index_job_queue ON artifact_index_job (created_at)
+-- The claim's index: the oldest eligible job an indexer could take.
+CREATE INDEX artifact_index_job_queue ON artifact_index_job (next_attempt_at, created_at)
     WHERE status IN ('queued', 'running');

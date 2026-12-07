@@ -103,23 +103,30 @@ object ArtifactIndexBuilder {
   /** How much of an indexer's output is kept as the reason it failed. */
   private val OutputTail: Int = 3000
 
+  /** Upper bound on subprocess output kept in memory (per stream), large enough to retain
+    * all missing-source warnings from TASTy while preventing OOM on chatty compiler errors.
+    */
+  private val MaxCapturedChars: Int = 2 * 1024 * 1024
+
   def instance(tools: Tools, timeout: FiniteDuration): ArtifactIndexBuilder[IO] =
     new ArtifactIndexBuilder[IO] {
 
       def build(artifact: FetchedArtifact, work: Path): IO[Either[BuildFailure, BuiltIndex]] =
-        for {
+        (for {
           binary  <- ArtifactSources.entries(artifact.binary.jar)
           sources <- artifact.sources.traverse(ArtifactSources.entries)
-          built   <- (ArtifactSources.plan(binary, sources), artifact.sources) match {
-                     case (Left(why), _)                                 => IO.pure(Left(BuildFailure.Unsupported(why)))
-                     case (Right(ArtifactSources.Plan.Tasty), Some(jar)) =>
-                       tasty(artifact, jar, work)
-                     case (Right(ArtifactSources.Plan.Javac), Some(jar)) =>
+          built   <- (ArtifactSources.plan(binary, sources), artifact.sources, sources) match {
+                     case (Left(why), _, _)                                             => IO.pure(Left(BuildFailure.Unsupported(why)))
+                     case (Right(ArtifactSources.Plan.Tasty), Some(jar), Some(entries)) =>
+                       tasty(artifact, jar, entries, work)
+                     case (Right(ArtifactSources.Plan.Javac), Some(jar), Some(_)) =>
                        javac(artifact, jar, work)
-                     case (Right(_), None) =>
+                     case _ =>
                        IO.pure(Left(BuildFailure.Unsupported("it publishes no sources jar")))
                    }
-        } yield built
+        } yield built).recover { case limit: ArtifactSources.LimitExceeded =>
+          Left(BuildFailure.Failed(limit.message))
+        }
 
       /** Compiles the sources jar as scip-java's manual build does: `javac` with the SCIP
         * plugin, against the dependencies. The artifact's own binary jar is on the classpath
@@ -169,6 +176,7 @@ object ArtifactIndexBuilder {
       private def tasty(
           artifact: FetchedArtifact,
           sources: Path,
+          entries: List[String],
           work: Path
       ): IO[Either[BuildFailure, BuiltIndex]] = {
         val (root, targetroot, _, index) = layout(work)
@@ -189,7 +197,6 @@ object ArtifactIndexBuilder {
         for {
           _               <- Files[IO].createDirectories(root)
           probe           <- run(read, work)
-          entries         <- ArtifactSources.entries(sources)
           recorded         = ArtifactSources.missingTastySources(probe.output)
           (placed, absent) = ArtifactSources.placeTastySources(recorded, entries)
           built           <-
@@ -208,36 +215,63 @@ object ArtifactIndexBuilder {
               for {
                 _ <- ArtifactSources.unpack(sources, root, placed.toMap.get)
                 _ <- Files[IO].deleteRecursively(targetroot).handleError(_ => ())
-                // It exits with 1 when any file is still missing. Whether it indexed anything is
-                // the aggregate's to say.
-                _   <- run(read, work)
-                _   <- Files[IO].createDirectories(meta)
-                _   <- write(meta / "self.dependencies.txt", dependenciesTxt(artifact))
-                ran <- run(
-                         List(
-                           tools.scipJava,
-                           "aggregate",
-                           "--cwd",
-                           root.toString,
-                           "--output",
-                           index.toString,
-                           "--targetroot",
-                           targetroot.toString,
-                           "--targetroot",
-                           meta.toString
-                         ),
-                         work
-                       )
-                built <- finished(ran, index, root)
-              } yield built.leftMap {
-                case BuildFailure.Failed(detail) if absent.nonEmpty =>
-                  BuildFailure.Failed(
-                    s"$detail\n(${absent.size} source files were not in its sources jar)"
-                  )
-                case other => other
-              }
+                // It exits with 1 when any file is still missing, so a non-zero exit alone
+                // is not fatal; a timeout (-1) or producing no semanticdb files at all is.
+                second     <- run(read, work)
+                semanticdb <- hasSemanticdb(targetroot)
+                built      <-
+                  if second.exit == -1 then IO.pure(Left(BuildFailure.Failed(second.tail)))
+                  else if !semanticdb then
+                    IO.pure(
+                      Left(
+                        BuildFailure.Failed(
+                          s"scip-java's TASTy reader produced no semanticdb files (exit ${second.exit}):\n${second.tail}"
+                        )
+                      )
+                    )
+                  else
+                    for {
+                      _   <- Files[IO].createDirectories(meta)
+                      _   <- write(meta / "self.dependencies.txt", dependenciesTxt(artifact))
+                      ran <- run(
+                               List(
+                                 tools.scipJava,
+                                 "aggregate",
+                                 "--cwd",
+                                 root.toString,
+                                 "--output",
+                                 index.toString,
+                                 "--targetroot",
+                                 targetroot.toString,
+                                 "--targetroot",
+                                 meta.toString
+                               ),
+                               work
+                             )
+                      built <- finished(ran, index, root)
+                    } yield built.leftMap {
+                      case BuildFailure.Failed(detail) if absent.nonEmpty =>
+                        BuildFailure.Failed(
+                          s"$detail\n(${absent.size} source files were not in its sources jar)"
+                        )
+                      case other => other
+                    }
+              } yield built
         } yield built
       }
+
+      private def hasSemanticdb(targetroot: Path): IO[Boolean] =
+        Files[IO]
+          .exists(targetroot)
+          .ifM(
+            Files[IO]
+              .walk(targetroot)
+              .exists(_.fileName.toString.endsWith(".semanticdb"))
+              .compile
+              .lastOrError
+              .handleError(_ => false),
+            IO.pure(false)
+          )
 
       private def layout(work: Path): (Path, Path, Path, Path) =
         (work / "src", work / "targetroot", work / "scip-java.json", work / "index.scip")
@@ -264,23 +298,56 @@ object ArtifactIndexBuilder {
         def tail: String = output.takeRight(OutputTail)
       }
 
-      /** Both streams are read as the process writes them, or a full pipe would stop it. */
+      /** Both streams are read as the process writes them, or a full pipe would stop it.
+        * Each stream keeps at most [[MaxCapturedChars]] of tail output in memory, and stdout
+        * and stderr are joined with a newline so stderr lines stay anchored at `^`.
+        */
       private def run(command: List[String], directory: Path): IO[Ran] =
         ProcessBuilder(command.head, command.tail)
           .withWorkingDirectory(directory)
           .spawn[IO]
           .use { process =>
             (
-              process.stdout.through(fs2.text.utf8.decode).compile.string,
-              process.stderr.through(fs2.text.utf8.decode).compile.string,
+              drainBounded(process.stdout, MaxCapturedChars),
+              drainBounded(process.stderr, MaxCapturedChars),
               process.exitValue
-            ).parMapN((out, err, exit) => Ran(exit, out + err))
+            ).parMapN((out, err, exit) => Ran(exit, joinOutput(out, err)))
           }
           .timeoutTo(
             timeout,
             IO.pure(Ran(-1, s"${command.take(2).mkString(" ")} did not finish within $timeout"))
           )
     }
+
+  private[cli] def drainBounded(stream: fs2.Stream[IO, Byte], maxChars: Int): IO[String] =
+    stream
+      .through(fs2.text.utf8.decode)
+      .compile
+      .fold(Vector.empty[String] -> 0) { case ((chunks, len), chunk) =>
+        val next = chunks :+ chunk
+        val size = len + chunk.length
+        if size <= maxChars then (next, size)
+        else trimHead(next, size, maxChars)
+      }
+      .map { case (chunks, _) =>
+        val combined = chunks.mkString
+        if combined.length > maxChars then combined.takeRight(maxChars) else combined
+      }
+
+  @annotation.tailrec
+  private def trimHead(
+      chunks: Vector[String],
+      size: Int,
+      maxChars: Int
+  ): (Vector[String], Int) =
+    if chunks.size <= 1 || size - chunks.head.length < maxChars then (chunks, size)
+    else trimHead(chunks.tail, size - chunks.head.length, maxChars)
+
+  private[cli] def joinOutput(out: String, err: String): String =
+    if out.isEmpty then err
+    else if err.isEmpty then out
+    else if out.endsWith("\n") then out + err
+    else s"$out\n$err"
 
   /** scip-java's manual build file. `-proc:none`: an annotation processor is the library's
     * own build's business, and running one here would be running code from the jar.
