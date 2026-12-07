@@ -45,6 +45,41 @@ Not in scope: full-text or regex search, blame, diffs, PR integration, a web UI,
 completion, diagnostics or rename in the editor. Only JVM languages are indexed today,
 through scip-java.
 
+### Where Horizon helps most
+
+Horizon is most useful for **fan-out discovery across repositories**, rather than fan-in
+or single-repository navigation — especially for coding agents.
+
+Inside a single repository, coding agents are already effective: the source is on disk,
+simple grep is fast, and go-to-definition works locally through a language server or MCP.
+Even looking *inward* at a dependency (fan-in) can often be approximated from sources jars
+or a clone, though Horizon still helps by resolving the exact release version a build
+compiled against without cloning anything.
+
+Where agents struggle is looking **outward** from a repository into the rest of the
+organization, where downstream callers are not in the checkout and no dependency jar
+points back to them:
+
+- **Find all references across repositories ("who uses this method?"):** list every caller
+  of a method, type, or overload across all indexed repositories — aggregated across
+  library versions — before changing a signature, deprecating an API, or removing dead
+  code.
+- **Cross-repository implementations:** find who implements an interface or overrides a
+  method in downstream services.
+- **Fleet-wide dependency audits:** see which repositories' default branches resolve a
+  library at a given version or range (for example, during a migration or security
+  advisory), including dependency scopes.
+- **Compiler-resolved precision without cloning everything:** cloning and grepping dozens
+  or hundreds of repositories is slow, noisy on common names (`.toPath`, overloaded
+  methods, same-named types in different packages, comments), and misses calls with no
+  matching name at the call site. Because Horizon indexes compiler-resolved SCIP symbols,
+  one query answers the exact overload and receiver type across every repository you have
+  access to.
+
+Horizon sits alongside local tools rather than replacing them: keep reading and grepping
+your current checkout on disk, and use Horizon for everything beyond that repository's
+boundary.
+
 ### How the cross-repository linking works
 
 After aggregation, scip-java writes every symbol with the package coordinates of the
@@ -372,6 +407,13 @@ directory of that commit, which is how the Neovim plugin browses from an open fi
 gives Claude Code, or any other MCP client, the same cross-repository index as tools
 ([ADR 0011](docs/adr/0011-mcp-server.md)). It uses the session that `horizon login`
 stores.
+
+An agent already navigates a single repository well using local file reads, grep, and
+local go-to-definition. `horizon mcp` adds the **fan-out discovery** an agent cannot get
+from one checkout — finding all callers of a method across repositories, checking
+downstream implementations, auditing which services depend on a library version, and
+reading the files in other repositories that turn up (see
+[Where Horizon helps most](#where-horizon-helps-most)).
 
 ```sh
 horizon login --url https://horizon.example.com
