@@ -77,7 +77,8 @@ lazy val root = (project in file("."))
     lsp,
     mcp,
     cli,
-    browserExtension
+    browserExtension,
+    adminPanel
   )
   .settings(
     name           := "horizon",
@@ -409,6 +410,19 @@ lazy val api = (project in file("modules/api"))
     // runs if the JVM exits.
     Test / fork         := true,
     Compile / mainClass := Some("horizon.api.Main"),
+    // The admin panel (ADR 0041) is served from the api's own jar: its linked script and
+    // its static files, under `horizon/admin/`, which `AdminRoutes` reads at startup.
+    Compile / resourceGenerators += Def.task {
+      Def.uncached {
+        val linked = (adminPanel / Compile / fullLinkJSOutput).value
+        val web    = (adminPanel / Compile / resourceDirectory).value
+        val out    = (Compile / resourceManaged).value / "horizon" / "admin"
+        IO.delete(out)
+        IO.copyDirectory(web, out)
+        IO.copyFile(linked / "main.js", out / "admin.js")
+        (out ** "*").get().filter(_.isFile)
+      }
+    }.taskValue,
     libraryDependencies ++= Seq(
       "com.github.ghostdogpr" %% "caliban"             % calibanVersion,
       "com.github.ghostdogpr" %% "caliban-http4s"      % calibanVersion,
@@ -606,4 +620,27 @@ lazy val browserExtension = (project in file("modules/browser-extension"))
       IO.zip(Path.allSubpaths(out), zip, None)
       out
     }
+  )
+
+// The admin panel (ADR 0041): the page at `/admin` where an admin approves the libraries
+// to index (ADR 0037). Scala.js, linked to one classic script that the api serves from its
+// own jar next to the page and its stylesheet (`src/main/resources`), so the panel ships
+// with the api and needs nothing else deployed. A client of the GraphQL API only: it sends
+// `AdminQueries` by hash, with the browser's session cookie.
+lazy val adminPanel = (project in file("modules/admin-panel"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(apiQueriesJS)
+  .settings(
+    name                            := "horizon-admin-panel",
+    scalaJSUseMainModuleInitializer := true,
+    // sbt-scalajs resolves its linker when it links, outside any `update`; `scn lock-sbt`
+    // scans this key so `nix build` has it offline (ADR 0041).
+    scalaJSLinkerModules := Seq("org.scala-js" %% "scalajs-linker" % scalaJSVersion),
+    libraryDependencies ++= Seq(
+      "org.scala-js"  %% "scalajs-dom"  % "2.8.1",
+      "org.typelevel" %% "cats-effect"  % catsEffectVersion,
+      "io.circe"      %% "circe-core"   % circeVersion,
+      "io.circe"      %% "circe-parser" % circeVersion,
+      "org.typelevel" %% "weaver-cats"  % "0.13.1" % Test
+    )
   )

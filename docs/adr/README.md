@@ -46,6 +46,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0038](0038-a-release-keeps-what-a-branch-head-keeps.md) | A release keeps its occurrences and postings | Accepted |
 | [0039](0039-cross-repo-text-search.md) | Cross-repository text search over `source_text` with Postgres `pg_trgm` and RE2J | Accepted |
 | [0040](0040-jvm-runtime-and-database-size-metrics.md) | JVM runtime, Cats Effect runtime, and database size metrics | Accepted |
+| [0041](0041-an-admin-panel-served-by-the-api.md) | An admin panel, in Scala.js, served by the api from its own jar | Accepted |
 
 ## Conventions
 

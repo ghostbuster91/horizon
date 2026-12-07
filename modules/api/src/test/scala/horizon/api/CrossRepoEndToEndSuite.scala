@@ -356,14 +356,14 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
       expect.same(None, foreign.nearestSnapshot)
   }
 
-  test("every LSP, MCP and browser query is valid against the schema") { ingested =>
+  test("every LSP, MCP, browser and admin query is valid against the schema") { ingested =>
     ingested.harness.withEnv { env =>
       runZio(
         GraphQLApi.build(env).flatMap(api => ZIO.fromEither(api.interpreterEither)).flatMap {
           interpreter =>
             ZIO.foreach(
               horizon.queries.LspQueries.all ++ horizon.queries.McpQueries.all ++
-                horizon.queries.BrowserQueries.all
+                horizon.queries.BrowserQueries.all ++ horizon.queries.AdminQueries.all
             )(q => interpreter.check(q.text).either.map(q.operationName -> _))
         }
       ).map { results =>

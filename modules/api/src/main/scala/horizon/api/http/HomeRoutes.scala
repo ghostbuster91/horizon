@@ -42,6 +42,7 @@ object HomeRoutes {
       |<ul>
       |  <li><a href="/login">Sign in</a> with your GitHub account</li>
       |  <li><a href="/graphiql">GraphiQL</a> — explore the GraphQL API once signed in</li>
+      |  <li><a href="/admin">Admin</a> — approve the libraries to index, for Horizon's admins</li>
       |</ul>
       |<p>To use Horizon from an editor or agent, run <code>horizon login</code> in a terminal.</p>
       |</body>

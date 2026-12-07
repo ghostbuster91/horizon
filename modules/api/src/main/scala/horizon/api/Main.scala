@@ -19,6 +19,7 @@ import zio.interop.catz.*
 import zio.{Task, ZIO}
 
 import horizon.api.http.{
+  AdminRoutes,
   CorsPolicy,
   DeviceLoginRoutes,
   GheWebhookRoutes,
@@ -43,7 +44,7 @@ import horizon.auth.{
 }
 import horizon.db.{Migrations, Sessions}
 import horizon.objects.{ObjectStore, S3ObjectStore}
-import horizon.queries.{BrowserQueries, LspQueries, McpQueries, PersistedQuery}
+import horizon.queries.{AdminQueries, BrowserQueries, LspQueries, McpQueries, PersistedQuery}
 import horizon.telemetry.{Log, LogContext, Telemetry}
 
 /** The `api` role of spec §4's "one binary, two roles" (`horizon.ingest.Main` is the
@@ -112,7 +113,10 @@ object Main extends IOApp {
                    adHocRateLimiter = limiter,
                    bearerRateLimiter = bearerLimiter
                  )
-                 .flatMap(mounted => serveHttp(config, appResources, mounted, deviceLimiter))
+                 .zip(AdminRoutes.Assets.load)
+                 .flatMap((mounted, admin) =>
+                   serveHttp(config, appResources, mounted, admin, deviceLimiter)
+                 )
              logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}") *>
                logger.info(
                  if config.gheWebhookSecret.isDefined then
@@ -133,16 +137,19 @@ object Main extends IOApp {
   }
 
   /** Every query a shipped client sends by hash: the editor's (ADR 0010), the agent's (ADR
-    * 0011) and the browser extension's (ADR 0035). End-to-end suites mount exactly this, so
-    * a query left out fails them.
+    * 0011), the browser extension's (ADR 0035) and the admin panel's (ADR 0041). End-to-end
+    * suites mount exactly this, so a query left out fails them.
     */
   val PersistedQueries: Map[String, String] =
-    PersistedQuery.byHash(LspQueries.all ++ McpQueries.all ++ BrowserQueries.all)
+    PersistedQuery.byHash(
+      LspQueries.all ++ McpQueries.all ++ BrowserQueries.all ++ AdminQueries.all
+    )
 
   private def serveHttp(
       config: ApiConfig,
       appResources: AppResources,
       mounted: GraphQLRoutes.Mounted,
+      admin: AdminRoutes.Assets,
       deviceLimiter: DeviceLoginRoutes.RateLimiters
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
@@ -151,6 +158,7 @@ object Main extends IOApp {
       GheWebhookRoutes.routes(appResources, _)
     )
     val rootRoutes = HomeRoutes.routes <+>
+      AdminRoutes.routes(admin, appResources) <+>
       HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
       DeviceLoginRoutes.routes(appResources, deviceLimiter) <+>

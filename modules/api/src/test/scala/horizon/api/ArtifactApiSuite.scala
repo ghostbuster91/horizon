@@ -118,6 +118,37 @@ object ArtifactApiSuite extends SimpleIOSuite {
     }
   }
 
+  test("the admin panel's queries run by hash, as the panel sends them, and only for an admin") {
+    import caliban.Value.StringValue
+    import horizon.queries.AdminQueries
+    val api   = harness("artifact_api_panel")
+    val guava = Map(
+      "groupId"    -> StringValue("com.google.guava"),
+      "artifactId" -> StringValue("guava")
+    )
+    api.withEnv { env =>
+      for {
+        refused  <- persisted(env, stranger, AdminQueries.ApproveArtifact, guava)
+        approved <- persisted(env, admin, AdminQueries.ApproveArtifact, guava)
+        listed   <- persisted(
+                    env,
+                    admin,
+                    AdminQueries.UnindexedArtifacts,
+                    Map("query" -> StringValue("guava"))
+                  )
+        standing <- persisted(env, admin, AdminQueries.ApprovedArtifacts, Map.empty)
+        revoked  <- persisted(env, admin, AdminQueries.RevokeArtifactApproval, guava)
+      } yield expect.all(
+        refused.left.exists(_.contains("admin")),
+        approved == Right(Json.obj("approveArtifact" -> Json.True)),
+        listed.map(names) == Right(List("com.google.guava:guava")),
+        standing.map(at(_, "approvedArtifacts").values.toList.flatten.map(nameOf)) ==
+          Right(List("com.google.guava:guava")),
+        revoked == Right(Json.obj("revokeArtifactApproval" -> Json.True))
+      )
+    }
+  }
+
   test(
     "an indexer claims an approved version, uploads it as a release of its artifact, and is done"
   ) {
@@ -401,6 +432,37 @@ object ArtifactApiSuite extends SimpleIOSuite {
       if response.errors.nonEmpty then IO.pure(Left(response.errors.mkString("; ")))
       else IO.fromEither(io.circe.parser.parse(response.data.toString)).map(Right(_))
     }
+
+  /** As [[run]], sent the way a client sends a persisted query: its hash, no text. */
+  private def persisted(
+      env: Env,
+      viewer: ViewerContext,
+      query: horizon.queries.PersistedQuery,
+      variables: Map[String, caliban.InputValue]
+  ): IO[Either[String, Json]] = {
+    import caliban.{InputValue, Value}
+    val request = GraphQLRequest(
+      operationName = Some(query.operationName),
+      variables = Some(variables),
+      extensions = Some(
+        Map(
+          "persistedQuery" -> InputValue.ObjectValue(
+            Map("version" -> Value.IntValue(1), "sha256Hash" -> Value.StringValue(query.hash))
+          )
+        )
+      )
+    )
+    runZio(
+      GraphQLApi.build(env, Main.PersistedQueries).flatMap { api =>
+        ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
+          interpreter.provideEnvironment(ZEnvironment(viewer)).executeRequest(request)
+        }
+      }
+    ).flatMap { response =>
+      if response.errors.nonEmpty then IO.pure(Left(response.errors.mkString("; ")))
+      else IO.fromEither(io.circe.parser.parse(response.data.toString)).map(Right(_))
+    }
+  }
 
   private def one[A: Decoder](
       env: Env,

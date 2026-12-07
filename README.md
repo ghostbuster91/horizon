@@ -108,7 +108,7 @@ S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state. (A third 
 
 ```sh
 horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
-horizon api      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /login, /healthz, /readyz
+horizon api      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /admin, /login, /healthz, /readyz
 ```
 
 You need a GHE OAuth app with **Enable Device Flow** ticked, since editors log in through
@@ -336,7 +336,11 @@ repository instead ([ADR 0037](docs/adr/0037-maven-artifacts-indexed-from-what-t
 
 1. **Name the admins.** Set `HORIZON_ADMIN_LOGINS` on the `api` to a comma-separated list
    of GHE logins.
-2. **Approve libraries**, signed in as one of them, in GraphiQL:
+2. **Approve libraries**, signed in as one of them, at **`/admin`**, the admin panel
+   ([ADR 0041](docs/adr/0041-an-admin-panel-served-by-the-api.md)). It lists every library
+   indexed code uses and nothing provides, most used first. Filter it, tick the ones to
+   index and approve them together. Revoke an approval, or retry a version that failed,
+   from the same page. The same is in GraphQL, for scripts:
 
    ```graphql
    { unindexedArtifacts(first: 50) {        # used by indexed code, provided by nothing

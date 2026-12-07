@@ -1,0 +1,92 @@
+/* The admin panel (ADR 0041). System colors and fonts only, so it follows the browser's
+   light or dark theme and loads nothing else. */
+
+:root {
+  color-scheme: light dark;
+  --fg: CanvasText;
+  --bg: Canvas;
+  --muted: color-mix(in srgb, CanvasText 60%, Canvas);
+  --line: color-mix(in srgb, CanvasText 14%, Canvas);
+  --tint: color-mix(in srgb, CanvasText 5%, Canvas);
+  --accent: #2f6fde;
+  --good: #2e8540;
+  --warn: #b7791f;
+  --bad: #c53030;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+body { margin: 0; color: var(--fg); background: var(--bg); }
+main { max-width: 72rem; margin: 0 auto; padding: 1.5rem 1.5rem 4rem; }
+[hidden] { display: none !important; }
+
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+h1 { font-size: 1.25rem; margin: 0; font-weight: 600; }
+h1 a { color: inherit; text-decoration: none; }
+.who, .quiet, .lede { color: var(--muted); }
+.lede { margin: 1rem 0; max-width: 46rem; }
+.problem { color: var(--bad); }
+
+button {
+  font: inherit; padding: 0.3rem 0.75rem; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit;
+}
+button:hover:not(:disabled) { background: var(--tint); }
+button:disabled { cursor: default; opacity: 0.45; }
+button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, black); }
+button.small { padding: 0.05rem 0.5rem; font-size: 0.85em; }
+
+.tabs { display: flex; gap: 0.25rem; margin-top: 1.25rem; border-bottom: 1px solid var(--line); }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 0.5rem 0.75rem; }
+.tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); font-weight: 600; }
+
+.notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  margin-top: 1rem; padding: 0.5rem 0.75rem; border-radius: 6px;
+  background: color-mix(in srgb, var(--good) 12%, var(--bg));
+}
+.notice.problem { background: color-mix(in srgb, var(--bad) 12%, var(--bg)); color: inherit; }
+
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
+.toolbar input[type="search"] {
+  flex: 1 1 18rem; font: inherit; padding: 0.35rem 0.6rem;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit;
+}
+.segmented { display: inline-flex; }
+.segmented button { border-radius: 0; margin-left: -1px; }
+.segmented button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.segmented button:last-child { border-radius: 0 6px 6px 0; }
+.segmented button[aria-pressed="true"] { background: var(--tint); font-weight: 600; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+th .sort { border: none; padding: 0; background: none; color: inherit; font-weight: inherit; }
+th[aria-sort="descending"] .sort::after { content: " ↓"; }
+th[aria-sort="ascending"] .sort::after { content: " ↑"; }
+td.pick, th.pick { width: 1.5rem; }
+td.count, td.when { white-space: nowrap; color: var(--muted); }
+td.act { text-align: right; white-space: nowrap; }
+tr.pending { opacity: 0.55; }
+
+.library { font-family: ui-monospace, monospace; }
+.library .group { color: var(--muted); }
+.library .artifact { font-weight: 600; }
+.library .approved {
+  margin-left: 0.5rem; font-family: system-ui, sans-serif; font-size: 0.8em;
+  color: var(--good);
+}
+
+/* A wrapper inside the cell: a flex `td` leaves the table and loses its row's borders. */
+.versions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.version {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
+  padding: 0.1rem 0.5rem; border-radius: 6px; border: 1px solid var(--line);
+}
+.version .number { font-family: ui-monospace, monospace; }
+.version .state, .version .uses { font-size: 0.85em; color: var(--muted); }
+.version.queued .state, .version.indexing .state, .version.ingesting .state { color: var(--accent); }
+.version.failed { border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
+.version.failed .state { color: var(--bad); }
+.version.unsupported .state { color: var(--warn); }
+.version .detail { flex-basis: 100%; font-size: 0.85em; color: var(--muted); white-space: pre-wrap; }
