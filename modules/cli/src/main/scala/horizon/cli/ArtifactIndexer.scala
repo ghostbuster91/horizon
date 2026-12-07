@@ -256,7 +256,7 @@ final class ArtifactIndexer private (
                 // (repo_id, commit_sha, tool_name).
                 commit <-
                   ArtifactIndexer.commitSha(job.version, fetched.sources, fetched.binary.jar)
-                sources <- CheckoutSources.instance(built.sourceRoot)
+                sources <- CheckoutSources.directory(built.sourceRoot)
                 outcome <-
                   IndexFill
                     .filled(built.index, sources)

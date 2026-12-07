@@ -47,6 +47,23 @@ object CheckoutSources {
       commit: String,
       maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
   ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
+    open(sourceRoot, Some(commit), maxFileBytes)
+
+  /** Source texts from a plain directory that is not a git checkout (e.g. an unpacked
+    * Maven sources jar for `horizon indexer`, ADR 0037): fills indexed documents from
+    * `sourceRoot` without looking for git-tracked files.
+    */
+  def directory(
+      sourceRoot: Path,
+      maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
+  ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
+    open(sourceRoot, None, maxFileBytes)
+
+  private def open(
+      sourceRoot: Path,
+      commit: Option[String],
+      maxFileBytes: Long
+  ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
     Files[IO]
       .realPath(sourceRoot)
       .adaptError { case _: NoSuchFileException =>
@@ -80,7 +97,7 @@ object CheckoutSources {
   private def forProjectRoot(
       root: Path,
       projectRoot: String,
-      commit: String,
+      commit: Option[String],
       maxFileBytes: Long
   ): IO[SourceTexts[IO]] =
     fileUri(projectRoot) match {
@@ -107,11 +124,15 @@ object CheckoutSources {
       override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
     }
 
-  private final case class Checkout(root: Path, base: Path, commit: String, maxFileBytes: Long)
-      extends SourceTexts[IO] {
+  private final case class Checkout(
+      root: Path,
+      base: Path,
+      commit: Option[String],
+      maxFileBytes: Long
+  ) extends SourceTexts[IO] {
 
     override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] =
-      TrackedFiles.of(root, base, commit, indexed)
+      commit.fold(Stream.empty)(TrackedFiles.of(root, base, _, indexed))
 
     override def read(relativePath: String): IO[SourceLookup] =
       parsePath(relativePath) match {
