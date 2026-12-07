@@ -181,6 +181,28 @@ object McpEndToEndSuite extends IOSuite {
       }
   }
 
+  test("search_text finds matches across default branches with 1-based positions and ACLs") {
+    agents =>
+      for {
+        humanOut <- ok[SearchTextOutput](
+                      agents.human,
+                      "search_text",
+                      """{"query":"Greeter","excludeRepository":"acme/consumer"}"""
+                    )
+        anonOut <- ok[SearchTextOutput](
+                     agents.anonymous,
+                     "search_text",
+                     """{"query":"Greeter"}"""
+                   )
+      } yield expect.all(
+        !humanOut.truncated,
+        humanOut.matches.nonEmpty,
+        humanOut.matches.forall(_.repository != s"$Org/consumer"),
+        humanOut.matches.forall(m => m.line >= 1 && m.column >= 1 && m.snippet.contains("Greeter")),
+        // Billing is internal, so anonymous only sees public repos (consumer).
+        anonOut.matches.forall(_.repository != s"$Org/billing")
+      )
+  }
   test("describe_symbol gives the release's definition and package") { agents =>
     ok[DescribeSymbolOutput](agents.human, "describe_symbol", s"""{"symbol":${json(LibGreet)}}""")
       .map { out =>

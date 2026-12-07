@@ -256,6 +256,15 @@ millions of individually-uninteresting rows:
   prefix: `SnapshotGc` deletes one once no document names it and its grace period has
   passed. Ingest claims the row before writing the object, and both before the document,
   so anything new that stores or drops a text has to keep that order.
+- **Cross-repo text search** (ADR 0039): `source_text_search` (`V15`) is a 1:1 sibling of
+  `source_text` with a `pg_trgm` GIN index, populated only for `branch_head` snapshots (≤ 1
+  MiB, NUL-free) and pruned by `SnapshotGc` when a text becomes release-only (unreferenced
+  `source_text` rows cascade automatically). `TextSearch` uses Postgres + SQL ACLs +
+  default-branch-head scope (ADR 0027) for candidate lookup (`RegexLiterals` extracts sound
+  required literals for regexes; `SET LOCAL statement_timeout` bounds query latency), then
+  fetches candidate S3 blobs in bounded chunks to verify exact/RE2J matches (`TextMatcher`)
+  and extract line numbers and snippets. Exposed as GraphQL `Query.searchText` and MCP
+  `search_text` (`McpQueries.SearchText`).
 
 Two snapshot **kinds** drive two different retention profiles (`snapshot.kind`):
 `branch_head` (aggressively GC'd) and `release` (kept while a `ready` snapshot consumes a

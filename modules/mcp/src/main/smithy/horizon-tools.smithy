@@ -17,6 +17,7 @@ use mcptraits#mcpTool
 service HorizonTools {
     operations: [
         SearchSymbols
+        SearchText
         DescribeSymbol
         FindReferences
         FindImplementations
@@ -55,6 +56,57 @@ operation SearchSymbols {
     output := {
         @required
         symbols: SymbolHits
+    }
+}
+
+/// Search file contents across every repository you can see — configs, build files, SQL
+/// migrations, schemas, docs, and source code. Use this for Kafka topics, HTTP routes,
+/// env vars, feature flags, config keys, SQL tables, and non-JVM files where
+/// search_symbols and find_references cannot help. Each repository is searched on its
+/// default branch head only, so results are not duplicated across branches or releases.
+@mcpTool(name: "search_text")
+@readonly
+operation SearchText {
+    input := {
+        /// Substring to search for, or an RE2 regular expression when `regex` is true.
+        /// At least 3 characters. For global searches without `repository`, must contain
+        /// an indexable literal of at least 3 alphanumeric characters.
+        @required
+        query: String
+
+        /// Treat `query` as an RE2 regular expression instead of a literal substring.
+        regex: Boolean = false
+
+        /// Match case sensitively. Defaults to case-insensitive.
+        caseSensitive: Boolean = false
+
+        /// Restrict the search to one repository (`owner/name`).
+        repository: String
+
+        /// Leave out matches inside this repository (`owner/name`), e.g. the one you
+        /// are working in, which you can search locally.
+        excludeRepository: String
+
+        /// Filter file paths by substring or glob, e.g. `*.conf`, `db/migration/`,
+        /// `build.sbt`.
+        path: String
+
+        /// How many matches to return, at most 200.
+        limit: Integer = 50
+    }
+
+    output := {
+        @required
+        matches: TextMatches
+
+        /// True when more matches exist beyond `limit`, per-file hit caps, or the
+        /// candidate file cap. Narrow with `repository`, `path`, or a more specific query.
+        @required
+        truncated: Boolean
+
+        /// Number of distinct files represented in `matches`.
+        @required
+        fileCount: Integer
     }
 }
 
@@ -786,4 +838,35 @@ structure RepositoryInfo {
 
 list Repositories {
     member: RepositoryInfo
+}
+
+/// One text search match. `line` and `column` are 1-based.
+structure TextMatch {
+    /// `owner/name`.
+    @required
+    repository: String
+
+    /// The file's path from the repository root.
+    @required
+    path: String
+
+    /// The commit the match belongs to: pass it as `revision` to read_file.
+    @required
+    commit: String
+
+    /// 1-based line number.
+    @required
+    line: Integer
+
+    /// 1-based column of the match start.
+    @required
+    column: Integer
+
+    /// The matching line text (bounded for very long lines).
+    @required
+    snippet: String
+}
+
+list TextMatches {
+    member: TextMatch
 }

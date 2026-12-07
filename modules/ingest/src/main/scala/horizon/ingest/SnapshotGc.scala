@@ -58,6 +58,10 @@ final case class GcReport(
     blobsDeleted: Int,
     /** Stored source texts no document named any more (ADR 0033), rows and objects. */
     sourceTextsDeleted: Int,
+    /** `source_text_search` rows pruned because no `branch_head` document names their
+      * `source_text` any more (ADR 0039; e.g. retained only by a `release`).
+      */
+    searchTextsPruned: Int = 0,
     uploadsAbandoned: Int,
     /** Staged dependency lists dropped (ADR 0036): one per upload, not per row. */
     dependencyListsDropped: Int,
@@ -105,15 +109,16 @@ object SnapshotGc {
 
     override def runOnce: IO[GcReport] =
       for {
-        idleRetired      <- retireIdleBranchHeads
-        branchHeadResult <- sweepBranchHeads
-        failedResult     <- sweepFailedSnapshots
-        releaseResult    <- sweepDroppableReleases
-        sourceTexts      <- sweepSourceTexts(0)
-        uploadsAbandoned <- abandonExpiredUploads
-        listsDropped     <- dropFinishedDependencyLists
-        oauthDeleted     <- pruneExpiredOAuthAttempts
-        sessionsDeleted  <- pruneExpiredSessions
+        idleRetired       <- retireIdleBranchHeads
+        branchHeadResult  <- sweepBranchHeads
+        failedResult      <- sweepFailedSnapshots
+        releaseResult     <- sweepDroppableReleases
+        sourceTexts       <- sweepSourceTexts(0)
+        searchTextsPruned <- pruneReleaseOnlySearchTexts(0)
+        uploadsAbandoned  <- abandonExpiredUploads
+        listsDropped      <- dropFinishedDependencyLists
+        oauthDeleted      <- pruneExpiredOAuthAttempts
+        sessionsDeleted   <- pruneExpiredSessions
       } yield GcReport(
         idleRetired = idleRetired,
         branchHeadDropped = branchHeadResult._1,
@@ -121,6 +126,7 @@ object SnapshotGc {
         failedDropped = failedResult._1,
         blobsDeleted = branchHeadResult._2 + failedResult._2 + releaseResult._2,
         sourceTextsDeleted = sourceTexts,
+        searchTextsPruned = searchTextsPruned,
         uploadsAbandoned = uploadsAbandoned,
         dependencyListsDropped = listsDropped,
         oauthAttemptsDeleted = oauthDeleted,
@@ -222,6 +228,26 @@ object SnapshotGc {
         result <-
           if keys.size < SnapshotGcStatements.SourceTextBatch then IO.pure(total)
           else sweepSourceTexts(total)
+      } yield result
+    }
+
+    /** Drops `source_text_search` rows whose `source_text` is no longer referenced by any
+      * `branch_head` document (e.g., kept alive only by a `release` snapshot), once past
+      * `sourceTextGracePeriod` (ADR 0039). Unreferenced `source_text` rows already cascaded
+      * in [[sweepSourceTexts]].
+      */
+    private def pruneReleaseOnlySearchTexts(deletedSoFar: Int): IO[Int] = {
+      val grace = secondsOf(policy.sourceTextGracePeriod)
+      for {
+        deleted <- sessions.use(
+                     _.execute(SnapshotGcStatements.pruneReleaseOnlySearchTexts)(
+                       (grace, SnapshotGcStatements.SourceTextBatch, grace)
+                     ).map(deletedCount)
+                   )
+        total   = deletedSoFar + deleted
+        result <-
+          if deleted < SnapshotGcStatements.SourceTextBatch then IO.pure(total)
+          else pruneReleaseOnlySearchTexts(total)
       } yield result
     }
 
@@ -390,6 +416,38 @@ private object SnapshotGcStatements {
                  )
              AND st.last_used_at < now() - make_interval(secs => $float8)
        RETURNING st.uri""".query(text)
+
+  /** `source_text_search` entries whose `source_text` is no longer referenced by any
+    * `branch_head` document and has not been claimed within `sourceTextGracePeriod`.
+    *
+    * Uses `FOR UPDATE OF s SKIP LOCKED` and re-checks `last_used_at` in the outer `DELETE`
+    * for the same concurrency reason as [[deleteUnusedSourceTexts]]: a concurrent
+    * `branch_head` claim updates `last_used_at` and keeps its search row intact.
+    */
+  val pruneReleaseOnlySearchTexts: Command[(Double, Int, Double)] =
+    sql"""DELETE FROM source_text_search sts
+           WHERE sts.source_text_id IN (
+                   SELECT c.id
+                     FROM source_text c
+                     JOIN source_text_search s ON s.source_text_id = c.id
+                    WHERE c.last_used_at < now() - make_interval(secs => $float8)
+                      AND NOT EXISTS (
+                            SELECT 1
+                              FROM document d
+                              JOIN snapshot sn ON sn.id = d.snapshot_id
+                             WHERE d.source_text_id = c.id
+                               AND sn.kind = 'branch_head'
+                          )
+                    ORDER BY c.last_used_at, c.id
+                    LIMIT $int4
+                      FOR UPDATE OF s SKIP LOCKED
+                 )
+             AND EXISTS (
+                   SELECT 1
+                     FROM source_text c2
+                    WHERE c2.id = sts.source_text_id
+                      AND c2.last_used_at < now() - make_interval(secs => $float8)
+                 )""".command
 
   val abandonExpiredUploads: Command[Void] =
     sql"""UPDATE index_upload

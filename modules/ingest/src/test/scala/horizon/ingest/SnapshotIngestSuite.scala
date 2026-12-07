@@ -829,4 +829,53 @@ object SnapshotIngestSuite extends IOSuite {
       )
     )
   }
+
+  test(
+    "source_text_search is populated for branch_head only, backfills after a release, and skips NUL-containing texts"
+  ) {
+    def textDoc(path: String, body: String): ScipDocument =
+      ScipDocument(
+        relativePath = path,
+        language = None,
+        text = Some(body),
+        occurrences = Vector.empty,
+        symbols = Vector.empty
+      )
+
+    val normal = textDoc("application.conf", "kafka.topic = \"orders.created\"\n")
+    val nulDoc = textDoc("weird.dat", "hello\u0000world\n")
+
+    for {
+      harness <- IngestHarness.create("ingest_search_text")
+      // A release stores source_text in S3 but leaves source_text_search empty.
+      _ <- harness.ingest(
+             IngestHarness.request(
+               kind = SnapshotKind.Release,
+               commitSha = "1" * 40,
+               ref = "refs/tags/v1.0.0"
+             ),
+             Vector(normal)
+           )
+      searchAfterRelease <- harness.count("source_text_search")
+      sourceAfterRelease <- harness.count("source_text")
+      keysAfterRelease   <- harness.objects.keys
+      // A branch_head sharing the same content reuses the S3 object and backfills search.
+      _ <- harness.ingest(
+             IngestHarness.request(commitSha = "2" * 40, ref = "refs/heads/main"),
+             Vector(normal, nulDoc)
+           )
+      searchAfterBranch <- harness.count("source_text_search")
+      sourceAfterBranch <- harness.count("source_text")
+      keysAfterBranch   <- harness.objects.keys
+    } yield expect.all(
+      sourceAfterRelease == 1L,
+      searchAfterRelease == 0L,
+      keysAfterRelease.size == 1,
+      sourceAfterBranch == 2L,
+      // Only `normal` is indexed; `nulDoc` is stored in S3/source_text but skipped from search.
+      searchAfterBranch == 1L,
+      // `normal` was NOT uploaded a second time; only `nulDoc` added a new S3 object.
+      keysAfterBranch.size == 2
+    )
+  }
 }

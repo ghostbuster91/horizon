@@ -44,6 +44,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0036](0036-a-snapshots-resolved-dependencies.md) | A snapshot records its build's resolved dependencies, sent by `horizon upload` | Accepted |
 | [0037](0037-maven-artifacts-indexed-from-what-they-published.md) | A library from a Maven repository is indexed from what it published | Accepted |
 | [0038](0038-a-release-keeps-what-a-branch-head-keeps.md) | A release keeps its occurrences and postings | Accepted |
+| [0039](0039-cross-repo-text-search.md) | Cross-repository text search over `source_text` with Postgres `pg_trgm` and RE2J | Accepted |
 
 ## Conventions
 

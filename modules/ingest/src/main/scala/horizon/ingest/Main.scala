@@ -77,14 +77,16 @@ object Main extends IOApp {
                  _      <-
                    IO.whenA(
                      report.totalDroppedSnapshots > 0 || report.sourceTextsDeleted > 0 ||
-                       report.uploadsAbandoned > 0 || report.dependencyListsDropped > 0 ||
-                       report.oauthAttemptsDeleted > 0 || report.sessionsDeleted > 0
+                       report.searchTextsPruned > 0 || report.uploadsAbandoned > 0 ||
+                       report.dependencyListsDropped > 0 || report.oauthAttemptsDeleted > 0 ||
+                       report.sessionsDeleted > 0
                    ) {
                      logger.info(
                        s"GC sweep complete: idleRetired=${report.idleRetired} " +
                          s"branchHeads=${report.branchHeadDropped} " +
                          s"releases=${report.releaseDropped} failed=${report.failedDropped} " +
                          s"blobs=${report.blobsDeleted} sourceTexts=${report.sourceTextsDeleted} " +
+                         s"searchTextsPruned=${report.searchTextsPruned} " +
                          s"uploadsAbandoned=${report.uploadsAbandoned} " +
                          s"dependencyListsDropped=${report.dependencyListsDropped} " +
                          s"oauthDeleted=${report.oauthAttemptsDeleted} sessionsDeleted=${report.sessionsDeleted}"

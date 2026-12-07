@@ -572,4 +572,59 @@ object AgentToolsSuite extends SimpleIOSuite {
         expect.same("", maxStart.content)
     }
   }
+
+  test("search_text converts 0-based line/column to 1-based and forwards filters") {
+    val api = StubGraphQL {
+      case ("McpSearchText", vars)
+          if str(vars, "query").contains("kafka.topic") &&
+            vars("regex").flatMap(_.asBoolean).contains(true) &&
+            vars("caseSensitive").flatMap(_.asBoolean).contains(true) &&
+            str(vars, "path").contains("*.conf") &&
+            int(vars, "first").contains(200) &&
+            vars("repository").flatMap(_.hcursor.get[String]("owner").toOption).contains("acme") &&
+            vars("exclude").flatMap(_.hcursor.get[String]("name").toOption).contains("local") =>
+        """{"searchText":{
+          |  "truncated":true,
+          |  "fileCount":1,
+          |  "matches":[{
+          |    "repoOwner":"acme",
+          |    "repoName":"orders",
+          |    "path":"application.conf",
+          |    "commitSha":"deadbeef",
+          |    "line":0,
+          |    "column":4,
+          |    "snippet":"    kafka.topic = \"orders\""
+          |  }]
+          |}}""".stripMargin
+    }
+    val tools = AgentTools.instance(api, None)
+    for {
+      out <- tools.searchText(
+               query = "kafka.topic",
+               regex = true,
+               caseSensitive = true,
+               limit = 500, // clamped to 200
+               repository = Some("acme/orders"),
+               excludeRepository = Some("acme/local"),
+               path = Some("*.conf")
+             )
+      short   <- tools.searchText("ab", false, false, 50, None, None, None).attempt
+      badRepo <- tools.searchText("kafka", false, false, 50, Some("not-a-slug"), None, None).attempt
+    } yield expect.all(
+      out.truncated,
+      out.fileCount == 1,
+      out.matches == List(
+        horizon.mcp.tools.TextMatch(
+          repository = "acme/orders",
+          path = "application.conf",
+          commit = "deadbeef",
+          line = 1,
+          column = 5,
+          snippet = "    kafka.topic = \"orders\""
+        )
+      ),
+      short.left.exists(_.isInstanceOf[ToolInputError]),
+      badRepo.left.exists(_.isInstanceOf[ToolInputError])
+    )
+  }
 }

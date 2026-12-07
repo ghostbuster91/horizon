@@ -19,6 +19,7 @@ final case class Query(
     repositories: RepositoriesArgs => ZQuery[ViewerContext, Throwable, RepositoryConnection],
     symbol: SymbolArgs => ZQuery[ViewerContext, Throwable, Option[Symbol]],
     searchSymbols: SearchSymbolsArgs => ZQuery[ViewerContext, Throwable, SymbolConnection],
+    searchText: SearchTextArgs => ZQuery[ViewerContext, Throwable, TextSearchResult],
     unprovidedPackages: UnprovidedPackagesArgs => ZQuery[
       ViewerContext,
       Throwable,
@@ -74,6 +75,7 @@ object Roots {
       repositories = args => RepositoryResolver.repositories(args, env),
       symbol = args => symbolQuery(args, env),
       searchSymbols = args => SymbolSearch.search(args, env),
+      searchText = args => TextSearch.search(args, env),
       unprovidedPackages = args => PackageResolver.unprovidedPackages(args, env),
       packageDependents = args => DependentsResolver.packageDependents(args, env),
       ingestJob = args => IngestResolver.ingestJob(args, env),

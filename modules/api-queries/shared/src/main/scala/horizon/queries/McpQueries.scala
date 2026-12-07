@@ -288,10 +288,33 @@ object McpQueries {
       |}""".stripMargin
   )
 
+  /** ADR 0039: cross-repository text search across default-branch heads. */
+  val SearchText: PersistedQuery = PersistedQuery(
+    "McpSearchText",
+    """query McpSearchText($query: String!, $regex: Boolean, $caseSensitive: Boolean,
+      |  $repository: RepositoryRefInput, $exclude: RepositoryRefInput, $path: String,
+      |  $first: Int) {
+      |  searchText(
+      |    query: $query,
+      |    regex: $regex,
+      |    caseSensitive: $caseSensitive,
+      |    repository: $repository,
+      |    excludeRepository: $exclude,
+      |    path: $path,
+      |    first: $first
+      |  ) {
+      |    truncated
+      |    fileCount
+      |    matches { repoOwner repoName path commitSha line column snippet }
+      |  }
+      |}""".stripMargin
+  )
+
   val all: List[PersistedQuery] =
     List(
       SearchSymbols,
       SearchAllSymbols,
+      SearchText,
       Symbol,
       SymbolAt,
       References,

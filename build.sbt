@@ -418,6 +418,9 @@ lazy val api = (project in file("modules/api"))
       "dev.zio"       %% "zio-query"   % "0.7.8",
       "org.tpolecat"  %% "skunk-core"  % skunkVersion,
       "org.typelevel" %% "cats-effect" % catsEffectVersion,
+      // Linear-time RE2 regex engine for cross-repo `searchText` (ADR 0039): pure JVM,
+      // immune to catastrophic backtracking (ReDoS).
+      "com.google.re2j" % "re2j" % "1.9",
       ciris,
       weaver
     )

@@ -82,6 +82,7 @@ object McpStdioSuite extends SimpleIOSuite {
               "read_file",
               "read_files",
               "search_symbols",
+              "search_text",
               "symbols_at"
             )
           ),

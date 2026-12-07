@@ -70,6 +70,25 @@ final case class SnapshotConnection(nodes: List[Snapshot], pageInfo: PageInfo)
 
 final case class SymbolConnection(nodes: List[Symbol], pageInfo: PageInfo)
 
+/** One match returned by `searchText` (ADR 0039). `line` and `column` are 0-based, matching
+  * Horizon's GraphQL `Range` convention.
+  */
+final case class TextMatch(
+    repoOwner: String,
+    repoName: String,
+    path: String,
+    commitSha: String,
+    line: Int,
+    column: Int,
+    snippet: String
+)
+
+final case class TextSearchResult(
+    matches: List[TextMatch],
+    truncated: Boolean,
+    fileCount: Int
+)
+
 final case class UnprovidedPackage(
     @caliban.schema.Annotations.GQLName("package") pkg: Package,
     consumerSnapshots: Int,
@@ -214,7 +233,6 @@ final case class ImplementationsArgs(
     excludeRepository: Option[RepositoryRefInput] = None
 )
 final case class SymbolArgs(text: String)
-
 /** `includeUndefined` also returns symbols no indexed snapshot defines (the JDK's, a
   * third-party library's) when a snapshot the viewer can read references them. Off unless
   * asked for: the editor's shipped query has no use for a hit without a location.
@@ -223,6 +241,15 @@ final case class SearchSymbolsArgs(
     query: String,
     first: Option[Int],
     includeUndefined: Option[Boolean] = None
+)
+final case class SearchTextArgs(
+    query: String,
+    regex: Option[Boolean] = None,
+    caseSensitive: Option[Boolean] = None,
+    repository: Option[RepositoryRefInput] = None,
+    excludeRepository: Option[RepositoryRefInput] = None,
+    path: Option[String] = None,
+    first: Option[Int] = None
 )
 final case class UnprovidedPackagesArgs(first: Option[Int], after: Option[String])
 final case class IngestJobArgs(id: String)

@@ -578,4 +578,67 @@ object SnapshotGcSuite extends SimpleIOSuite {
                 )
     } yield expect.all(report.dependencyListsDropped == 1, left == List(ids._2))
   }
+
+  test("GC prunes search rows for release-only source_texts while preserving the release's text") {
+    val doc = ScipDocument(
+      relativePath = "config/app.conf",
+      language = None,
+      text = Some("feature.flag = enabled\n"),
+      occurrences = Vector.empty,
+      symbols = Vector.empty
+    )
+    val replacement = doc.copy(text = Some("feature.flag = disabled\n"))
+
+    for {
+      harness <- IngestHarness.create("gc_release_only_search")
+      // First on main (creates source_text + source_text_search), then tagged as a release.
+      _ <- harness.ingest(
+             IngestHarness.request(commitSha = "1" * 40, ref = "refs/heads/main"),
+             Vector(doc)
+           )
+      _ <- harness.ingest(
+             IngestHarness.request(
+               kind = SnapshotKind.Release,
+               commitSha = "2" * 40,
+               ref = "refs/tags/v1.0.0"
+             ),
+             Vector(doc)
+           )
+      // Main moves on to a new version of the file; supersede & drop the old main snapshot.
+      _ <- harness.ingest(
+             IngestHarness.request(commitSha = "3" * 40, ref = "refs/heads/main"),
+             Vector(replacement)
+           )
+      _ <-
+        Sessions.single(harness.database.config).use { session =>
+          session.execute(
+            sql"UPDATE source_text SET last_used_at = now() - interval '48 hours'".command
+          ) *>
+            session.execute(
+              sql"UPDATE snapshot SET indexed_at = now() - interval '48 hours' WHERE commit_sha = '1111111111111111111111111111111111111111'".command
+            )
+        }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(
+                      sessions,
+                      harness.objects,
+                      GcPolicy(defaultBranchRetainCount = 1, sourceTextGracePeriod = 1.hour)
+                    )
+                    .runOnce
+                }
+      sourceCount <- harness.count("source_text")
+      searchCount <- harness.count("source_text_search")
+      keys        <- harness.objects.keys
+    } yield expect.all(
+      report.branchHeadDropped == 1,
+      // Old source_text is still kept for the release, so not deleted from source_text or S3.
+      report.sourceTextsDeleted == 0,
+      sourceCount == 2L,
+      keys.size == 2,
+      // Only the live branch_head's search row remains; the release-only one was pruned.
+      report.searchTextsPruned == 1,
+      searchCount == 1L
+    )
+  }
 }

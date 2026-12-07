@@ -59,6 +59,36 @@ object AgentTools {
           )
           .map(SearchSymbolsOutput(_))
 
+      def searchText(
+          query: String,
+          regex: Boolean,
+          caseSensitive: Boolean,
+          limit: Int,
+          repository: Option[String],
+          excludeRepository: Option[String],
+          path: Option[String]
+      ): IO[SearchTextOutput] =
+        for {
+          _ <- ToolInputError("query must be at least 3 characters")
+                 .raiseError[IO, Unit]
+                 .whenA(query.trim.length < 3)
+          repo    <- repository.traverse(slug)
+          exclude <- exclusion(excludeRepository)
+          data    <- graphql.run(
+                    McpQueries.SearchText,
+                    JsonObject(
+                      "query"         -> query.asJson,
+                      "regex"         -> regex.asJson,
+                      "caseSensitive" -> caseSensitive.asJson,
+                      "repository"    -> repo.fold(Json.Null)(repoRefJson),
+                      "exclude"       -> exclude.fold(Json.Null)(repoRefJson),
+                      "path"          -> path.map(_.trim).filter(_.nonEmpty).asJson,
+                      "first"         -> limit.max(1).min(PageSize).asJson
+                    )
+                  )
+          out <- decode[SearchTextOutput](data.downField("searchText"))
+        } yield out
+
       def describeSymbol(
           symbol: Option[String],
           at: Option[FilePosition]
@@ -515,6 +545,9 @@ object AgentTools {
           )
           .map(ListRepositoriesOutput(_))
 
+      private def repoRefJson(r: RepoSlug): Json =
+        Json.obj("owner" -> r.owner.asJson, "name" -> r.name.asJson)
+
       private def page(
           first: Int,
           after: Option[String],
@@ -523,9 +556,7 @@ object AgentTools {
         JsonObject(
           "first"   -> first.asJson,
           "after"   -> after.asJson,
-          "exclude" -> exclude.fold(Json.Null)(r =>
-            Json.obj("owner" -> r.owner.asJson, "name" -> r.name.asJson)
-          )
+          "exclude" -> exclude.fold(Json.Null)(repoRefJson)
         )
 
       /** Runs the query for how `named` names its symbol, with `variables` besides, and
@@ -1077,5 +1108,26 @@ object AgentTools {
       .mapN((owner, name, branch, visibility) =>
         RepositoryInfo(s"$owner/$name", branch, visibility.toLowerCase)
       )
+  }
+
+  /** Converts Horizon's 0-based `line` and `column` to the MCP tools' 1-based numbering. */
+  private given Decoder[TextMatch] = Decoder.instance { c =>
+    for {
+      owner   <- c.get[String]("repoOwner")
+      name    <- c.get[String]("repoName")
+      path    <- c.get[String]("path")
+      sha     <- c.get[String]("commitSha")
+      line0   <- c.get[Int]("line")
+      col0    <- c.get[Int]("column")
+      snippet <- c.get[String]("snippet")
+    } yield TextMatch(s"$owner/$name", path, sha, line0 + 1, col0 + 1, snippet)
+  }
+
+  private given Decoder[SearchTextOutput] = Decoder.instance { c =>
+    (
+      c.get[List[TextMatch]]("matches"),
+      c.get[Boolean]("truncated"),
+      c.get[Int]("fileCount")
+    ).mapN(SearchTextOutput(_, _, _))
   }
 }

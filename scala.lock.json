@@ -3030,6 +3030,14 @@
           "url": "https://repo1.maven.org/maven2/com/github/sbt/junit-interface/0.13.3/junit-interface-0.13.3.pom"
         },
         {
+          "sha256": "kFchoO6pCoFTSrt+5u9OouXmRfod7wpc2IQC3xtGye0=",
+          "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/1.3.9/jsr305-1.3.9.jar"
+        },
+        {
+          "sha256": "/quRkTEcPXru8rZtYGSvyA09HVLZgPsHrkPHjJh7qTo=",
+          "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/1.3.9/jsr305-1.3.9.pom"
+        },
+        {
           "sha256": "yIXONCSWgrwCNrSn1W78wSBI5hNaW696nN6K2M2hP80=",
           "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.1/jsr305-3.0.1.jar"
         },
@@ -3046,6 +3054,14 @@
           "url": "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.3.1/gson-2.3.1.pom"
         },
         {
+          "sha256": "zeeKziHkY5gpnQ2ca+n0e3+XHH8EXUDHj5W+mmOMv34=",
+          "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.0.19/error_prone_annotations-2.0.19.jar"
+        },
+        {
+          "sha256": "aiEW9FjFWFzzR7orDXHy4tpZhIDYETuqoac9hvcqDWU=",
+          "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.0.19/error_prone_annotations-2.0.19.pom"
+        },
+        {
           "sha256": "A9AylUfBPanhfGNNEEnqLq0JOSXikFZ+GjZP1rH8f/g=",
           "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.1.3/error_prone_annotations-2.1.3.jar"
         },
@@ -3060,6 +3076,10 @@
         {
           "sha256": "caBoDSdzJLq0a+xLAPbxEcG3lKkx0NjNp5vLkkaYL5I=",
           "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.pom"
+        },
+        {
+          "sha256": "PePrjmL+OFeKBYyHTv1kps6yfZuOkyLjDWl+qf6sfRU=",
+          "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_parent/2.0.19/error_prone_parent-2.0.19.pom"
         },
         {
           "sha256": "1SomFqE4n86VHeDpengLiPG98MlHsxWnb9R81rv7I5s=",
@@ -3082,6 +3102,10 @@
           "url": "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.pom"
         },
         {
+          "sha256": "QJD53zNu243iSyf2GcuMcdwAmDhzLXU+PnUzX3aJlcg=",
+          "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/22.0-android/guava-parent-22.0-android.pom"
+        },
+        {
           "sha256": "0ZsIc6B+Ez/yTAoYlDunEKfPul81poqm82JF1AAmtNU=",
           "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/25.1-android/guava-parent-25.1-android.pom"
         },
@@ -3096,6 +3120,14 @@
         {
           "sha256": "QBXmFaVnR1XIjYES2LvXY+iv3lYb52xnkGme211WCPU=",
           "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/33.7.1-jre/guava-parent-33.7.1-jre.pom"
+        },
+        {
+          "sha256": "blghFFrsNsVGYS6+RRuCjlRsVRyxzqYLfFzweFWFzE0=",
+          "url": "https://repo1.maven.org/maven2/com/google/guava/guava/22.0-android/guava-22.0-android.jar"
+        },
+        {
+          "sha256": "z2vAbwHSlAla+OlD0V9U5cUvQrpLxxXE/XTe4OUXRNg=",
+          "url": "https://repo1.maven.org/maven2/com/google/guava/guava/22.0-android/guava-22.0-android.pom"
         },
         {
           "sha256": "97j4/tF2uc9oMbmMsHMg1/vpHZmymZn3UsOCHf5Fvcg=",
@@ -3160,6 +3192,26 @@
         {
           "sha256": "enW37oR1vcY0BhAuaSl0ooWbGgJUxZVHtfGiq9R+EPM=",
           "url": "https://repo1.maven.org/maven2/com/google/jimfs/jimfs/1.3.2/jimfs-1.3.2.pom"
+        },
+        {
+          "sha256": "nsdbnlmX8rzStSL6K+fmRrvIQCZfBoX9yATUd3PKxoE=",
+          "url": "https://repo1.maven.org/maven2/com/google/re2j/re2j/1.9/re2j-1.9.jar"
+        },
+        {
+          "sha256": "aOcJYl+A3SpkdTOhosarjnUrEi6G7n3E6GpXd9MKWUo=",
+          "url": "https://repo1.maven.org/maven2/com/google/re2j/re2j/1.9/re2j-1.9.pom"
+        },
+        {
+          "sha256": "jOQHBPQg7yTOepJqkjaltIc0gEkRhZFuTpvD1AsZeLE=",
+          "url": "https://repo1.maven.org/maven2/com/google/truth/truth-parent/0.36/truth-parent-0.36.pom"
+        },
+        {
+          "sha256": "qhnFmH61Kp1/uVSCPo6nDTYwilveMJwgIKvl4ynBdSc=",
+          "url": "https://repo1.maven.org/maven2/com/google/truth/truth/0.36/truth-0.36.jar"
+        },
+        {
+          "sha256": "7/eUz2IGIJ/yb8vho88TcCiQZkIZ7SOjBqe+mp2Dab8=",
+          "url": "https://repo1.maven.org/maven2/com/google/truth/truth/0.36/truth-0.36.pom"
         },
         {
           "sha256": "4BKQriQLiL5HcuGvrPfMZVKoP6I6mMbh/f9K0wKPHPM=",
@@ -5206,6 +5258,10 @@
           "url": "https://repo1.maven.org/maven2/org/scodec/scodec-core_3/2.3.3/scodec-core_3-2.3.3.pom"
         },
         {
+          "sha256": "r5xejSJjQix0eS3dkbPMGiS9ArRRtUy7EM1vK6RsFLE=",
+          "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.10/slf4j-api-1.7.10.pom"
+        },
+        {
           "sha256": "fNnXoLXZPf1GGhSIkbQ1Cc9AOpx/n7SQYNNVTfHIHh4=",
           "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.25/slf4j-api-1.7.25.pom"
         },
@@ -5236,6 +5292,10 @@
         {
           "sha256": "4UqasYD2AkfzR942m3pEzNWR0MR/TZa8ZEBWxPg7UaA=",
           "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-bom/2.0.19/slf4j-bom-2.0.19.pom"
+        },
+        {
+          "sha256": "Gr7n9Rgvt5tJJvtkZYr4wySO1rN0+ax9of2ei5GX4s4=",
+          "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/1.7.10/slf4j-parent-1.7.10.pom"
         },
         {
           "sha256": "GPXFISDbA26I1hNviDnIMtB0vdqVx1bG9CkknS21SsY=",
@@ -6312,6 +6372,14 @@
             "url": "https://repo1.maven.org/maven2/com/github/sbt/junit-interface/0.13.3/junit-interface-0.13.3.pom"
           },
           {
+            "sha256": "kFchoO6pCoFTSrt+5u9OouXmRfod7wpc2IQC3xtGye0=",
+            "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/1.3.9/jsr305-1.3.9.jar"
+          },
+          {
+            "sha256": "/quRkTEcPXru8rZtYGSvyA09HVLZgPsHrkPHjJh7qTo=",
+            "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/1.3.9/jsr305-1.3.9.pom"
+          },
+          {
             "sha256": "yIXONCSWgrwCNrSn1W78wSBI5hNaW696nN6K2M2hP80=",
             "url": "https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.1/jsr305-3.0.1.jar"
           },
@@ -6328,6 +6396,14 @@
             "url": "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.3.1/gson-2.3.1.pom"
           },
           {
+            "sha256": "zeeKziHkY5gpnQ2ca+n0e3+XHH8EXUDHj5W+mmOMv34=",
+            "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.0.19/error_prone_annotations-2.0.19.jar"
+          },
+          {
+            "sha256": "aiEW9FjFWFzzR7orDXHy4tpZhIDYETuqoac9hvcqDWU=",
+            "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.0.19/error_prone_annotations-2.0.19.pom"
+          },
+          {
             "sha256": "A9AylUfBPanhfGNNEEnqLq0JOSXikFZ+GjZP1rH8f/g=",
             "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.1.3/error_prone_annotations-2.1.3.jar"
           },
@@ -6342,6 +6418,10 @@
           {
             "sha256": "caBoDSdzJLq0a+xLAPbxEcG3lKkx0NjNp5vLkkaYL5I=",
             "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.pom"
+          },
+          {
+            "sha256": "PePrjmL+OFeKBYyHTv1kps6yfZuOkyLjDWl+qf6sfRU=",
+            "url": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_parent/2.0.19/error_prone_parent-2.0.19.pom"
           },
           {
             "sha256": "1SomFqE4n86VHeDpengLiPG98MlHsxWnb9R81rv7I5s=",
@@ -6364,6 +6444,10 @@
             "url": "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.pom"
           },
           {
+            "sha256": "QJD53zNu243iSyf2GcuMcdwAmDhzLXU+PnUzX3aJlcg=",
+            "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/22.0-android/guava-parent-22.0-android.pom"
+          },
+          {
             "sha256": "0ZsIc6B+Ez/yTAoYlDunEKfPul81poqm82JF1AAmtNU=",
             "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/25.1-android/guava-parent-25.1-android.pom"
           },
@@ -6378,6 +6462,14 @@
           {
             "sha256": "QBXmFaVnR1XIjYES2LvXY+iv3lYb52xnkGme211WCPU=",
             "url": "https://repo1.maven.org/maven2/com/google/guava/guava-parent/33.7.1-jre/guava-parent-33.7.1-jre.pom"
+          },
+          {
+            "sha256": "blghFFrsNsVGYS6+RRuCjlRsVRyxzqYLfFzweFWFzE0=",
+            "url": "https://repo1.maven.org/maven2/com/google/guava/guava/22.0-android/guava-22.0-android.jar"
+          },
+          {
+            "sha256": "z2vAbwHSlAla+OlD0V9U5cUvQrpLxxXE/XTe4OUXRNg=",
+            "url": "https://repo1.maven.org/maven2/com/google/guava/guava/22.0-android/guava-22.0-android.pom"
           },
           {
             "sha256": "97j4/tF2uc9oMbmMsHMg1/vpHZmymZn3UsOCHf5Fvcg=",
@@ -6442,6 +6534,26 @@
           {
             "sha256": "enW37oR1vcY0BhAuaSl0ooWbGgJUxZVHtfGiq9R+EPM=",
             "url": "https://repo1.maven.org/maven2/com/google/jimfs/jimfs/1.3.2/jimfs-1.3.2.pom"
+          },
+          {
+            "sha256": "nsdbnlmX8rzStSL6K+fmRrvIQCZfBoX9yATUd3PKxoE=",
+            "url": "https://repo1.maven.org/maven2/com/google/re2j/re2j/1.9/re2j-1.9.jar"
+          },
+          {
+            "sha256": "aOcJYl+A3SpkdTOhosarjnUrEi6G7n3E6GpXd9MKWUo=",
+            "url": "https://repo1.maven.org/maven2/com/google/re2j/re2j/1.9/re2j-1.9.pom"
+          },
+          {
+            "sha256": "jOQHBPQg7yTOepJqkjaltIc0gEkRhZFuTpvD1AsZeLE=",
+            "url": "https://repo1.maven.org/maven2/com/google/truth/truth-parent/0.36/truth-parent-0.36.pom"
+          },
+          {
+            "sha256": "qhnFmH61Kp1/uVSCPo6nDTYwilveMJwgIKvl4ynBdSc=",
+            "url": "https://repo1.maven.org/maven2/com/google/truth/truth/0.36/truth-0.36.jar"
+          },
+          {
+            "sha256": "7/eUz2IGIJ/yb8vho88TcCiQZkIZ7SOjBqe+mp2Dab8=",
+            "url": "https://repo1.maven.org/maven2/com/google/truth/truth/0.36/truth-0.36.pom"
           },
           {
             "sha256": "30tEdwRmRWPLD7qc9S0/x1CWVKtZKCTVwutGR+ZwGsQ=",
@@ -8588,6 +8700,10 @@
             "url": "https://repo1.maven.org/maven2/org/scodec/scodec-core_3/2.3.3/scodec-core_3-2.3.3.pom"
           },
           {
+            "sha256": "r5xejSJjQix0eS3dkbPMGiS9ArRRtUy7EM1vK6RsFLE=",
+            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.10/slf4j-api-1.7.10.pom"
+          },
+          {
             "sha256": "fNnXoLXZPf1GGhSIkbQ1Cc9AOpx/n7SQYNNVTfHIHh4=",
             "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.25/slf4j-api-1.7.25.pom"
           },
@@ -8618,6 +8734,10 @@
           {
             "sha256": "4UqasYD2AkfzR942m3pEzNWR0MR/TZa8ZEBWxPg7UaA=",
             "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-bom/2.0.19/slf4j-bom-2.0.19.pom"
+          },
+          {
+            "sha256": "Gr7n9Rgvt5tJJvtkZYr4wySO1rN0+ax9of2ei5GX4s4=",
+            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/1.7.10/slf4j-parent-1.7.10.pom"
           },
           {
             "sha256": "GPXFISDbA26I1hNviDnIMtB0vdqVx1bG9CkknS21SsY=",
@@ -9307,6 +9427,7 @@
           "modules/api/src/test/scala/horizon/api/OperationalRoutesSuite.scala",
           "modules/api/src/test/scala/horizon/api/PackageDependentsSuite.scala",
           "modules/api/src/test/scala/horizon/api/PrivateRepositoriesSuite.scala",
+          "modules/api/src/test/scala/horizon/api/TextSearchSuite.scala",
           "modules/api/src/test/scala/horizon/api/UploadVisibilitySuite.scala",
           "modules/api/src/test/scala/horizon/api/http/RequestTelemetrySuite.scala"
         ]
@@ -70356,6 +70477,7 @@
     "modules/api/src/main/scala/horizon/api/Pagination.scala",
     "modules/api/src/main/scala/horizon/api/RateLimiter.scala",
     "modules/api/src/main/scala/horizon/api/ReferenceQueries.scala",
+    "modules/api/src/main/scala/horizon/api/RegexLiterals.scala",
     "modules/api/src/main/scala/horizon/api/RepoAccess.scala",
     "modules/api/src/main/scala/horizon/api/RepositoryResolver.scala",
     "modules/api/src/main/scala/horizon/api/Roots.scala",
@@ -70364,6 +70486,8 @@
     "modules/api/src/main/scala/horizon/api/SymbolResolver.scala",
     "modules/api/src/main/scala/horizon/api/SymbolSearch.scala",
     "modules/api/src/main/scala/horizon/api/SymbolVisibility.scala",
+    "modules/api/src/main/scala/horizon/api/TextMatcher.scala",
+    "modules/api/src/main/scala/horizon/api/TextSearch.scala",
     "modules/api/src/main/scala/horizon/api/Types.scala",
     "modules/api/src/main/scala/horizon/api/ViewerContext.scala",
     "modules/api/src/main/scala/horizon/api/datasources/DefinitionDataSource.scala",

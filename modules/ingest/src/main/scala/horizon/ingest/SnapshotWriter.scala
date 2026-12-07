@@ -214,6 +214,12 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   def markSourceTextStored(id: SourceTextId): IO[Unit] =
     run(SnapshotWriterStatements.markSourceTextStored, id).void
 
+  /** Indexes a `source_text` row's contents in `source_text_search` for cross-repo text
+    * search (ADR 0039). Idempotent under concurrent ingest of the same content.
+    */
+  def indexSourceText(id: SourceTextId, content: String): IO[Unit] =
+    run(SnapshotWriterStatements.insertSourceTextSearch, (id, content)).void
+
   def insertDefinitions(rows: Vector[DefinitionRow]): IO[Int] =
     batched(rows)(chunk => run(SnapshotWriterStatements.insertDefinitions(chunk.size), chunk))
       .as(rows.size)
@@ -413,9 +419,15 @@ final case class DocumentRow(
 )
 
 /** A `source_text` row as [[SnapshotWriter.claimSourceText]] left it: `stored` says whether
-  * its object is already written.
+  * its object is already written, `searchIndexed` whether it already has a
+  * `source_text_search` row (ADR 0039).
   */
-final case class SourceTextClaim(id: SourceTextId, uri: String, stored: Boolean)
+final case class SourceTextClaim(
+    id: SourceTextId,
+    uri: String,
+    stored: Boolean,
+    searchIndexed: Boolean
+)
 
 private object SnapshotWriterStatements {
 
@@ -544,12 +556,18 @@ private object SnapshotWriterStatements {
     sql"""INSERT INTO source_text (repo_id, git_blob_sha, uri)
           VALUES (${Codecs.repoId}, $text, $text)
           ON CONFLICT (repo_id, git_blob_sha) DO UPDATE SET last_used_at = now()
-          RETURNING id, uri, stored"""
-      .query(Codecs.sourceTextId *: text *: bool)
+          RETURNING id, uri, stored,
+                    EXISTS (SELECT 1 FROM source_text_search s WHERE s.source_text_id = source_text.id)"""
+      .query(Codecs.sourceTextId *: text *: bool *: bool)
       .to[SourceTextClaim]
 
   val markSourceTextStored: Command[SourceTextId] =
     sql"""UPDATE source_text SET stored = true WHERE id = ${Codecs.sourceTextId}""".command
+
+  val insertSourceTextSearch: Command[(SourceTextId, String)] =
+    sql"""INSERT INTO source_text_search (source_text_id, content)
+          VALUES (${Codecs.sourceTextId}, $text)
+          ON CONFLICT (source_text_id) DO NOTHING""".command
 
   private val definitionEncoder: Encoder[DefinitionRow] =
     (Codecs.symbolId *: Codecs.snapshotId *: Codecs.documentId *:

@@ -74,7 +74,7 @@ final class SnapshotIngest private (
       tally <- documents.zipWithIndex
                  .evalMap { case (document, idx) =>
                    val count = (idx + 1L).toInt
-                   writeDocument(writer, repo, snapshot, document)
+                   writeDocument(writer, request.kind, repo, snapshot, document)
                      .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
                  }
                  .compile
@@ -112,6 +112,7 @@ final class SnapshotIngest private (
     */
   private def writeDocument(
       writer: SnapshotWriter,
+      kind: SnapshotKind,
       repo: RepoId,
       snapshot: SnapshotId,
       rawDocument: ScipDocument
@@ -124,8 +125,8 @@ final class SnapshotIngest private (
       rawDocument.copy(relativePath = ScipDocument.normalizePath(rawDocument.relativePath))
     val parsed = ParsedDocument.of(document, repo)
 
-    val preparedSource = document.text.map(SourceText.prepare)
-    val sourceToStore  = preparedSource.collect { case Right(prepared) => prepared }
+    val preparedSource = document.text.map(text => text -> SourceText.prepare(text))
+    val sourceToStore  = preparedSource.collect { case (text, Right(prepared)) => (text, prepared) }
     val sourceWarning  = preparedSource match {
       case None =>
         Some(
@@ -134,9 +135,9 @@ final class SnapshotIngest private (
             s"${document.relativePath} has no source text: the index carried none"
           )
         )
-      case Some(Left(tooLarge)) =>
+      case Some((_, Left(tooLarge))) =>
         Some(("source_text_too_large", s"${document.relativePath}: ${tooLarge.message}"))
-      case Some(Right(_)) => None
+      case Some((_, Right(_))) => None
     }
     // Ranges the reader left out because they describe no text and are not scalac's
     // right-associative select (notes §6, ADR 0031): one warning per document, so a file
@@ -152,12 +153,14 @@ final class SnapshotIngest private (
       )
     }
     val warnings = sourceWarning.toList ++ rangeWarning.toList
-    val facts    = sourceToStore.map(_.facts)
+    val facts    = sourceToStore.map(_._2.facts)
 
     for {
       (blobUri, source) <- (
                              storeBlob(snapshot, document),
-                             sourceToStore.traverse(storeSource(writer, repo, _))
+                             sourceToStore.traverse { case (rawText, prepared) =>
+                               storeSource(writer, kind, repo, prepared, rawText)
+                             }
                            ).parTupled
       tally <- writer.transact {
                  for {
@@ -212,8 +215,10 @@ final class SnapshotIngest private (
     */
   private def storeSource(
       writer: SnapshotWriter,
+      kind: SnapshotKind,
       repo: RepoId,
-      prepared: PreparedSource
+      prepared: PreparedSource,
+      rawText: String
   ): IO[SourceTextClaim] = {
     val sha = prepared.facts.gitBlobSha
     for {
@@ -232,6 +237,18 @@ final class SnapshotIngest private (
                _ <- writer.markSourceTextStored(claim.id)
              } yield ()
            }
+      // Cross-repo text search searches default-branch `branch_head` snapshots only (ADR
+      // 0027, 0039): skip `release` snapshots so old versions do not bloat the GIN index,
+      // and skip unchanged content whose `source_text` row is already indexed. Texts over
+      // `MaxSearchTextBytes` or containing NUL bytes (which Postgres `text` rejects) are
+      // left out of the search index without failing ingest.
+      _ <- IO.whenA(
+             kind == SnapshotKind.BranchHead &&
+               !claim.searchIndexed &&
+               prepared.byteLength <= SnapshotIngest.MaxSearchTextBytes &&
+               rawText.nonEmpty &&
+               !rawText.contains('\u0000')
+           )(writer.indexSourceText(claim.id, rawText))
     } yield claim
   }
 
@@ -303,6 +320,13 @@ object SnapshotIngest {
     * the rest are counted. Enough to find the construct, short enough to read.
     */
   val RejectedRangesShown: Int = 5
+
+  /** Largest source text (UTF-8 bytes) indexed into `source_text_search` (ADR 0039):
+    * matches `TrackedFiles.MaxFileBytes` (1 MiB) so every tracked text file uploaded via
+    * ADR 0033 is searchable while multi-megabyte generated sources do not bloat the GIN
+    * index.
+    */
+  val MaxSearchTextBytes: Int = 1024 * 1024
 }
 
 /** Running totals, combined with [[cats.Monoid]] as documents stream past.

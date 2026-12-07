@@ -98,6 +98,9 @@ object SourceText {
 /** A text [[SourceText.prepare]] accepted: its facts, and its stored form on demand. */
 final class PreparedSource private[occurrence] (utf8: Array[Byte], val facts: SourceFacts) {
 
+  /** The UTF-8 byte length of the prepared source text. */
+  def byteLength: Int = utf8.length
+
   /** The object to store: a zstd frame of the UTF-8 text, as [[SourceText.decode]] reads. */
   def compressed: ByteVector = ByteVector.view(Zstd.compress(utf8))
 }

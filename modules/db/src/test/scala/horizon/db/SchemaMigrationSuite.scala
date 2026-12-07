@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(14, summary.applied) and
-      expect.same(Some("14"), summary.schemaVersion)
+    expect.same(15, summary.applied) and
+      expect.same(Some("15"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,15 +28,15 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(14, first.applied) and
+    expect.same(15, first.applied) and
       expect.same(0, second.applied) and
-      expect.same(Some("14"), second.schemaVersion)
+      expect.same(Some("15"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    val first    = expect.same(14, Migrations.run(database.dataSource).applied)
+    val first    = expect.same(15, Migrations.run(database.dataSource).applied)
     val second   = expect.same(0, Migrations.run(database.dataSource).applied)
     first and second
   }
@@ -75,6 +75,7 @@ object SchemaMigrationSuite extends SimpleIOSuite {
         "snapshot_dependency",
         "snapshot_warning",
         "source_text",
+        "source_text_search",
         "symbol",
         "symbol_document",
         "symbol_relationship",
@@ -136,21 +137,29 @@ object SchemaMigrationSuite extends SimpleIOSuite {
       "ingest_job_by_snapshot",      // snapshot GC's ON DELETE SET NULL
       "ingest_job_reaping",          // the reaper's stuck-running scan
       "symbol_relationship_by_from", // "what does this symbol reference"
-      "session_by_expiry"            // a future expired-session reaper
+      "session_by_expiry",           // a future expired-session reaper
+      "source_text_search_trgm"      // cross-repo searchText candidate index
     )
     expect.same(Set.empty[String], required.diff(indexes))
   }
 
-  pureTest("the display-name index is a trigram index, not a btree") {
+  pureTest("the display-name and source-text-search indexes are trigram GIN indexes") {
     // A btree on display_name would answer prefix queries and silently fail the infix
-    // ones searchSymbols is for.
-    val definition = database.withConnection {
+    // ones searchSymbols is for; source_text_search_trgm accelerates searchText.
+    val displayDef = database.withConnection {
       _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'symbol_display_name_trgm'")(
         _.getString(1)
       )
     }
-    expect(definition.contains("gin")) and
-      expect(definition.contains("gin_trgm_ops"))
+    val searchDef = database.withConnection {
+      _.queryOne("SELECT indexdef FROM pg_indexes WHERE indexname = 'source_text_search_trgm'")(
+        _.getString(1)
+      )
+    }
+    expect(displayDef.contains("gin")) and
+      expect(displayDef.contains("gin_trgm_ops")) and
+      expect(searchDef.contains("gin")) and
+      expect(searchDef.contains("gin_trgm_ops"))
   }
 
   pureTest("the partitioned table's indexes reach every partition") {

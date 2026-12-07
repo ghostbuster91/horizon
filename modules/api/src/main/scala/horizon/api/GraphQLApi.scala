@@ -61,7 +61,7 @@ object GraphQLApi {
     )
 
   private def fieldCost(field: Field): Double =
-    if field.name == "text" then 50.0 else 1.0
+    if field.name == "text" || field.name == "searchText" then 50.0 else 1.0
 
   def build(
       env: Env,
