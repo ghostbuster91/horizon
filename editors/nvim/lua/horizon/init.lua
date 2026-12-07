@@ -194,6 +194,30 @@ end
 -- Marks a `horizon://` buffer that is waiting for its server, without touching its text.
 local loading = vim.api.nvim_create_namespace("horizon.loading")
 
+local function set_loading(bufnr, message)
+  vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
+  vim.api.nvim_buf_set_extmark(bufnr, loading, 0, 0, {
+    virt_text = { { message, "Comment" } },
+    virt_text_pos = "overlay",
+  })
+end
+
+-- URIs opened by this plugin where nothing jumps to a line right after `:edit` (e.g. a
+-- file opened from a tree), so `read_remote` fetches them asynchronously without blocking
+-- Neovim's UI or progress messages.
+local async_reads = {}
+
+local function edit_async(uri)
+  local key = canonical_uri(uri)
+  local prev = async_reads[key]
+  async_reads[key] = true
+  local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(uri))
+  async_reads[key] = prev
+  if not ok then
+    error(err)
+  end
+end
+
 local function fail(uri, why)
   vim.notify("horizon: cannot open " .. uri .. ": " .. why, vim.log.levels.ERROR)
 end
@@ -614,7 +638,7 @@ function M.open_entry()
     if is_tree_window(win) then
       enter_file_window(win)
     end
-    vim.cmd.edit(vim.fn.fnameescape(node.uri))
+    edit_async(node.uri)
   elseif node.expanded or node.children then
     node.expanded = not node.expanded
     render(bufnr)
@@ -709,10 +733,12 @@ end
 -- Reads a `horizon://` buffer from the Horizon server, starting one if none runs: a file's
 -- text, or a directory's listing for a URI ending in a slash.
 --
--- From a server that already answers, the read is waited for: what opened the buffer is
--- usually a jump to a location that server gave, which puts the cursor on a line as soon
--- as this returns. A server still starting takes seconds, so then the buffer is left empty
--- and filled in once the server answers.
+-- From a server that already answers, a file read is waited for unless `async_reads` marks
+-- it: what opened the buffer is usually a jump to a location that server gave, which puts
+-- the cursor on a line as soon as this returns. Directories, files opened from a tree, and
+-- reads while the server is still starting leave the buffer empty with a loading mark and
+-- fill it in once the server answers, so Neovim stays responsive and shows progress while
+-- the request is in flight.
 local function read_remote(bufnr, uri)
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].swapfile = false
@@ -722,6 +748,7 @@ local function read_remote(bufnr, uri)
     -- `reveal` asked for every directory above its file, this root among them: it is shown
     -- from that answer rather than read twice.
     revealing.deferred = true
+    set_loading(bufnr, "Horizon: listing the directories…")
     return
   end
   local client = horizon_client() or start_detached(bufnr)
@@ -730,10 +757,12 @@ local function read_remote(bufnr, uri)
     fail(uri, "the Horizon language server could not be started")
     return
   end
-  local method = is_directory(uri) and "horizon/listFiles" or "horizon/readFile"
-  local show = is_directory(uri) and show_directory or show_file
+  local directory = is_directory(uri)
+  local method = directory and "horizon/listFiles" or "horizon/readFile"
+  local show = directory and show_directory or show_file
   local params = { uri = uri }
-  if client.initialized then
+  local async = directory or async_reads[canonical_uri(uri)]
+  if client.initialized and not async then
     local response, sync_err
     if METHOD_CALLS then
       response, sync_err = client:request_sync(method, params, 10000, bufnr)
@@ -744,21 +773,10 @@ local function read_remote(bufnr, uri)
     answered(bufnr, uri, client, err, response and response.result, show)
     return
   end
-  vim.api.nvim_buf_set_extmark(bufnr, loading, 0, 0, {
-    virt_text = { { "Horizon: starting the language server…", "Comment" } },
-    virt_text_pos = "overlay",
-  })
-  when_initialized(client, function(ready)
-    if not vim.api.nvim_buf_is_loaded(bufnr) then
-      forget(uri)
-      return
-    end
-    if not ready then
-      forget(uri)
-      vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
-      fail(uri, "the Horizon language server did not start (its output is in Neovim's LSP log)")
-      return
-    end
+  local loading_message = directory and "Horizon: listing the directory…"
+    or "Horizon: reading the file…"
+  local function send()
+    set_loading(bufnr, loading_message)
     local ok = request(client, method, params, function(err, result)
       answered(bufnr, uri, client, err, result, show)
     end, bufnr)
@@ -772,6 +790,24 @@ local function read_remote(bufnr, uri)
         show
       )
     end
+  end
+  if client.initialized then
+    send()
+    return
+  end
+  set_loading(bufnr, "Horizon: starting the language server…")
+  when_initialized(client, function(ready)
+    if not vim.api.nvim_buf_is_loaded(bufnr) then
+      forget(uri)
+      return
+    end
+    if not ready then
+      forget(uri)
+      vim.api.nvim_buf_clear_namespace(bufnr, loading, 0, -1)
+      fail(uri, "the Horizon language server did not start (its output is in Neovim's LSP log)")
+      return
+    end
+    send()
   end)
 end
 
