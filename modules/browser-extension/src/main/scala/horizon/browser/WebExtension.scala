@@ -1,8 +1,7 @@
 package horizon.browser
 
 import scala.scalajs.js
-import scala.scalajs.js.annotation.{JSGlobal, JSName}
-import scala.scalajs.js.typedarray.Uint8Array
+import scala.scalajs.js.annotation.JSName
 
 import org.scalajs.dom
 
@@ -106,12 +105,6 @@ trait Action extends js.Object {
 @js.native
 trait PointHitTesting extends js.Object {
   def elementsFromPoint(x: Double, y: Double): js.Array[dom.Element] = js.native
-}
-
-@js.native
-@JSGlobal
-class TextEncoder() extends js.Object {
-  def encode(text: String): Uint8Array = js.native
 }
 
 /** The `hidden` attribute, which scalajs-dom does not declare as a property. */

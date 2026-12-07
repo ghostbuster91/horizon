@@ -27,6 +27,7 @@ import horizon.api.http.{
   HealthRoutes,
   HomeRoutes,
   LoginRoutes,
+  PersistedQueryRoutes,
   RequestTelemetry
 }
 import horizon.auth.{
@@ -138,12 +139,14 @@ object Main extends IOApp {
 
   /** Every query a shipped client sends by hash: the editor's (ADR 0010), the agent's (ADR
     * 0011), the browser extension's (ADR 0035) and the admin panel's (ADR 0041). End-to-end
-    * suites mount exactly this, so a query left out fails them.
+    * suites mount exactly this, so a query left out fails them. One query may be several
+    * clients' (`Viewer`), so it is listed once.
     */
-  val PersistedQueries: Map[String, String] =
-    PersistedQuery.byHash(
-      LspQueries.all ++ McpQueries.all ++ BrowserQueries.all ++ AdminQueries.all
-    )
+  val RegisteredQueries: List[PersistedQuery] =
+    (LspQueries.all ++ McpQueries.all ++ BrowserQueries.all ++ AdminQueries.all).distinct
+
+  /** [[RegisteredQueries]] as the persisted-query store takes them: hash → text. */
+  val PersistedQueries: Map[String, String] = PersistedQuery.byHash(RegisteredQueries)
 
   private def serveHttp(
       config: ApiConfig,
@@ -159,6 +162,7 @@ object Main extends IOApp {
     )
     val rootRoutes = HomeRoutes.routes <+>
       AdminRoutes.routes(admin, appResources) <+>
+      PersistedQueryRoutes.routes(RegisteredQueries) <+>
       HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
       DeviceLoginRoutes.routes(appResources, deviceLimiter) <+>

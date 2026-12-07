@@ -22,21 +22,23 @@ import org.scalajs.dom.URL
   */
 object Background {
 
-  val start: SyncIO[Unit] = SyncIO {
-    val api = WebExtension.api
-    api.runtime.onMessage.addListener { (message, sender, respond) =>
-      handle(message, sender).unsafeRunAsync {
-        case Right(answer) => respond(answer.asJson.noSpaces)
-        case Left(error)   => respond((Answer.Failed(error.getMessage): Answer).asJson.noSpaces)
+  val start: SyncIO[Unit] = QueryHashes.live.flatMap { hashes =>
+    SyncIO {
+      val api = WebExtension.api
+      api.runtime.onMessage.addListener { (message, sender, respond) =>
+        handle(hashes, message, sender).unsafeRunAsync {
+          case Right(answer) => respond(answer.asJson.noSpaces)
+          case Left(error)   => respond((Answer.Failed(error.getMessage): Answer).asJson.noSpaces)
+        }
+        true
       }
-      true
+      api.runtime.onInstalled.addListener(_ => ContentScripts.sync.unsafeRunAndForget())
+      api.runtime.onStartup.addListener(() => ContentScripts.sync.unsafeRunAndForget())
+      api.action.onClicked.addListener(_ => openOptions.unsafeRunAndForget())
     }
-    api.runtime.onInstalled.addListener(_ => ContentScripts.sync.unsafeRunAndForget())
-    api.runtime.onStartup.addListener(() => ContentScripts.sync.unsafeRunAndForget())
-    api.action.onClicked.addListener(_ => openOptions.unsafeRunAndForget())
   }
 
-  private def handle(message: js.Any, sender: js.Any): IO[Answer] =
+  private def handle(hashes: QueryHashes, message: js.Any, sender: js.Any): IO[Answer] =
     Settings.load.flatMap { settings =>
       (message: Any) match {
         case _ if !fromGhe(settings, sender) =>
@@ -44,7 +46,7 @@ object Background {
         case text: String =>
           decode[ToBackground](text) match {
             case Right(ToBackground.Query(operation, variables)) =>
-              HorizonClient.run(settings, operation, variables)
+              HorizonClient.run(hashes, settings, operation, variables)
             case Right(ToBackground.OpenOptions) => openOptions.as(Answer.Data(Json.Null))
             case Left(error)                     => IO.pure(Answer.Failed(s"unreadable message: $error"))
           }

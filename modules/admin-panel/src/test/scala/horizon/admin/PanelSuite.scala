@@ -164,15 +164,21 @@ object PanelSuite extends SimpleIOSuite {
     )
   }
 
-  pureTest("a query goes by the name and the hash the page came with, never its text") {
+  pureTest("a query goes by its name and the api's hash for it, never by its text") {
     import horizon.queries.AdminQueries
+    import io.circe.Json
     val hashes =
       AdminQueries.all.map(query => query.operationName -> s"hash-of-${query.operationName}")
-    val page =
-      io.circe.Json.obj(hashes.map((name, hash) => name -> io.circe.Json.fromString(hash))*)
-    val body =
-      Api.fromJson(page.noSpaces).flatMap(_.body(AdminQueries.ApproveArtifact, io.circe.Json.obj()))
-    val short = Api.fromJson(page.mapObject(_.remove("AdminApproveArtifact")).noSpaces)
+    val catalog =
+      Json.obj("queries" -> Json.obj(hashes.map((name, hash) => name -> Json.fromString(hash))*))
+    val body  = Api.fromCatalog(catalog).flatMap(_.body(AdminQueries.ApproveArtifact, Json.obj()))
+    val short = Api.fromCatalog(
+      catalog.hcursor
+        .downField("queries")
+        .withFocus(_.mapObject(_.remove("AdminApproveArtifact")))
+        .top
+        .get
+    )
     expect.all(
       body.map(
         _.hcursor.downField("extensions").downField("persistedQuery").get[String]("sha256Hash")
@@ -180,7 +186,7 @@ object PanelSuite extends SimpleIOSuite {
         Right(Right("hash-of-AdminApproveArtifact")),
       body.exists(_.hcursor.downField("query").failed),
       short.left.exists(_.contains("AdminApproveArtifact")),
-      Api.fromJson("not json").isLeft
+      Api.fromCatalog(Json.obj()).isLeft
     )
   }
 }

@@ -59,20 +59,10 @@ object AdminRoutesSuite extends SimpleIOSuite {
         policy.contains("connect-src 'self'"),
         policy.contains("frame-ancestors 'none'"),
         body.contains("/admin/admin.js"),
-        body.contains("/admin/admin.css"),
-        !body.contains("@QUERIES@")
-      ) and expect(hashes(body) == Some(expected))
+        body.contains("/admin/admin.css")
+      )
     }
   }
-
-  /** What the page says each query's hash is: the api's own, which it registered them by. */
-  private val expected: Map[String, String] =
-    horizon.queries.AdminQueries.all.map(query => query.operationName -> query.hash).toMap
-
-  private def hashes(page: String): Option[Map[String, String]] =
-    "(?s)<script id=\"horizon-queries\" type=\"application/json\">(.*?)</script>".r
-      .findFirstMatchIn(page)
-      .flatMap(found => io.circe.parser.decode[Map[String, String]](found.group(1)).toOption)
 
   test("anyone not signed in is sent to sign in, and anyone else signed in is refused") {
     for {

@@ -108,7 +108,7 @@ S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state. (A third 
 
 ```sh
 horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
-horizon api      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /admin, /login, /healthz, /readyz
+horizon api      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /login, /healthz, /readyz
 ```
 
 You need a GHE OAuth app with **Enable Device Flow** ticked, since editors log in through

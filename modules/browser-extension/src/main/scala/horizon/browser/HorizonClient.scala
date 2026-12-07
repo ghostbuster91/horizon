@@ -1,7 +1,6 @@
 package horizon.browser
 
 import scala.scalajs.js
-import scala.scalajs.js.typedarray.{ArrayBuffer, Uint8Array}
 
 import cats.effect.IO
 import io.circe.Json
@@ -11,20 +10,29 @@ import org.scalajs.dom
 
 import horizon.queries.{BrowserQueries, PersistedQuery}
 
-/** The background's way to Horizon: a persisted query by hash (as `horizon lsp` sends one,
-  * `GraphQLClient`), with the session as a bearer. The background has host permission for
+/** The background's way to Horizon: a persisted query by the hash Horizon lists for it
+  * ([[QueryHashes]], ADR 0042), with the session as a bearer. The background has host permission for
   * Horizon, so the request needs no CORS, and it sends no cookies: the session is the only
   * credential.
   */
 object HorizonClient {
 
-  def run(settings: Settings, operation: String, variables: Json): IO[Answer] =
+  def run(
+      hashes: QueryHashes,
+      settings: Settings,
+      operation: String,
+      variables: Json
+  ): IO[Answer] =
     BrowserQueries.all.find(_.operationName == operation) match {
       case None        => IO.pure(Answer.Failed(s"the extension has no query named $operation"))
       case Some(query) =>
         (settings.horizon, settings.session) match {
-          case (Some(horizon), Some(session)) => send(horizon, session, query, variables)
-          case _                              => IO.pure(Answer.NotSignedIn)
+          case (Some(horizon), Some(session)) =>
+            hashes.of(horizon, query).flatMap {
+              case Left(message) => IO.pure(Answer.Failed(message))
+              case Right(hash)   => send(horizon, session, query, hash, variables)
+            }
+          case _ => IO.pure(Answer.NotSignedIn)
         }
     }
 
@@ -32,27 +40,25 @@ object HorizonClient {
       horizon: Origin,
       session: Session,
       query: PersistedQuery,
+      hash: String,
       variables: Json
-  ): IO[Answer] =
-    sha256Hex(query.text)
-      .flatMap { hash =>
-        val body = Json.obj(
-          "operationName" -> query.operationName.asJson,
-          "variables"     -> variables,
-          "extensions"    -> Json.obj(
-            "persistedQuery" -> Json.obj("version" -> 1.asJson, "sha256Hash" -> hash.asJson)
-          )
-        )
-        postJson(
-          s"$horizon/api/graphql",
-          body,
-          Map("Authorization" -> s"Bearer ${session.token}")
-        ).map {
-          case Left(message) => Answer.Failed(message)
-          case Right(json)   => answerOf(horizon, json)
-        }
-      }
-      .handleError(error => Answer.Failed(s"Horizon at $horizon could not be reached: $error"))
+  ): IO[Answer] = {
+    val body = Json.obj(
+      "operationName" -> query.operationName.asJson,
+      "variables"     -> variables,
+      "extensions"    -> Json.obj(
+        "persistedQuery" -> Json.obj("version" -> 1.asJson, "sha256Hash" -> hash.asJson)
+      )
+    )
+    postJson(
+      s"$horizon/api/graphql",
+      body,
+      Map("Authorization" -> s"Bearer ${session.token}")
+    ).map {
+      case Left(message) => Answer.Failed(message)
+      case Right(json)   => answerOf(horizon, json)
+    }.handleError(error => Answer.Failed(s"Horizon at $horizon could not be reached: $error"))
+  }
 
   private def answerOf(horizon: Origin, json: Json): Answer = {
     val messages = json.hcursor
@@ -90,15 +96,4 @@ object HorizonClient {
       credentials = dom.RequestCredentials.omit
     }
   }
-
-  /** Lowercase hex SHA-256, from WebCrypto: the same digest `PersistedQuery.hash` takes on
-    * the JVM, which the api keys its allowlist by.
-    */
-  def sha256Hex(text: String): IO[String] =
-    IO.fromPromise(IO(dom.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))
-      .map { digest =>
-        new Uint8Array(digest.asInstanceOf[ArrayBuffer]).toList
-          .map(byte => f"${byte.toInt & 0xff}%02x")
-          .mkString
-      }
 }

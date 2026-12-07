@@ -33,15 +33,10 @@ There were two ways to give it a page:
 2. **It is a client of the GraphQL API only, by persisted query** (`AdminQueries`,
    registered by the api like `LspQueries`). It sends the browser's own session cookie to
    the API on the page's origin.
-   **The hashes come from the server.** `AdminRoutes` writes `{operationName: hash}` into
-   the page, from the same `PersistedQuery.hash` the api registered the queries by, as a
-   JSON data block. The browser does not execute a data block, so the CSP has nothing to
-   allow. So the page never hashes anything: there is one digest and nothing to drift
-   from it, and the page needs no WebCrypto, which a browser offers only to a secure
-   context. The extension hashes its own queries, because no page of Horizon's serves it.
-   A script that asks for a query its page did not name says to reload. Every one of those fields already refuses anyone but an
-   admin (ADR 0037), and that is the only guard: the page holds no data. A query that
-   has shipped is never edited, as with every other client's.
+   It sends each query by the hash the api lists for it (`GET /api/persisted-queries`,
+   ADR 0042), so the page never hashes anything. Every one of those fields already
+   refuses anyone but an admin (ADR 0037), and that is the only guard: the page holds no
+   data. A query that has shipped is never edited, as with every other client's.
 
 3. **It ships inside the api.** The api's `Compile / resourceGenerators` copies the
    panel's `fullLinkJS` output and its static files (`src/main/resources`: `index.html`,

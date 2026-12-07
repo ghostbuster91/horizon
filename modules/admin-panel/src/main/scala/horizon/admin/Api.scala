@@ -14,8 +14,8 @@ import horizon.queries.{AdminQueries, LspQueries, PersistedQuery}
 /** The panel's way to Horizon: [[AdminQueries]] by hash (as the extension and `horizon lsp`
   * send theirs), to the API on the page's own origin, with the browser's session cookie.
   *
-  * The hashes are the server's: the page carries them ([[Api.fromPage]]), so nothing here
-  * hashes a query, and the API's own `PersistedQuery.hash` is the only digest there is.
+  * The hashes are the server's ([[Api.load]]), so nothing here hashes a query, and the
+  * API's own `PersistedQuery.hash` is the only digest there is.
   *
   * Every answer is `Left` with what to tell the person when the API refused or could not
   * be reached; nothing here throws past it.
@@ -65,7 +65,7 @@ final class Api private (hashes: Map[String, String]) {
   private[admin] def body(query: PersistedQuery, variables: Json): Either[String, Json] =
     hashes
       .get(query.operationName)
-      .toRight(s"This page does not know the query ${query.operationName}: reload it.")
+      .toRight(s"Horizon has no query ${query.operationName}: reload the page.")
       .map { hash =>
         Json.obj(
           "operationName" -> query.operationName.asJson,
@@ -88,28 +88,40 @@ final class Api private (hashes: Map[String, String]) {
 
 object Api {
 
-  /** The id of the page's data block that holds `{operationName: hash}`. */
-  val QueriesElement: String = "horizon-queries"
-
-  /** From the page the API served, which says the hash of every query in [[AdminQueries]]. */
-  def fromPage: IO[Either[String, Api]] =
-    IO(Option(dom.document.getElementById(QueriesElement)).map(_.textContent)).map {
-      case None       => Left("This page came without its queries: reload it.")
-      case Some(text) => fromJson(text)
-    }
-
-  /** `Left` unless every query the panel sends has a hash: one missing is a page and a
-    * script from different builds, which a reload puts right.
+  /** With the hashes the api registered its queries by (`PersistedQuery.CatalogPath`, ADR
+    * 0042), asked once when the page starts.
     */
-  private[admin] def fromJson(text: String): Either[String, Api] =
-    parse(text)
-      .flatMap(_.as[Map[String, String]])
-      .leftMap(_ => "This page's queries are unreadable: reload it.")
+  def load: IO[Either[String, Api]] =
+    IO.fromPromise(IO(dom.fetch(PersistedQuery.CatalogPath, catalogRequest)))
+      .flatMap { response =>
+        IO.fromPromise(IO(response.text())).map { text =>
+          if !response.ok then Left(s"Horizon answered ${response.status} for its queries")
+          else
+            parse(text).leftMap(_ => "Horizon's list of queries is not JSON").flatMap(fromCatalog)
+        }
+      }
+      .handleError(error => Left(s"Horizon could not be reached: ${error.getMessage}"))
+
+  /** `Left` unless the api has every query the panel sends. The panel ships with the api,
+    * so one missing is a script left from an older or newer deploy, which a reload puts
+    * right.
+    */
+  private[admin] def fromCatalog(catalog: Json): Either[String, Api] =
+    catalog.hcursor
+      .get[Map[String, String]]("queries")
+      .leftMap(_ => "Horizon's list of queries is unreadable: reload the page.")
       .flatMap { hashes =>
         val missing = AdminQueries.all.map(_.operationName).filterNot(hashes.contains)
         if missing.isEmpty then Right(new Api(hashes))
-        else Left(s"This page does not know the queries ${missing.mkString(", ")}: reload it.")
+        else Left(s"Horizon has none of the queries ${missing.mkString(", ")}: reload the page.")
       }
+
+  private val catalogRequest: dom.RequestInit =
+    new dom.RequestInit {
+      method = dom.HttpMethod.GET
+      headers = js.Dictionary("Accept" -> "application/json")
+      credentials = dom.RequestCredentials.omit
+    }
 
   /** The `data` of a GraphQL answer, or its errors' messages. */
   private[admin] def answer(json: Json): Either[String, Json] = {

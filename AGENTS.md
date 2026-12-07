@@ -45,7 +45,7 @@ devShell; config is `HORIZON_*` env vars, listed in the README):
 
 ```sh
 sbt "cli/run worker"   # runs migrations, provisions the S3 bucket — start it before the api
-sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql), / (landing page), /admin, /login, /callback, /healthz, /readyz, /webhooks/ghe
+sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /login, /callback, /healthz, /readyz, /webhooks/ghe
 sbt "cli/run repo register --repo org/name"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"
@@ -194,8 +194,10 @@ scip  →  scipIndex  →  occurrenceBlob
   every query a client sends by hash. Dependency-free; `api` registers them as its persisted
   queries and a test checks each against the schema. Editing a shipped query changes its
   hash, which breaks installed clients, so add a new query instead. Built for the JVM and
-  for Scala.js (`shared/`, `jvm/`, `js/`): the text is shared, the hash is each platform's
-  (`PersistedQuery.hash` on the JVM, WebCrypto in the extension).
+  for Scala.js (`shared/`, `jvm/`, `js/`): the text is shared, and only the JVM hashes
+  (`PersistedQuery.hash`). The web clients take the api's hashes from
+  `GET /api/persisted-queries` (`PersistedQueryRoutes`, over `Main.RegisteredQueries`,
+  ADR 0042) and never compute one.
 - **`lsp`** — `horizon lsp` (ADR 0010, 0012). A client of the GraphQL API only.
   `Navigator` holds the logic: the scope rule, `nearestSnapshot` over `HEAD`'s ancestry, and
   the buffer→snapshot translation through `api-client`'s `LineMap`. It is tested without the protocol. `LspServer`
@@ -240,13 +242,14 @@ scip  →  scipIndex  →  occurrenceBlob
   code view's embedded payload, and `CodeView` hit-tests `#LC{n}` lines without ever
   writing to GHE's React DOM. The overlay is a closed shadow root of its own. Only the
   background (`HorizonClient`) holds the `hzs_` session and sends queries, and only
-  `BrowserQueries` by name, for pages of the configured GHE origin. Its tests run in Node.
+  `BrowserQueries` by name, for pages of the configured GHE origin, by the hashes each
+  Horizon lists (`QueryHashes`, ADR 0042). Its tests run in Node.
 - **`admin-panel`** — the page at `/admin` (ADR 0041) where an admin approves the
   libraries to index (ADR 0037). Scala.js, no UI framework: `Panel.update` is the whole
   behavior, a pure `(State, Action) → (State, List[Effect])` tested in Node; `View` draws a
   state into the DOM, and `Loop` runs effects as fibers that come back as actions on one
-  queue. It sends `AdminQueries` by the hashes `AdminRoutes` writes into the page (never
-  hashing in the browser), with the browser's session cookie, and nothing in
+  queue. It sends `AdminQueries` by the hashes the api lists (ADR 0042), with the
+  browser's session cookie, and nothing in
   the page guards anything: each field's resolver refuses non-admins. The api's
   `resourceGenerators` copies its `fullLinkJS` output and `src/main/resources` into the api
   jar under `horizon/admin/`, which `http/AdminRoutes` serves. So `api/compile` links it.

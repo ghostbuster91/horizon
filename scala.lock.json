@@ -11978,6 +11978,7 @@
           "modules/api/src/test/scala/horizon/api/NavigationApiSuite.scala",
           "modules/api/src/test/scala/horizon/api/OperationalRoutesSuite.scala",
           "modules/api/src/test/scala/horizon/api/PackageDependentsSuite.scala",
+          "modules/api/src/test/scala/horizon/api/PersistedQueryRoutesSuite.scala",
           "modules/api/src/test/scala/horizon/api/PrivateRepositoriesSuite.scala",
           "modules/api/src/test/scala/horizon/api/TextSearchSuite.scala",
           "modules/api/src/test/scala/horizon/api/UploadVisibilitySuite.scala",
@@ -26131,7 +26132,7 @@
         "sources": [
           "modules/browser-extension/src/test/scala/horizon/browser/AnswersSuite.scala",
           "modules/browser-extension/src/test/scala/horizon/browser/GitHubPageSuite.scala",
-          "modules/browser-extension/src/test/scala/horizon/browser/HashSuite.scala",
+          "modules/browser-extension/src/test/scala/horizon/browser/QueryHashesSuite.scala",
           "modules/browser-extension/src/test/scala/horizon/browser/SettingsSuite.scala"
         ]
       }
@@ -73254,6 +73255,7 @@
     "modules/api/src/main/scala/horizon/api/http/HealthRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/HomeRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/LoginRoutes.scala",
+    "modules/api/src/main/scala/horizon/api/http/PersistedQueryRoutes.scala",
     "modules/api/src/main/scala/horizon/api/http/RequestTelemetry.scala",
     "modules/api/src/main/scala/horizon/api/http/ViewerLayer.scala",
     "modules/auth/src/main/scala/horizon/auth/Aead.scala",
@@ -73295,6 +73297,7 @@
     "modules/browser-extension/src/main/scala/horizon/browser/Options.scala",
     "modules/browser-extension/src/main/scala/horizon/browser/Overlay.scala",
     "modules/browser-extension/src/main/scala/horizon/browser/Protocol.scala",
+    "modules/browser-extension/src/main/scala/horizon/browser/QueryHashes.scala",
     "modules/browser-extension/src/main/scala/horizon/browser/Settings.scala",
     "modules/browser-extension/src/main/scala/horizon/browser/WebExtension.scala",
     "modules/cli/src/main/scala/horizon/cli/ActionsOidcClient.scala",
