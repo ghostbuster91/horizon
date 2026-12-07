@@ -2,7 +2,6 @@ package horizon.browser
 
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSName
-import scala.util.Try
 
 import cats.effect.unsafe.implicits.global
 import cats.effect.{IO, SyncIO}
@@ -10,7 +9,6 @@ import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.decode
 import io.circe.syntax.*
-import org.scalajs.dom.URL
 
 /** The extension's background (a service worker in Chrome, a background page in Firefox):
   * the one place the session is used. It sends a content script's queries to Horizon, and
@@ -34,6 +32,10 @@ object Background {
       }
       api.runtime.onInstalled.addListener(_ => ContentScripts.sync.unsafeRunAndForget())
       api.runtime.onStartup.addListener(() => ContentScripts.sync.unsafeRunAndForget())
+      api.tabs.onUpdated.addListener { (tabId, change, tab) =>
+        if change.status.toOption.contains("complete") then
+          tab.url.toOption.traverse_(ContentScripts.ensureRunning(tabId, _)).unsafeRunAndForget()
+      }
       api.action.onClicked.addListener(_ => openOptions.unsafeRunAndForget())
     }
   }
@@ -58,19 +60,63 @@ object Background {
     * registered for its host on any port, the session is for its origin exactly.
     */
   private def fromGhe(settings: Settings, sender: js.Any): Boolean =
-    (settings.ghe, sender.asInstanceOf[js.Dynamic].url.asInstanceOf[js.UndefOr[String]].toOption)
-      .mapN((ghe, url) => Try(new URL(url).origin).toOption.contains(ghe))
-      .getOrElse(false)
+    sender
+      .asInstanceOf[js.Dynamic]
+      .url
+      .asInstanceOf[js.UndefOr[String]]
+      .toOption
+      .exists(settings.isGhePage)
 
   private val openOptions: IO[Unit] = IO.fromPromise(IO(WebExtension.api.runtime.openOptionsPage()))
 }
 
 /** The content script, registered at run time for the one GHE origin the options page
   * names, so the extension holds no permission for any other site.
+  *
+  * A browser may keep the registration and never act on it (seen on a company-managed
+  * Chrome: registered, permitted, injectable on request, yet never injected on load). So
+  * the background also injects the same files into a GHE tab once it has loaded, unless
+  * the content script already runs there; `content-start.js` starts it once, whichever of
+  * the two arrives first.
   */
 object ContentScripts {
 
   private val Id: String = "horizon-ghe"
+
+  private val Scripts: List[String] = List("horizon.js", "content-start.js")
+
+  /** Answers, from inside a tab, whether the content script already runs there. */
+  private val Probe: List[String] = List("content-probe.js")
+
+  /** Never fails: a tab that closed, or a page the browser will not let an extension
+    * script, is one the content script cannot run in either way.
+    */
+  def ensureRunning(tabId: Int, url: String): IO[Unit] =
+    Settings.load
+      .flatMap { settings =>
+        inject(tabId, Probe)
+          .flatMap { results =>
+            // Widened to `Any` first, as `handle` does with a message: to the compiler a
+            // `js.Any` is never a `Boolean`, though at run time `true` is one.
+            val running = results.headOption.flatMap(_.result.toOption).exists { answer =>
+              (answer: Any) match {
+                case started: Boolean => started
+                case _                => false
+              }
+            }
+            inject(tabId, Scripts).void.unlessA(running)
+          }
+          .whenA(settings.isGhePage(url))
+      }
+      .handleError(_ => ())
+
+  private def inject(tab: Int, scripts: List[String]): IO[List[InjectionResult]] = {
+    val injection = new ScriptInjection {
+      val target = new InjectionTarget { val tabId = tab }
+      val files  = js.Array(scripts*)
+    }
+    IO.fromPromise(IO(WebExtension.api.scripting.executeScript(injection))).map(_.toList)
+  }
 
   /** Registers it again from the stored settings, for a browser that does not keep
     * registrations across restarts.
@@ -83,7 +129,7 @@ object ContentScripts {
     val script    = new ContentScript {
       val id                    = Id
       val matches               = js.Array(Origin.pattern(ghe))
-      @JSName("js") val scripts = js.Array("horizon.js", "content-start.js")
+      @JSName("js") val scripts = js.Array(Scripts*)
       val runAt                 = "document_idle"
     }
     for {

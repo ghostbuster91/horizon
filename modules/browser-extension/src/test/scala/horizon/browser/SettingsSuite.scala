@@ -33,6 +33,19 @@ object SettingsSuite extends SimpleIOSuite {
     )
   }
 
+  pureTest("a page is GHE's only at exactly its origin") {
+    val settings = Settings(None, Origin.parse("https://ghe.example.com").toOption, None)
+    expect.all(
+      settings.isGhePage("https://ghe.example.com/org/repo/blob/main/A.java#L3"),
+      !settings.isGhePage("http://ghe.example.com/org/repo"),
+      !settings.isGhePage("https://ghe.example.com:8443/org/repo"),
+      !settings.isGhePage("https://www.ghe.example.com/org/repo"),
+      !settings.isGhePage("chrome://extensions"),
+      !settings.isGhePage("not a url"),
+      !Settings.empty.isGhePage("https://ghe.example.com/org/repo")
+    )
+  }
+
   pureTest("settings and messages survive their JSON") {
     val settings = Settings(
       Origin.parse("https://horizon.example.com").toOption,

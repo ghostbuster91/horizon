@@ -34,6 +34,9 @@ object Origin {
       )
   }
 
+  /** The origin of a page's address, which unlike [[parse]] assumes nothing. */
+  def ofPage(url: String): Option[Origin] = Try(new URL(url).origin).toOption
+
   /** The match pattern for every page of the origin, as permissions and content scripts
     * take it. A port is left out: match patterns do not take one, and match any.
     */
@@ -56,7 +59,11 @@ final case class Session(token: String, login: String) derives Codec.AsObject
 
 /** Where Horizon and GHE are, and who is signed in. */
 final case class Settings(horizon: Option[Origin], ghe: Option[Origin], session: Option[Session])
-    derives Codec.AsObject
+    derives Codec.AsObject {
+
+  /** Whether a page at `url` is of the configured GHE: its origin exactly, port included. */
+  def isGhePage(url: String): Boolean = ghe.exists(ghe => Origin.ofPage(url).contains(ghe))
+}
 
 object Settings {
 

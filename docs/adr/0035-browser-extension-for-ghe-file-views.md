@@ -69,6 +69,11 @@ Horizon indexed it from, so navigation carries on from there, across repositorie
 
 The options page names Horizon and GHE. It asks for host permission for those two origins
 only, as optional host permissions, and registers the content script for GHE at run time.
+A browser may keep that registration and never act on it (a company-managed Chrome did:
+registered, permitted, injectable on request, never injected on load). So the background
+also injects the same files into a GHE tab once it has loaded (`tabs.onUpdated`), unless a
+probe finds the content script already running there, and `content-start.js` starts it at
+most once, whichever way it arrived. Neither needs a permission beyond GHE's host.
 It signs in through the device flow `horizon login` uses (ADR 0010) and keeps the `hzs_`
 session in extension storage, which no page script can read.
 

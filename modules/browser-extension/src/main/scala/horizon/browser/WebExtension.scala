@@ -79,12 +79,29 @@ trait ScriptFilter extends js.Object {
   val ids: js.Array[String]
 }
 
+trait InjectionTarget extends js.Object {
+  val tabId: Int
+}
+
+trait ScriptInjection extends js.Object {
+  val target: InjectionTarget
+  val files: js.Array[String]
+}
+
+@js.native
+trait InjectionResult extends js.Object {
+
+  /** The value of the last file's last expression. */
+  val result: js.UndefOr[js.Any] = js.native
+}
+
 @js.native
 trait Scripting extends js.Object {
   def registerContentScripts(scripts: js.Array[ContentScript]): js.Promise[Unit]         = js.native
   def getRegisteredContentScripts(filter: ScriptFilter): js.Promise[js.Array[js.Object]] =
     js.native
-  def unregisterContentScripts(filter: ScriptFilter): js.Promise[Unit] = js.native
+  def unregisterContentScripts(filter: ScriptFilter): js.Promise[Unit]                 = js.native
+  def executeScript(injection: ScriptInjection): js.Promise[js.Array[InjectionResult]] = js.native
 }
 
 trait TabSpec extends js.Object {
@@ -92,8 +109,23 @@ trait TabSpec extends js.Object {
 }
 
 @js.native
+trait TabChange extends js.Object {
+  val status: js.UndefOr[String] = js.native
+}
+
+@js.native
+trait TabInfo extends js.Object {
+
+  /** Present only for a page of an origin the extension holds host permission for. */
+  val url: js.UndefOr[String] = js.native
+}
+
+@js.native
 trait Tabs extends js.Object {
   def create(tab: TabSpec): js.Promise[js.Any] = js.native
+
+  /** `(tabId, change, tab)`: a tab's page loading, or its address changing. */
+  val onUpdated: Listeners[js.Function3[Int, TabChange, TabInfo, Unit]] = js.native
 }
 
 @js.native
