@@ -1,0 +1,33 @@
+
+iK
+scip-go0.2.10index-q--module-versionv0.1.0-ogo-writers.scipfile:///build/go-writers 
+
+writers.goK?scip-go gomod example.com/writers v0.1.0 `example.com/writers`/B@4scip-go gomod github.com/golang/go/src go1.22 bytes/BZFscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#BZ	 `Lscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#Write.BR#local 0Blocal 1Blocal 2BYEscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#B
+Z [Gscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#N.BRlocal 3BQEscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#B	aMscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#Write().BZ local 4Blocal 3BSGscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#N.Blocal 4Blocal 4B^Jscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Buffered().BZ local 5Blocal 6B@4scip-go gomod github.com/golang/go/src go1.22 bytes/BG;scip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#Blocal 7BRFscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#Blocal 6Blocal 7B	XLscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#Write.B
+local 5Blocal 6B	PDscip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#String().B
+è
+Lscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#Write.(C2Write:6"go*0func (Writer).Write(p []byte) (n int, err error)¶
+Escip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#(Count is a Writer of this package's own."J
+Fscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#"<
+8scip-go gomod github.com/golang/go/src go1.22 io/Writer#(12Count: "go*type Count struct{ N int }h
+Gscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#N.(2N:"go*struct field N int≈
+Mscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#Write().#Write counts the bytes it is given."P
+Lscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#Write."B
+>scip-go gomod github.com/golang/go/src go1.22 io/Writer#Write.(2Write:0"go**func (*Count).Write(p []byte) (int, error)∫
+Jscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Buffered().:Buffered writes through the interface into a bytes.Buffer.(2Buffered:$"go*func Buffered(s string) stringÇ
+?scip-go gomod example.com/writers v0.1.0 `example.com/writers`/úPackage writers is a fixture for scip-go's external symbols: types of other
+packages, here the standard library's, that implement this package's interface.
+(#2writers:"go*package writers÷
+Fscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#:Writer is what the standard library's buffers already are.(2Writer:F"go*@type Writer interface {
+    Write(p []byte) (n int, err error)
+}"
+local 6(=2b:"go*var b Buffer"
+local 7(=2w:"go*var w Writer"
+local 0(=2p:"go*var p []byte
+local 1(=2n:"go*	var n int%
+local 2(=2err:"go*var err error"
+local 3(=2c:"go*var c *Count"
+local 4(=2p:"go*var p []byte"
+local 5(=2s:"go*var s string"go0â
+;scip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#"J
+Fscip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#

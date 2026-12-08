@@ -158,6 +158,9 @@ scip  →  scipIndex  →  occurrenceBlob
   Document order is **nondeterministic** (parallel shard aggregation) — nothing may
   depend on it. Columns come out in UTF-16 code units whatever unit the index's
   `position_encoding` names (scip-go's are bytes of UTF-8; `Utf16Columns`, ADR 0044).
+  `external_symbols` are read for their relationships only (`ExternalSymbols`, ADR 0045):
+  what one says about a symbol is another repository's claim about it, and must not reach
+  the `symbol` rows every repository shares.
 - **`occurrence-blob`** — Horizon's own persisted formats (tier 2 below): a document's
   occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed;
   and `SourceText`, a document's text as a plain zstd frame, with the git blob sha and

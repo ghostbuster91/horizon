@@ -72,7 +72,7 @@ is wired up. scip-go indexes have since been taken as well *(notes §17, ADR 004
 | `Occurrence` otherwise | coarse posting row + precise range inside the blob |
 | `SymbolInformation` | `symbol` row (kind, display name, docs, signature) |
 | `Relationship` | `symbol_relationship` row |
-| `Index.external_symbols` | *nothing — counted and skipped; only the Scala 3 path fills it (notes §2)* |
+| `Index.external_symbols` | their relationships, as `symbol_relationship` rows of the snapshot; nothing else of them (ADR 0045) |
 
 Terminology: a **snapshot** is one indexed commit of one repo. Reads only ever see
 snapshots in status `ready`.

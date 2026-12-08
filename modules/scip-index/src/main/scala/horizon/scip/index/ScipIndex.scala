@@ -6,5 +6,9 @@ package horizon.scip.index
 final case class ScipIndex(
     metadata: ScipMetadata,
     documents: Vector[ScipDocument],
-    externalSymbolCount: Int
-)
+    externalSymbols: ExternalSymbols
+) {
+
+  /** Every `external_symbols` entry the index had, kept or not. */
+  def externalSymbolCount: Int = externalSymbols.seen
+}

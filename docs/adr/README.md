@@ -50,6 +50,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0042](0042-web-clients-take-query-hashes-from-the-api.md) | Web clients take persisted-query hashes from the API | Accepted |
 | [0043](0043-artifacts-indexed-by-scip-java-index-artifact.md) | An artifact is indexed by `scip-java index-artifact` | Accepted |
 | [0044](0044-indexes-from-scip-go.md) | Indexes from scip-go | Accepted |
+| [0045](0045-external-symbols-relationships-only.md) | An external symbol's relationships are ingested, and nothing else of it | Accepted |
 
 ## Conventions
 

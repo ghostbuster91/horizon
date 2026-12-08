@@ -54,7 +54,7 @@ object ScipIndexReader {
 
   private[index] def open(in: InputStream, maxFrameBytes: Int): IO[ScipIndexSource] =
     for {
-      external <- Ref.of[IO, Int](0)
+      external <- Ref.of[IO, ExternalSymbols](ExternalSymbols.empty)
       frames   <- IO.blocking {
                   val coded = CodedInputStream.newInstance(in)
                   val _     = coded.setSizeLimit(maxFrameBytes)
@@ -78,7 +78,7 @@ object ScipIndexReader {
     open(in).flatMap { source =>
       for {
         documents <- source.documents.compile.toVector
-        external  <- source.externalSymbolCount
+        external  <- source.externalSymbols
       } yield ScipIndex(source.metadata, documents, external)
     }
 
@@ -98,15 +98,20 @@ object ScipIndexReader {
 
 /** An opened index: the snapshot's identity, and its documents.
   *
-  * [[externalSymbolCount]] is an `IO` because it is only meaningful once the stream has
-  * been drained — it counts what went past, and nothing has gone past yet when this value
-  * is handed over.
+  * [[externalSymbols]] is an `IO` because it is only complete once the stream has been
+  * drained: `external_symbols` entries may come anywhere among the documents (both
+  * scip-java and scip-go write them last), and none has gone past when this value is
+  * handed over.
   */
 final case class ScipIndexSource(
     metadata: ScipMetadata,
     documents: Stream[IO, ScipDocument],
-    externalSymbolCount: IO[Int]
-)
+    externalSymbols: IO[ExternalSymbols]
+) {
+
+  /** Every `external_symbols` entry that went past, kept or not. */
+  def externalSymbolCount: IO[Int] = externalSymbols.map(_.seen)
+}
 
 /** Carries a [[ScipIndexError]] through `IO` and through a stream.
   *
@@ -129,47 +134,50 @@ private enum Frame {
   * classes, so the one thing this walk has to know about the schema is which top-level
   * field is which.
   */
-private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
+private final class Frames(source: CodedInputStream, external: Ref[IO, ExternalSymbols]) {
 
-  /** The next message, with every `external_symbols` entry in between counted.
+  /** The next message, with every `external_symbols` entry in between read into
+    * `external`.
     *
     * `IO.blocking` because the decoder reads from the underlying stream, which for an
-    * ingest job is a file or an object-store download.
+    * ingest job is a file or an object-store download. Reading `external` before and
+    * writing it after is sound because frames are read one at a time, by the one stream
+    * that owns this decoder.
     */
   def next: IO[Frame] =
-    IO.blocking(scan(0))
-      .adaptError { case failure: InvalidProtocolBufferException =>
-        // `InvalidProtocolBufferException` says the bytes are wrong, which no retry will
-        // fix; truncation arrives this way too. An `IOException` from the underlying
-        // stream says the *fetch* failed, which a retry may well fix, so it propagates
-        // untouched (see ScipIndexError).
-        ScipIndexException(ScipIndexError.Malformed(failure.getMessage))
-      }
-      .flatMap { (frame, skipped) =>
-        if (skipped == 0) IO.pure(frame) else external.update(_ + skipped).as(frame)
-      }
+    external.get.flatMap { before =>
+      IO.blocking(scan(before))
+        .adaptError { case failure: InvalidProtocolBufferException =>
+          // `InvalidProtocolBufferException` says the bytes are wrong, which no retry will
+          // fix; truncation arrives this way too. An `IOException` from the underlying
+          // stream says the *fetch* failed, which a retry may well fix, so it propagates
+          // untouched (see ScipIndexError).
+          ScipIndexException(ScipIndexError.Malformed(failure.getMessage))
+        }
+        .flatMap((frame, after) => external.set(after).as(frame))
+    }
 
   /** Skips whatever is not a message we read, and stops at the first one that is.
     *
-    * The count of skipped `external_symbols` rides along as an accumulator rather than
-    * updating anything: the recursion then has no state outside its own arguments and the
+    * The `external_symbols` read so far ride along as an accumulator rather than updating
+    * anything: the recursion then has no state outside its own arguments and the
     * decoder's position.
     */
   @tailrec
-  private def scan(skipped: Int): (Frame, Int) = {
+  private def scan(external: ExternalSymbols): (Frame, ExternalSymbols) = {
     val tag = source.readTag()
-    if (tag == 0) (Frame.End, skipped)
+    if (tag == 0) (Frame.End, external)
     else {
       val fieldNumber = WireFormat.getTagFieldNumber(tag)
       val wireType    = WireFormat.getTagWireType(tag)
       val frame       =
         fieldNumber match {
           // `readByteArray` below assumes the tag introduced a length-delimited
-          // sub-message; a tag claiming field 1 or 2 with any other wire type is not that
+          // sub-message; a tag claiming field 1, 2 or 3 with any other wire type is not that
           // sub-message; it is corruption (or a field number collision with a schema this
           // reader does not know), and reading on as if it were would desync every field
           // after it rather than fail where the actual problem is.
-          case Frames.MetadataField | Frames.DocumentsField
+          case Frames.MetadataField | Frames.DocumentsField | Frames.ExternalSymbolsField
               if wireType != WireFormat.WIRETYPE_LENGTH_DELIMITED =>
             throw InvalidProtocolBufferException.InvalidWireTypeException(
               s"field $fieldNumber: expected a length-delimited message, got wire type $wireType"
@@ -178,15 +186,23 @@ private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
             Some(Frame.Metadata(wire.Metadata.parseFrom(source.readByteArray())))
           case Frames.DocumentsField =>
             Some(Frame.Document(wire.Document.parseFrom(source.readByteArray())))
+          case Frames.ExternalSymbolsField =>
+            // Read for its relationships only (ADR 0045), and returned as no frame: the
+            // entry goes into the accumulator below, and the walk goes on.
+            None
           case _ =>
-            // Skipped: `external_symbols`, which only the Scala 3 path fills (notes §2) and
-            // is counted so that what we drop stays visible rather than silent; and
-            // any unknown field, because the schema is versioned by someone else and
-            // refusing an index that grew a field we have no use for would be the worst
-            // possible failure mode.
+            // Skipped: any unknown field, because the schema is versioned by someone else
+            // and refusing an index that grew a field we have no use for would be the
+            // worst possible failure mode.
             val _ = source.skipField(tag)
             None
         }
+      val read =
+        if (fieldNumber == Frames.ExternalSymbolsField)
+          external.add(
+            ScipWire.externalSymbol(wire.SymbolInformation.parseFrom(source.readByteArray()))
+          )
+        else external
 
       // `setSizeLimit` is a budget on *total* bytes read, not per message, and it defaults
       // to Int.MaxValue — so without this an index larger than 2 GiB would fail partway
@@ -195,11 +211,9 @@ private final class Frames(source: CodedInputStream, external: Ref[IO, Int]) {
       // where no `pushLimit` is active.
       source.resetSizeCounter()
 
-      val external = fieldNumber == Frames.ExternalSymbolsField
-
       frame match {
-        case Some(found) => (found, skipped)
-        case None        => scan(if (external) skipped + 1 else skipped)
+        case Some(found) => (found, read)
+        case None        => scan(read)
       }
     }
   }
@@ -406,6 +420,12 @@ private object ScipWire {
       enclosingSymbol = optional(s.getEnclosingSymbol),
       relationships = s.getRelationshipsList.asScala.toVector.map(relationship)
     )
+
+  /** Only the symbol and its relationships: see [[ExternalSymbol]] for why the description
+    * an entry also carries is not read.
+    */
+  def externalSymbol(s: wire.SymbolInformation): ExternalSymbol =
+    ExternalSymbol(s.getSymbol, s.getRelationshipsList.asScala.toVector.map(relationship))
 
   private def relationship(r: wire.Relationship): Relationship =
     Relationship(

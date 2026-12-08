@@ -26,7 +26,8 @@ import horizon.auth.{
   TokenCipher,
   UserId
 }
-import horizon.db.{Jdbc, Rows, Sessions, TestPostgres}
+import horizon.db.{Jdbc, Rows, Sessions, SnapshotKind, TestPostgres, Visibility}
+import horizon.ingest.{RepoCoordinates, SnapshotIngest, SnapshotRequest}
 import horizon.objects.{
   InMemoryObjectStore,
   ObjectKeys,
@@ -36,7 +37,7 @@ import horizon.objects.{
   StoredObject
 }
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, SourceText}
-import horizon.scip.index.{ScipDocument, ScipOccurrence, ScipRange, SymbolInformation}
+import horizon.scip.index.{Fixtures, ScipDocument, ScipOccurrence, ScipRange, SymbolInformation}
 
 import Jdbc.*
 
@@ -701,6 +702,65 @@ object NavigationApiSuite extends SimpleIOSuite {
       val s = res.toResponseValue.toString
       expect(res.errors.isEmpty) and
         expect(s.contains("MyPlugin.java"), s)
+    }
+  }
+
+  test("Symbol.implementations reaches another repository's type through an external symbol") {
+    // ADR 0045. scip-go records, in the module's own index, that the standard library's
+    // `bytes.Buffer` implements the module's `Writer`: an edge the library's index cannot
+    // carry. Once a snapshot defines `bytes.Buffer`, the module's interface lists it.
+    val writer = "scip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#"
+    val buffer = "scip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#"
+    val go     = Fixtures.goWritersFilled
+
+    database.withConnection { conn =>
+      val rows    = Rows(conn)
+      val golang  = rows.repo("golang", "go", "public")
+      val release = rows.snapshot(
+        golang,
+        commitSha = Rows.sha(1901),
+        kind = "release",
+        ref = "refs/tags/go1.22",
+        toolName = "scip-go"
+      )
+      rows.definition(
+        rows.symbol(buffer, golang),
+        release,
+        rows.document(release, "src/bytes/buffer.go")
+      )
+    }
+
+    val request = SnapshotRequest(
+      repo = RepoCoordinates("writers-org", "writers", "main", Visibility.Public),
+      commitSha = Rows.sha(1902),
+      ref = "refs/heads/main",
+      kind = SnapshotKind.BranchHead,
+      metadata = go.metadata
+    )
+    for {
+      store <- InMemoryObjectStore.create
+      _     <- Sessions
+             .pooled(database.config)
+             .use(
+               SnapshotIngest
+                 .instance(_, store)
+                 .run(request, Stream.emits(go.documents), IO.pure(go.externalSymbols))
+             )
+      res <- withEnv(store) { env =>
+               execute(
+                 env,
+                 s"""{
+                    |  symbol(text: "$writer") {
+                    |    implementations(first: 10) { nodes { repoName path } }
+                    |  }
+                    |}""".stripMargin
+               )
+             }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty, res.errors.toString) and
+        expect(s.contains("src/bytes/buffer.go"), s) and
+        expect(s.contains("writers.go"), s)
     }
   }
 

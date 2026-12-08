@@ -308,7 +308,12 @@ object IngestWorker {
               upload.fromProtectedRef,
               listed
             )
-          summary <- ingest.run(request, source.documents, onProgress = reportProgress)
+          summary <- ingest.run(
+                       request,
+                       source.documents,
+                       source.externalSymbols,
+                       onProgress = reportProgress
+                     )
         } yield summary
       }
     }

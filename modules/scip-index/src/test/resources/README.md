@@ -13,6 +13,7 @@ Produced from [scip-java](https://github.com/scip-code/scip-java) at commit
 | `java-common.index.scip` | An aggregated index: metadata-only `Index` followed by 26 per-document `Index` messages (notes §1) |
 | `Methods.java.shard.scip` | One per-source-file shard — an `Index` with a single `Document` and **no `Metadata`** (notes §15) |
 | `go-unicode.index.scip` | scip-go's index of `go-unicode/` (notes §17): one Go file whose names, strings and comments are not ASCII, indexed outside git so that its module's version is `.` |
+| `go-writers.index.scip` | scip-go's index of `go-writers/` (notes §17), versioned `v0.1.0`: an interface the standard library's `bytes.Buffer` implements, which scip-go records as an external symbol (ADR 0045) |
 
 ## Regenerating
 
@@ -48,20 +49,22 @@ These documents also carry `Document.text`, because the snapshot harness builds 
 its own oracle for `ScipTextFillSuite`: strip the text, fill it back, and the result
 must be the fixture byte for byte (ADR 0014).
 
-## The scip-go fixture
+## The scip-go fixtures
 
-`go-unicode/` holds the module's own files, which are the oracle: scip-go writes no
-`Document.text`, its columns are bytes of UTF-8, and each occurrence must cover its name
-once the reader has converted them to UTF-16 by that text.
+`go-unicode/` and `go-writers/` hold each module's own files. scip-go writes no
+`Document.text`, so the tests fill it from them, as `horizon upload` does from a checkout.
+In `go-unicode` they are also the oracle: its columns are bytes of UTF-8, and each
+occurrence must cover its name once the reader has converted them to UTF-16 by that text.
 
 Produced by scip-go 0.2.10 (`scip-code/scip-go` at `e44a76b`, Apache-2.0), built with Go
-1.26, run in a copy of `go-unicode/` outside any git repository:
+1.26, each run in a copy of its directory outside any git repository:
 
 ```sh
-scip-go index -o go-unicode.scip
+scip-go index -o go-unicode.scip                                # in go-unicode/
+scip-go index -q --module-version v0.1.0 -o go-writers.scip     # in go-writers/
 ```
 
-One field was then rewritten: the metadata message's `project_root`, from the absolute
-path of the machine that ran it to `file:///build/go-unicode`. That message is the
-file's first frame, re-encoded with only that field changed; the document frame after it
-is scip-go's bytes, unchanged.
+One field of each was then rewritten: the metadata message's `project_root`, from the
+absolute path of the machine that ran it to `file:///build/go-unicode` or
+`file:///build/go-writers`. That message is the file's first frame, re-encoded with only
+that field changed; every frame after it is scip-go's bytes, unchanged.

@@ -547,6 +547,47 @@ object SnapshotIngestSuite extends IOSuite {
     }
   }
 
+  test("an external symbol's relationship is the snapshot's, and its symbol is only named") {
+    // ADR 0045: scip-go records that the standard library's `bytes.Buffer` implements the
+    // module's `Writer`. Only that edge is read: the buffer's symbol row gets the name its
+    // own string gives, nothing the index said about it.
+    val go     = Fixtures.goWritersFilled
+    val buffer = "scip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#"
+    val writer = "scip-go gomod example.com/writers v0.1.0 `example.com/writers`/Writer#"
+    val count  = "scip-go gomod example.com/writers v0.1.0 `example.com/writers`/Count#"
+    for {
+      harness <- IngestHarness.create("ingest_external")
+      summary <- harness.ingest(
+                   IngestHarness.request(name = "go-writers", metadata = go.metadata),
+                   go.documents,
+                   go.externalSymbols
+                 )
+      edges <- harness.query(
+                 sql"""SELECT f.symbol_text, t.symbol_text, r.flags::int4
+                           FROM symbol_relationship r
+                           JOIN symbol f ON f.id = r.from_symbol_id
+                           JOIN symbol t ON t.id = r.to_symbol_id"""
+                   .query(text *: text *: int4)
+               )
+      named <- harness.query(
+                 sql"""SELECT display_name, kind_num FROM symbol
+                          WHERE symbol_text = 'scip-go gomod github.com/golang/go/src go1.22 bytes/Buffer#'"""
+                   .query(text.opt *: int4.opt)
+               )
+      defined <-
+        harness.count(
+          "definition d JOIN symbol s ON s.id = d.symbol_id WHERE s.symbol_text LIKE '%bytes/Buffer#'"
+        )
+    } yield expect.all(
+      summary.warnings == 0,
+      edges.contains((buffer, writer, 2)),
+      // The module's own implementation still comes from its document.
+      edges.contains((count, writer, 2)),
+      named == List((Some("Buffer"), None)),
+      defined == 0L
+    )
+  }
+
   test(
     "a release snapshot writes what a branch head does, except the packages it consumes"
   ) {

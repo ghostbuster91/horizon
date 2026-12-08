@@ -9,7 +9,7 @@ import skunk.Session
 import horizon.db.{SnapshotId, SnapshotKind, SymbolId}
 import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri}
 import horizon.occurrence.{OccurrenceBlob, OccurrenceBlobContents, PreparedSource, SourceText}
-import horizon.scip.index.{ScipDocument, ScipOccurrence, SymbolInformation}
+import horizon.scip.index.{ExternalSymbols, ScipDocument, ScipOccurrence, SymbolInformation}
 import horizon.scip.{PackageCoordinates, RepoId, ScipSymbol, SymbolKeys}
 
 /** Ingest: one aggregated index becomes one snapshot (spec §4).
@@ -31,9 +31,14 @@ final class SnapshotIngest private (
     objects: ObjectStore[IO]
 ) {
 
+  /** `external` is read once `documents` has been drained: it is what the reader kept of
+    * the index's `external_symbols`, which may come anywhere among the documents
+    * (`ScipIndexSource.externalSymbols`).
+    */
   def run(
       request: SnapshotRequest,
       documents: Stream[IO, ScipDocument],
+      external: IO[ExternalSymbols] = IO.pure(ExternalSymbols.empty),
       onProgress: Int => IO[Unit] = _ => IO.unit,
       progressEvery: Int = 10
   ): IO[IngestSummary] =
@@ -46,7 +51,16 @@ final class SnapshotIngest private (
                      // Not this upload's to replace (ADR 0026): the index is not read.
                      case SnapshotPlacement.Kept(existing)    => IO.pure(IngestSummary.kept(existing))
                      case SnapshotPlacement.Created(snapshot) =>
-                       ingest(writer, request, repo, snapshot, documents, onProgress, progressEvery)
+                       ingest(
+                         writer,
+                         request,
+                         repo,
+                         snapshot,
+                         documents,
+                         external,
+                         onProgress,
+                         progressEvery
+                       )
                          .guaranteeCase {
                            case Outcome.Errored(failure) =>
                              // Best-effort: if the session itself broke, do not let
@@ -66,22 +80,25 @@ final class SnapshotIngest private (
       repo: RepoId,
       snapshot: SnapshotId,
       documents: Stream[IO, ScipDocument],
+      external: IO[ExternalSymbols],
       onProgress: Int => IO[Unit],
       progressEvery: Int
   ): IO[IngestSummary] = {
     val step = math.max(1, progressEvery)
     for {
-      tally <- documents.zipWithIndex
-                 .evalMap { case (document, idx) =>
-                   val count = (idx + 1L).toInt
-                   writeDocument(writer, request.kind, repo, snapshot, document)
-                     .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
-                 }
-                 .compile
-                 .foldMonoid
-      _ <- linkPackages(writer, request.kind, snapshot, tally)
-      _ <- request.dependencies.traverse_(writer.recordDependencies(snapshot, _))
-      _ <- writer.markReady(
+      documented <- documents.zipWithIndex
+                      .evalMap { case (document, idx) =>
+                        val count = (idx + 1L).toInt
+                        writeDocument(writer, request.kind, repo, snapshot, document)
+                          .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
+                      }
+                      .compile
+                      .foldMonoid
+      externals <- external.flatMap(writeExternal(writer, repo, snapshot, _))
+      tally      = documented |+| externals
+      _         <- linkPackages(writer, request.kind, snapshot, tally)
+      _         <- request.dependencies.traverse_(writer.recordDependencies(snapshot, _))
+      _         <- writer.markReady(
              snapshot,
              repo,
              request.ref,
@@ -202,6 +219,42 @@ final class SnapshotIngest private (
                  )
                }
     } yield tally
+  }
+
+  /** The relationships of the index's external symbols (ADR 0045), in one transaction
+    * after every document's. A symbol either end names is interned like any other, with
+    * no metadata: what an external symbol says about itself is not read
+    * ([[horizon.scip.index.ExternalSymbol]]), so a symbol another repository defines keeps
+    * its name and kind from that repository's index, or from its own string.
+    */
+  private def writeExternal(
+      writer: SnapshotWriter,
+      repo: RepoId,
+      snapshot: SnapshotId,
+      external: ExternalSymbols
+  ): IO[Tally] = {
+    val parsed  = ParsedDocument.ofExternal(external, repo)
+    val warning = Option.when(external.dropped > 0)(
+      (
+        "external_symbols_dropped",
+        s"${external.dropped} of ${external.seen} external symbols were not read: their " +
+          s"relationships would have gone past ${ExternalSymbols.MaxRelationships}"
+      )
+    )
+    if parsed.globals.isEmpty && warning.isEmpty then IO.pure(Tally())
+    else
+      writer.transact {
+        for {
+          ids          <- writer.internSymbols(parsed.symbolRows)
+          relationships = parsed.relationshipRows(snapshot, ids)
+          _            <- writer.insertRelationships(relationships)
+          _            <- warning.traverse_ { case (kind, detail) => writer.warn(snapshot, kind, detail) }
+        } yield Tally(
+          symbols = ids.size,
+          relationships = relationships.size,
+          warnings = warning.toList.size
+        )
+      }
   }
 
   /** Both snapshot kinds keep their text: a `release` is where an exact cross-repo jump
@@ -562,6 +615,41 @@ private object ParsedDocument {
       globals = globals.toMap,
       occurrences = document.occurrences,
       information = document.symbols.map(info => info.symbol -> info).toMap,
+      repo = repo
+    )
+  }
+
+  /** The external symbols' relationships, as a document with no occurrences whose
+    * `SymbolInformation` carries nothing but them: no name, no kind, no text. Every row it
+    * gives is a symbol or a relationship; it defines, posts and provides nothing.
+    */
+  def ofExternal(external: ExternalSymbols, repo: RepoId): ParsedDocument = {
+    // An entry per symbol, whichever way the index spelled it: two entries naming one
+    // symbol give it the relationships of both.
+    val information = external.kept
+      .groupMapReduce(_.symbol)(_.relationships)(_ ++ _)
+      .map { (symbol, relationships) =>
+        symbol -> SymbolInformation(
+          symbol = symbol,
+          kindNum = 0,
+          displayName = None,
+          documentation = Vector.empty,
+          signature = None,
+          enclosingSymbol = None,
+          relationships = relationships
+        )
+      }
+    val mentioned = external.kept.flatMap(e => e.symbol +: e.relationships.map(_.symbol))
+    val globals   = mentioned.distinct.flatMap { text =>
+      ScipSymbol.parse(text) match {
+        case Right(symbol: ScipSymbol.Global) => Some(text -> symbol)
+        case _                                => None
+      }
+    }
+    ParsedDocument(
+      globals = globals.toMap,
+      occurrences = Vector.empty,
+      information = information,
       repo = repo
     )
   }

@@ -179,6 +179,26 @@ object IngestWorkerSuite extends SimpleIOSuite {
     )
   }
 
+  test("the worker writes the relationships of the index's external symbols") {
+    // They come after every document, so they are only complete once the stream has been
+    // read: the worker hands ingest the reader's `externalSymbols`, not a value.
+    for {
+      harness <- IngestHarness.create("worker_external")
+      _       <- enqueue(
+             harness,
+             "8" * 40,
+             ByteVector.view(Fixtures.bytes(Fixtures.GoWriters)),
+             tool = "scip-go"
+           )
+      claimed <- run(harness)
+      status  <- harness.one(sql"SELECT status FROM ingest_job".query(text))
+      edges   <- harness.count(
+                 """symbol_relationship r JOIN symbol f ON f.id = r.from_symbol_id
+                      WHERE f.symbol_text LIKE '%bytes/Buffer#'"""
+               )
+    } yield expect.all(claimed, status == "ready", edges == 1L)
+  }
+
   test("a missing upload fails immediately, even though the read wraps the error") {
     // The index is read through fs2's toInputStream, which reports the store's NotFound
     // as `IOException("UpStream failed")`; retrying cannot bring the object back.
@@ -391,7 +411,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
       commitSha: String,
       bytes: ByteVector = rawIndex,
       fromProtectedRef: Boolean = false,
-      dependencies: Option[Vector[ResolvedDependency]] = None
+      dependencies: Option[Vector[ResolvedDependency]] = None,
+      tool: String = "scip-java"
   ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
@@ -401,7 +422,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
                      commitSha,
                      "refs/heads/main",
                      SnapshotKind.BranchHead,
-                     "scip-java",
+                     tool,
                      bytes.size,
                      15.minutes,
                      fromProtectedRef,

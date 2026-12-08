@@ -396,7 +396,9 @@ lazy val api = (project in file("modules/api"))
   .dependsOn(
     apiQueriesJVM,
     scip,
-    db % "compile->compile;test->test",
+    // For its index fixtures, which navigation tests ingest as they are.
+    scipIndex % "test->test",
+    db        % "compile->compile;test->test",
     resolution,
     auth        % "compile->compile;test->test",
     objectStore % "compile->compile;test->test",

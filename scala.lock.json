@@ -61749,6 +61749,7 @@
           "modules/scip-index/src/test/resources"
         ],
         "sources": [
+          "modules/scip-index/src/test/scala/horizon/scip/index/ExternalSymbolsSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/ScipIndexReaderSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/ScipTextFillSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/StreamLayoutSuite.scala",
@@ -73368,6 +73369,7 @@
     "modules/occurrence-blob/src/main/scala/horizon/occurrence/SymbolDictionary.scala",
     "modules/resolution/src/main/scala/horizon/resolution/DefinitionResolution.scala",
     "modules/resolution/src/main/scala/horizon/resolution/VersionOrder.scala",
+    "modules/scip-index/src/main/scala/horizon/scip/index/ExternalSymbols.scala",
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipDocument.scala",
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipIndex.scala",
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipIndexError.scala",

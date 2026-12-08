@@ -7,7 +7,14 @@ import skunk.implicits.*
 
 import horizon.db.*
 import horizon.objects.InMemoryObjectStore
-import horizon.scip.index.{Fixtures, ScipDocument, ScipIndex, ScipMetadata, ToolInfo}
+import horizon.scip.index.{
+  ExternalSymbols,
+  Fixtures,
+  ScipDocument,
+  ScipIndex,
+  ScipMetadata,
+  ToolInfo
+}
 
 /** Boots a database, runs an ingest, and reads the result back.
   *
@@ -18,12 +25,15 @@ final class IngestHarness(val database: TestPostgres.Database, val objects: InMe
 
   def ingest(
       request: SnapshotRequest,
-      documents: Vector[ScipDocument]
+      documents: Vector[ScipDocument],
+      external: ExternalSymbols = ExternalSymbols.empty
   ): IO[IngestSummary] =
     Sessions
       .pooled(database.config)
       .use(sessions =>
-        SnapshotIngest.instance(sessions, objects).run(request, Stream.emits(documents))
+        SnapshotIngest
+          .instance(sessions, objects)
+          .run(request, Stream.emits(documents), IO.pure(external))
       )
 
   def count(table: String): IO[Long] =

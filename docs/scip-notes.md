@@ -55,7 +55,8 @@ and drops the ones a sibling project defines.
 > `ExternalSymbolsAggregationTest.java`
 
 **Measured on real bytes**: zinc v2.1.0 carries 2,128 external symbols and
-sbt @ 99470e1 carries 4,906. Horizon's reader currently counts and skips them.
+sbt @ 99470e1 carries 4,906. Horizon's reader keeps their relationships and nothing else
+of them (ADR 0045).
 
 **Design consequence, and the product thesis.** For Java consumers, hover and metadata
 for a cross-repo target can *only* come from joining against the other repo's index.
@@ -669,7 +670,11 @@ deprecated symbol; Horizon drops it with the other diagnostics (§3).
 **Relationships**: `is_implementation` only, from a type to each interface it satisfies
 and from its method to the interface's method (`internal/implementations`), computed with
 `go/types` across the module and its dependencies. A dependency's type that satisfies one
-of the module's interfaces goes to `external_symbols`; pflag and cobra have none.
+of the module's interfaces goes to `external_symbols`; pflag and cobra have none. The
+fixture `go-writers` has one: `bytes/Buffer#`, implementing the module's `Writer#`. Its
+method's edge (`Buffer#Write().` to `Writer#Write.`) is computed and not emitted: the pass
+collects only the types whose relationships grew, not their methods. Horizon ingests the
+type's edge (ADR 0045).
 
 **One module per run.** `project_root` is the module's root (the `go.mod` directory) and
 `relative_path` is relative to it (`internal/visitors/visitors.go`,

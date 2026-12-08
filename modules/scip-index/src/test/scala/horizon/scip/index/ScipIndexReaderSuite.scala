@@ -272,26 +272,42 @@ object Fixtures {
   val GoUnicode: String = "go-unicode.index.scip"
 
   /** The source `GoUnicode` indexes, read as UTF-8. */
-  lazy val goUnicodeSource: String =
-    new String(bytes("go-unicode/main.go"), java.nio.charset.StandardCharsets.UTF_8)
+  lazy val goUnicodeSource: String = goSource("go-unicode", "main.go")
 
   /** `GoUnicode` as `horizon upload` sends it: with `main.go`'s text filled in, which is
     * what the reader converts its columns by.
     */
-  lazy val goUnicodeFilled: ScipIndex = {
+  lazy val goUnicodeFilled: ScipIndex = filled(GoUnicode, "go-unicode")
+
+  /** scip-go's index of `go-writers/writers.go`, versioned `v0.1.0`: a local interface
+    * that the standard library's `bytes.Buffer` implements, which scip-go records as an
+    * external symbol (notes §17).
+    */
+  val GoWriters: String = "go-writers.index.scip"
+
+  lazy val goWritersFilled: ScipIndex = filled(GoWriters, "go-writers")
+
+  /** A source of the module the scip-go fixture `directory` holds, read as UTF-8. */
+  def goSource(directory: String, relativePath: String): String =
+    new String(bytes(s"$directory/$relativePath"), java.nio.charset.StandardCharsets.UTF_8)
+
+  /** `index` with each document's text filled in from `directory`, as `horizon upload`
+    * fills it from a checkout.
+    */
+  def filled(index: String, directory: String): ScipIndex = {
     import cats.effect.unsafe.implicits.global
     import cats.effect.IO
     val texts = new SourceTexts[IO] {
       override def read(relativePath: String): IO[SourceLookup] =
-        IO.pure(
-          if relativePath == "main.go" then SourceLookup.Found(goUnicodeSource)
-          else SourceLookup.Missing
-        )
+        IO(Option(getClass.getResource(s"/$directory/$relativePath")))
+          .map(
+            _.fold(SourceLookup.Missing)(_ => SourceLookup.Found(goSource(directory, relativePath)))
+          )
       override def unindexed(indexed: Set[String]): fs2.Stream[IO, UnindexedFile] =
         fs2.Stream.empty
     }
     val out = java.io.ByteArrayOutputStream()
-    Using.resource(stream(GoUnicode))(in =>
+    Using.resource(stream(index))(in =>
       ScipTextFill
         .fill(in, out)(_ => IO.pure(texts))
         .flatMap(_ => ScipIndexReader.readAll(ByteArrayInputStream(out.toByteArray)))
