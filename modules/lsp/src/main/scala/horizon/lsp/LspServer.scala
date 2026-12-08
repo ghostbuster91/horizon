@@ -522,7 +522,7 @@ object LspServer {
     )
 
   /** SCIP's `SymbolInformation.Kind` numbers → LSP's `SymbolKind`, for the kinds scip-java
-    * emits; anything else shows as a variable.
+    * and scip-go emit; anything else shows as a variable.
     */
   private val ScipKinds: Map[Int, SymbolKind] = Map(
     7  -> SymbolKind.CLASS,
@@ -543,6 +543,9 @@ object LspServer {
     53 -> SymbolKind.INTERFACE,
     54 -> SymbolKind.CLASS,
     55 -> SymbolKind.CLASS,
-    58 -> SymbolKind.TYPE_PARAMETER
+    58 -> SymbolKind.TYPE_PARAMETER,
+    61 -> SymbolKind.VARIABLE,
+    // An interface's method, which scip-go writes for every method an interface declares.
+    67 -> SymbolKind.METHOD
   )
 }

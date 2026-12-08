@@ -9,12 +9,16 @@ package horizon.scip.index
   * hundreds of megabytes (notes §10).
   *
   * Fields the wire has and this type does not, dropped once here rather than everywhere
-  * downstream: `position_encoding`, `Occurrence.syntax_kind`, `Occurrence.diagnostics`
-  * and `Occurrence.override_documentation`. None of them is ever written by our indexer
+  * downstream: `Occurrence.syntax_kind`, `Occurrence.diagnostics` and
+  * `Occurrence.override_documentation`. None of them is ever written by our indexer
   * (notes §3), so carrying them would be carrying always-empty fields that imply a
   * capability — syntax highlighting, diagnostics — that Horizon does not have (spec §6).
-  * Dropping them here is safe because nothing re-serializes a [[ScipDocument]]:
-  * [[ScipTextFill]], which does write indexes, works on the wire messages instead.
+  * (scip-go writes `diagnostics`, only to mark a deprecated symbol.) Dropping them here is
+  * safe because nothing re-serializes a [[ScipDocument]]: [[ScipTextFill]], which does
+  * write indexes, works on the wire messages instead.
+  *
+  * `position_encoding` is not carried either, but it is not dropped: the reader converts
+  * every column to UTF-16 by it ([[Utf16Columns]]), so the unit is always the same.
   */
 final case class ScipDocument(
     relativePath: String,

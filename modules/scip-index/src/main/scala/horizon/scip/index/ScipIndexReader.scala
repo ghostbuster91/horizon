@@ -226,6 +226,9 @@ private object ScipWire {
       tool = ToolInfo(m.getToolInfo.getName, m.getToolInfo.getVersion)
     )
 
+  /** Columns come out in UTF-16 code units whatever `position_encoding` the indexer
+    * counted in, where the document has the text to convert them by ([[Utf16Columns]]).
+    */
   def document(document: wire.Document): Either[ScipIndexError, ScipDocument] = {
     val path = document.getRelativePath
     for {
@@ -233,13 +236,16 @@ private object ScipWire {
       read <- traverse(document.getOccurrencesList.asScala.toVector.zipWithIndex) {
                 (wireOccurrence, at) => occurrence(path, at, wireOccurrence)
               }
-    } yield ScipDocument(
-      relativePath = path,
-      language = optional(document.getLanguage),
-      occurrences = read.flatMap(_.occurrence),
-      symbols = document.getSymbolsList.asScala.toVector.map(symbolInformation),
-      text = optional(document.getText),
-      rejected = read.flatMap(_.rejected)
+    } yield Utf16Columns.convert(
+      ScipDocument(
+        relativePath = path,
+        language = optional(document.getLanguage),
+        occurrences = read.flatMap(_.occurrence),
+        symbols = document.getSymbolsList.asScala.toVector.map(symbolInformation),
+        text = optional(document.getText),
+        rejected = read.flatMap(_.rejected)
+      ),
+      Utf16Columns.Unit.fromWire(document.getPositionEncodingValue)
     )
   }
 

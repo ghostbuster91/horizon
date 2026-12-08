@@ -89,22 +89,24 @@ object Main
         dependencies <- DependencyLists.read(options.dependencyPaths, root)
         _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
         job          <- uploadable(options, root, commitSha).use { indexPath =>
-                 uploader.upload(
-                   UploadRequest(
-                     endpoint = endpoint,
-                     bearerToken = token,
-                     indexPath = indexPath,
-                     org = options.repo.org,
-                     name = options.repo.name,
-                     defaultBranch = options.defaultBranch,
-                     commitSha = commitSha,
-                     ref = options.ref,
-                     kind = options.kind,
-                     toolName = options.toolName,
-                     gheToken = options.gheToken,
-                     dependencies = dependencies.map(_.dependencies)
+                 IndexTool.declared(indexPath, options.toolName).flatMap { tool =>
+                   uploader.upload(
+                     UploadRequest(
+                       endpoint = endpoint,
+                       bearerToken = token,
+                       indexPath = indexPath,
+                       org = options.repo.org,
+                       name = options.repo.name,
+                       defaultBranch = options.defaultBranch,
+                       commitSha = commitSha,
+                       ref = options.ref,
+                       kind = options.kind,
+                       toolName = tool,
+                       gheToken = options.gheToken,
+                       dependencies = dependencies.map(_.dependencies)
+                     )
                    )
-                 )
+                 }
                }
         _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
         exit <-

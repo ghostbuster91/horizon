@@ -75,8 +75,20 @@ object IngestWorker {
     causes(error).exists {
       case _: ScipIndexException                              => true
       case ObjectStoreException(ObjectStoreError.NotFound(_)) => true
+      case _: ToolMismatch                                    => true
       case _                                                  => false
     }
+
+  /** The index was made by another tool than its upload declared. The snapshot would be
+    * named by the index's tool and the upload by the declared one, and everything that
+    * pairs them by name would miss: `isIndexed` would never find the snapshot, and
+    * `SnapshotGc` would take the running job for an abandoned one. `horizon upload`
+    * declares what the index names; this is for an upload that bypassed it.
+    */
+  final case class ToolMismatch(declared: String, indexed: String)
+      extends RuntimeException(
+        s"the upload declared tool $declared, but the index was made by $indexed"
+      )
 
   /** `error` and its causes, outermost first. Looked through because the index is read via
     * fs2's `toInputStream`, which wraps a failure of the object-store stream (a missing
@@ -283,6 +295,9 @@ object IngestWorker {
         for {
           listed <- dependencies
           source <- ScipIndexReader.open(in)
+          _      <- IO.raiseWhen(source.metadata.tool.name != upload.toolName)(
+                 ToolMismatch(upload.toolName, source.metadata.tool.name)
+               )
           request =
             SnapshotRequest(
               upload.repo,

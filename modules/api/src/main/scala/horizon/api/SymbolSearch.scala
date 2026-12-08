@@ -97,14 +97,16 @@ object SymbolSearch {
     // among the hits: that hit has the definition, and the same references.
     //
     // Never a symbol without a package (`. .`, spec §7): its string means nothing away
-    // from a snapshot, and an undefined one has no place to be named by instead.
+    // from a snapshot, and an undefined one has no place to be named by instead. Nor one
+    // of a package without a version (`example.com/m .`, scip-go), whose hash is scoped
+    // to its repository the same way (`ScipSymbol.Global.isRepoScoped`).
     //
     // `named` is read three times, so Postgres materializes it and each name match is
     // checked for a definition once.
     val searchWithUndefined: skunk.Query[(RepoAccess, String, RepoAccess, String, Int), Row] =
       sql"""WITH named AS (
               SELECT sym.id, sym.symbol_hash, sym.symbol_text, sym.symbol_key, sym.display_name,
-                     sym.is_sentinel_package,
+                     sym.is_sentinel_package, sym.pkg_version,
                      ${SymbolVisibility.defined("sym")} AS is_defined
                 FROM symbol sym
                WHERE sym.display_name ILIKE '%' || $text || '%' ESCAPE '\'
@@ -115,6 +117,7 @@ object SymbolSearch {
                 FROM named
                WHERE NOT named.is_defined
                  AND NOT named.is_sentinel_package
+                 AND named.pkg_version <> '.'
                  AND NOT EXISTS (
                        SELECT 1
                          FROM named other

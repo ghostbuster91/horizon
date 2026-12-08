@@ -15,6 +15,12 @@ package horizon.resolution
   * tokens beats a trailing alphabetic one (`1.2.0` > `1.2.0-rc1`, a release beats its own
   * release-candidate), while a trailing nonzero numeric token beats running out
   * (`1.2.0.1` > `1.2.0`); running out and a trailing zero are equal (`1.2` == `1.2.0`).
+  *
+  * Two kinds of version string name no place in that order, and [[pickBest]] keeps them
+  * out of it: a commit revision ([[isRevision]], scip-go's version for an untagged module
+  * and for a dependency on a pseudo-version) and `.`, the version scip-go writes when it
+  * has none. Ordered as tokens, a revision would land above or below every release
+  * depending on whether its first hex digit is a number or a letter.
   */
 object VersionOrder {
 
@@ -29,13 +35,51 @@ object VersionOrder {
     * it is written once: "highest version ≤ `target` → else newest." Generic over the
     * payload each caller ranks (`FoundDefinition`/`Found`) since only the version string
     * drives the comparison.
+    *
+    * Among releases (any version that is neither a [[isRevision revision]] nor `.`) that
+    * rule is the whole of it. Revisions cannot be placed against a release or each other,
+    * so `candidates` is taken newest first, and the first revision stands for them all:
+    *
+    *   - A release `target` takes the highest release at or below it, else the newest
+    *     release, else the first revision. A release is an immutable version and a
+    *     revision an unknown point, most often a branch head past every tag.
+    *   - A revision or `.` `target` names a commit, or nothing, and no release can be
+    *     compared with it. It takes the first revision (scip-go writes a pseudo-version's
+    *     revision for a dependency on unreleased code), else the newest release.
+    *   - A `.` candidate is taken only when nothing else is there.
     */
   def pickBest[A](candidates: List[(String, A)], target: String): Option[A] = {
-    val (notNewer, newer) = candidates.partition { case (v, _) => compare(v, target) <= 0 }
-    if notNewer.nonEmpty then Some(notNewer.maxBy(_._1)(using ordering)._2)
-    else if newer.nonEmpty then Some(newer.maxBy(_._1)(using ordering)._2)
-    else None
+    val releases      = candidates.filter { case (v, _) => isRelease(v) }
+    val firstRevision = candidates.find { case (v, _) => isRevision(v) }
+    val unversioned   = candidates.find { case (v, _) => v == Unversioned }
+    val newest        = releases.maxByOption(_._1)(using ordering)
+    val chosen        =
+      if isRelease(target) then
+        releases
+          .filter { case (v, _) => compare(v, target) <= 0 }
+          .maxByOption(_._1)(using ordering)
+          .orElse(newest)
+          .orElse(firstRevision)
+      else firstRevision.orElse(newest)
+    chosen.orElse(unversioned).map(_._2)
   }
+
+  /** A commit, not a release: 12 to 40 lowercase hex digits, at least one of them a
+    * letter. scip-go versions an untagged module by its commit's first 12 (`git rev-parse
+    * HEAD`), and a dependency on a pseudo-version by the revision the pseudo-version ends
+    * with. The letter keeps an all-digit timestamp version (`202301011200`) a release; a
+    * revision without one (about one in three hundred) is then ordered as a number.
+    */
+  def isRevision(version: String): Boolean =
+    version.length >= 12 && version.length <= 40 &&
+      version.forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) &&
+      version.exists(c => c >= 'a' && c <= 'f')
+
+  /** The version scip-go writes when it has none. */
+  private val Unversioned: String = "."
+
+  private def isRelease(version: String): Boolean =
+    version != Unversioned && !isRevision(version)
 
   private enum Token {
     case Num(value: BigInt)

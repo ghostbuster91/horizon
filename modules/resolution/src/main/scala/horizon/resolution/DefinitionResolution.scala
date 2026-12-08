@@ -193,19 +193,25 @@ private object Statements {
     * suspenders: a sentinel symbol's key is itself repo-scoped (notes §8), so this would
     * already only ever match within one repository, but the invariant this algorithm
     * depends on (step 2 never falling through to here) is worth stating twice.
+    *
+    * Newest snapshot first, because [[VersionOrder.pickBest]] cannot order commit
+    * revisions and takes the first one it is given.
     */
   val approximateCandidates: Query[Digest128, ApproximateCandidate] =
-    sql"""SELECT DISTINCT ON (sym.id)
-                 sym.pkg_version, s.repo_id, d.snapshot_id, d.document_id, d.sl, d.sc, d.el, d.ec
-            FROM symbol sym
-            JOIN definition d ON d.symbol_id = sym.id
-            JOIN snapshot s ON s.id = d.snapshot_id
-            JOIN repo r ON r.id = s.repo_id
-           WHERE sym.symbol_key = ${Codecs.digest128} AND NOT sym.is_sentinel_package
-             AND s.status = 'ready'
-             AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-           ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
-                    d.document_id, d.sl, d.sc"""
+    sql"""SELECT pkg_version, repo_id, snapshot_id, document_id, sl, sc, el, ec
+            FROM (SELECT DISTINCT ON (sym.id)
+                         sym.pkg_version, s.repo_id, d.snapshot_id, d.document_id,
+                         d.sl, d.sc, d.el, d.ec, s.indexed_at
+                    FROM symbol sym
+                    JOIN definition d ON d.symbol_id = sym.id
+                    JOIN snapshot s ON s.id = d.snapshot_id
+                    JOIN repo r ON r.id = s.repo_id
+                   WHERE sym.symbol_key = ${Codecs.digest128} AND NOT sym.is_sentinel_package
+                     AND s.status = 'ready'
+                     AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
+                   ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
+                            d.document_id, d.sl, d.sc) candidate
+           ORDER BY indexed_at DESC NULLS LAST, snapshot_id DESC"""
       .query(text *: foundDefinition)
       .map { case (version, found) => ApproximateCandidate(version, found) }
 }

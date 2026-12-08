@@ -55,6 +55,24 @@ object ScipSymbol {
       */
     def isSentinelPackage: Boolean = packageName == PackageCoordinates.SentinelName
 
+    /** A package with a name and no version: `scip-go gomod example.com/m . …`, which
+      * scip-go writes for a module it cannot version (indexed outside git, or a dependency
+      * whose version it cannot find). scip-java writes `.` for both fields or neither
+      * (notes §8).
+      *
+      * The name is real, so the symbol still aggregates with every other version of its
+      * package (`symbol_key`). But `.` names no version, so two strings carrying it are not
+      * the same code: see [[isRepoScoped]].
+      */
+    def hasUnknownVersion: Boolean = packageVersion == PackageCoordinates.SentinelName
+
+    /** Whether the exact hash ([[SymbolKeys.symbolHash]]) needs the repository: for a
+      * sentinel package (notes §8), and for a package of unknown version. Without the
+      * repository, two repositories that each indexed `example.com/m .` would share a
+      * definition, and a reference would resolve to the other one as an exact match.
+      */
+    def isRepoScoped: Boolean = isSentinelPackage || hasUnknownVersion
+
     def descriptorList: Either[ScipSymbolError, List[Descriptor]] =
       Descriptor.parseAll(descriptors)
 

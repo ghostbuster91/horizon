@@ -1,6 +1,6 @@
 # Test fixtures
 
-Both files are **unmodified indexer output**, byte for byte. Nothing here was
+The two scip-java files are **unmodified indexer output**, byte for byte. Nothing here was
 hand-written or re-encoded, which is the point: the reader's job is to accept what
 scip-java actually emits, and a fixture we built ourselves could only prove that the
 reader agrees with our own idea of the format.
@@ -12,6 +12,7 @@ Produced from [scip-java](https://github.com/scip-code/scip-java) at commit
 |---|---|
 | `java-common.index.scip` | An aggregated index: metadata-only `Index` followed by 26 per-document `Index` messages (notes §1) |
 | `Methods.java.shard.scip` | One per-source-file shard — an `Index` with a single `Document` and **no `Metadata`** (notes §15) |
+| `go-unicode.index.scip` | scip-go's index of `go-unicode/` (notes §17): one Go file whose names, strings and comments are not ASCII, indexed outside git so that its module's version is `.` |
 
 ## Regenerating
 
@@ -46,3 +47,21 @@ These documents also carry `Document.text`, because the snapshot harness builds 
 `includeText`. That is *not* the default for javac (notes §4), but it makes the fixture
 its own oracle for `ScipTextFillSuite`: strip the text, fill it back, and the result
 must be the fixture byte for byte (ADR 0014).
+
+## The scip-go fixture
+
+`go-unicode/` holds the module's own files, which are the oracle: scip-go writes no
+`Document.text`, its columns are bytes of UTF-8, and each occurrence must cover its name
+once the reader has converted them to UTF-16 by that text.
+
+Produced by scip-go 0.2.10 (`scip-code/scip-go` at `e44a76b`, Apache-2.0), built with Go
+1.26, run in a copy of `go-unicode/` outside any git repository:
+
+```sh
+scip-go index -o go-unicode.scip
+```
+
+One field was then rewritten: the metadata message's `project_root`, from the absolute
+path of the machine that ran it to `file:///build/go-unicode`. That message is the
+file's first frame, re-encoded with only that field changed; the document frame after it
+is scip-go's bytes, unchanged.

@@ -8,7 +8,7 @@ import weaver.IOSuite
 import horizon.db.*
 import horizon.objects.ObjectKeys
 import horizon.occurrence.SourceText
-import horizon.scip.index.{RejectedRange, ScipDocument, ScipOccurrence, ScipRange}
+import horizon.scip.index.{Fixtures, RejectedRange, ScipDocument, ScipOccurrence, ScipRange}
 import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
 
 /** Ingests the real aggregated index into a real database and checks what landed.
@@ -490,6 +490,61 @@ object SnapshotIngestSuite extends IOSuite {
       noSha == 1L,
       noSource == 1L
     )
+  }
+
+  test("scip-go's index of a module without a version goes ready, in UTF-16, providing nothing") {
+    // Indexed outside git, scip-go writes `example.com/unicode .`: a package name and no
+    // version. That used to fail the whole ingest on `package`'s CHECK (version <> '.').
+    val go                         = Fixtures.goUnicodeFilled
+    val lines                      = Fixtures.goUnicodeSource.split("\n", -1)
+    val names: Map[String, String] =
+      go.documents.head.occurrences.flatMap { o =>
+        ScipSymbol
+          .parse(o.symbol)
+          .toOption
+          .collect { case g: ScipSymbol.Global => g }
+          .flatMap(g => g.descriptorList.toOption.flatMap(_.lastOption).map(d => g.text -> d.name))
+      }.toMap
+    for {
+      harness <- IngestHarness.create("ingest_go")
+      summary <- harness.ingest(
+                   IngestHarness.request(name = "go-unicode", metadata = go.metadata),
+                   go.documents
+                 )
+      status   <- harness.one(sql"SELECT status FROM snapshot".query(Codecs.snapshotStatus))
+      packages <- harness.count("package")
+      repoId   <- harness.one(sql"SELECT id FROM repo".query(Codecs.repoId))
+      defined  <- harness.query(
+                   sql"""SELECT sym.symbol_text, sym.symbol_hash, sym.is_sentinel_package,
+                                 d.sl, d.sc, d.ec
+                            FROM definition d JOIN symbol sym ON sym.id = d.symbol_id"""
+                     .query(text *: Codecs.digest128 *: bool *: int4 *: int4 *: int4)
+                 )
+    } yield {
+      val named = defined.collect {
+        case (symbol, _, _, sl, sc, ec) if !names(symbol).contains("/") =>
+          names(symbol) -> lines(sl).substring(sc, ec)
+      }
+      val scoped = defined.forall { case (symbol, hash, sentinel, _, _, _) =>
+        ScipSymbol
+          .parse(symbol)
+          .toOption
+          .collect { case g: ScipSymbol.Global => g }
+          .exists(g =>
+            !sentinel && hash == (SymbolKeys.symbolHash(g, repoId): Digest128) &&
+              hash != (SymbolKeys.symbolHash(g, RepoId(repoId.value + 1)): Digest128)
+          )
+      }
+      expect.all(
+        summary.warnings == 0,
+        status == SnapshotStatus.Ready,
+        packages == 0L,
+        named.sizeIs >= 4,
+        named.exists((name, _) => name.exists(_ > 0x7f)),
+        named.forall((name, covered) => name == covered),
+        scoped
+      )
+    }
   }
 
   test(

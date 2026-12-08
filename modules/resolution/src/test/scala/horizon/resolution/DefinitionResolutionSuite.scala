@@ -257,6 +257,91 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
     )
   }
 
+  test("step 4: a Go branch head's revision does not outrank a release") {
+    // scip-go versions an untagged module by its commit: here `45c23e5380f6`, which as
+    // version tokens sorted above every `v` release and won "newest". A reference to
+    // v1.0.9, with only v1.1.0 and the head indexed, now lands on the release.
+    for {
+      found <- withRows { rows =>
+                 val library    = rows.repo("acme", "golib")
+                 val descriptor = "`example.com/golib`/Flag#"
+                 val release    = rows.snapshot(
+                   library,
+                   commitSha = Rows.sha(101),
+                   kind = "release",
+                   ref = "refs/tags/v1.1.0",
+                   toolName = "scip-go"
+                 )
+                 val releaseDoc = rows.document(release, "flag.go")
+                 rows.definition(
+                   rows.symbol(s"scip-go gomod example.com/golib v1.1.0 $descriptor", library),
+                   release,
+                   releaseDoc
+                 )
+                 val head    = rows.snapshot(library, commitSha = Rows.sha(102), toolName = "scip-go")
+                 val headDoc = rows.document(head, "flag.go")
+                 rows.definition(
+                   rows
+                     .symbol(s"scip-go gomod example.com/golib 45c23e5380f6 $descriptor", library),
+                   head,
+                   headDoc
+                 )
+                 val consumer     = rows.repo("acme", "golib-consumer")
+                 val consumerHead =
+                   rows.snapshot(consumer, commitSha = Rows.sha(103), toolName = "scip-go")
+                 val requested =
+                   rows.symbol(s"scip-go gomod example.com/golib v1.0.9 $descriptor", consumer)
+                 (requested, consumerHead, release)
+               }
+      (requested, consumerHead, release) = found
+      result                            <- resolve(requested, consumerHead)
+    } yield expect.all(
+      result.map(_.precision).contains(ResolutionPrecision.Approximate),
+      result.map(_.snapshotId.value).contains(release)
+    )
+  }
+
+  test("a reference of unknown version resolves approximately, never exactly elsewhere") {
+    // scip-go writes `.` for a module it cannot version. Another repository that indexed
+    // the same module path without a version has the same string, which is not the same
+    // code: its definition must not be an exact match. The real release is the answer,
+    // as an approximate one.
+    for {
+      found <- withRows { rows =>
+                 val descriptor = "`example.com/unversioned`/Run()."
+                 val library    = rows.repo("acme", "unversioned")
+                 val release    = rows.snapshot(
+                   library,
+                   commitSha = Rows.sha(104),
+                   kind = "release",
+                   ref = "refs/tags/v1.2.0",
+                   toolName = "scip-go"
+                 )
+                 val releaseDoc = rows.document(release, "run.go")
+                 rows.definition(
+                   rows
+                     .symbol(s"scip-go gomod example.com/unversioned v1.2.0 $descriptor", library),
+                   release,
+                   releaseDoc
+                 )
+                 val unversioned = s"scip-go gomod example.com/unversioned . $descriptor"
+                 val fork        = rows.repo("other", "unversioned-fork")
+                 val forkHead    = rows.snapshot(fork, commitSha = Rows.sha(105), toolName = "scip-go")
+                 val forkDoc     = rows.document(forkHead, "run.go")
+                 rows.definition(rows.symbol(unversioned, fork), forkHead, forkDoc)
+                 val consumer     = rows.repo("acme", "unversioned-consumer")
+                 val consumerHead =
+                   rows.snapshot(consumer, commitSha = Rows.sha(106), toolName = "scip-go")
+                 (rows.symbol(unversioned, consumer), consumerHead, release)
+               }
+      (requested, consumerHead, release) = found
+      result                            <- resolve(requested, consumerHead)
+    } yield expect.all(
+      result.map(_.precision).contains(ResolutionPrecision.Approximate),
+      result.map(_.snapshotId.value).contains(release)
+    )
+  }
+
   test("nothing indexed at all resolves to nothing") {
     for {
       found <- withRows { rows =>

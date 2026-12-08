@@ -66,7 +66,10 @@ final case class UploadOptions(
     commit: Option[String],
     ref: String,
     kind: SnapshotKind,
-    toolName: String,
+    /** `--tool`: what the index's own metadata must name. Without it, the upload declares
+      * whatever the index names, read off the index before anything is sent.
+      */
+    toolName: Option[String],
     token: Option[String],
     /** A GHE token that can read the repository, for an upload-token upload: Horizon asks
       * GHE with it how visible the repository is (ADR 0018).
@@ -268,8 +271,25 @@ object CliCommands {
       )
       .orNone
 
-  private val uploadToolName: Opts[String] =
-    Opts.option[String]("tool", help = "Indexer tool name.").withDefault("scip-java")
+  /** The snapshot an upload makes is named by the tool its index's metadata names, so the
+    * upload declares that one: a `--tool` that disagrees is refused before anything is sent.
+    */
+  private val uploadToolName: Opts[Option[String]] =
+    Opts
+      .option[String](
+        "tool",
+        help = "Indexer tool name. Defaults to the one the index names; if given, it must match."
+      )
+      .orNone
+
+  /** `indexed` asks before the index exists, so it cannot read the name off it. */
+  private val indexedToolName: Opts[String] =
+    Opts
+      .option[String](
+        "tool",
+        help = "Indexer tool name, as the index will name it (scip-java, scip-go)."
+      )
+      .withDefault("scip-java")
 
   private val uploadToken: Opts[Option[String]] =
     Opts
@@ -427,7 +447,7 @@ object CliCommands {
         "Takes upload's options, without the index."
     ) {
       (
-        (uploadUrl, uploadRepo, uploadCommit, uploadRef, uploadKind, uploadToolName).tupled,
+        (uploadUrl, uploadRepo, uploadCommit, uploadRef, uploadKind, indexedToolName).tupled,
         (uploadToken, uploadGheToken, uploadOidcAudience).tupled,
         (uploadSourceRoot, uploadJobCommit, uploadPullRequest, uploadEventPath).tupled
       ).mapN {

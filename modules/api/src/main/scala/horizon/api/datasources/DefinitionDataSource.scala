@@ -231,24 +231,30 @@ object DefinitionDataSource {
 
     /** One row per distinct symbol sharing a requested version-stripped key — i.e. one row
       * per version that defines this API — exactly `DefinitionResolution`'s
-      * `approximateCandidates`, batched over every still-missing key at once.
+      * `approximateCandidates`, batched over every still-missing key at once. Newest
+      * snapshot first, as there: `VersionOrder.pickBest` takes the first commit revision
+      * it is given, since it cannot order them.
       */
     def approximate(
         size: Int
     ): skunk.Query[(List[Digest128], RepoAccess), (Digest128, (String, Found))] =
-      sql"""SELECT DISTINCT ON (sym.id)
-                   sym.symbol_key, sym.pkg_version, r.id, d.snapshot_id, d.document_id,
-                   d.sl, d.sc, d.el, d.ec, d.documentation, d.signature_text
-              FROM symbol sym
-              JOIN definition d ON d.symbol_id = sym.id
-              JOIN snapshot s ON s.id = d.snapshot_id
-              JOIN repo r ON r.id = s.repo_id
-             WHERE sym.symbol_key IN (${Codecs.digest128.list(size)})
-               AND NOT sym.is_sentinel_package
-               AND s.status = 'ready' AND ${RepoAccess.visible("r")}
-               AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-             ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
-                      d.document_id, d.sl, d.sc"""
+      sql"""SELECT symbol_key, pkg_version, repo_id, snapshot_id, document_id,
+                   sl, sc, el, ec, documentation, signature_text
+              FROM (SELECT DISTINCT ON (sym.id)
+                           sym.symbol_key, sym.pkg_version, r.id AS repo_id, d.snapshot_id,
+                           d.document_id, d.sl, d.sc, d.el, d.ec, d.documentation,
+                           d.signature_text, s.indexed_at
+                      FROM symbol sym
+                      JOIN definition d ON d.symbol_id = sym.id
+                      JOIN snapshot s ON s.id = d.snapshot_id
+                      JOIN repo r ON r.id = s.repo_id
+                     WHERE sym.symbol_key IN (${Codecs.digest128.list(size)})
+                       AND NOT sym.is_sentinel_package
+                       AND s.status = 'ready' AND ${RepoAccess.visible("r")}
+                       AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
+                     ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
+                              d.document_id, d.sl, d.sc) candidate
+             ORDER BY indexed_at DESC NULLS LAST, snapshot_id DESC"""
         .query(Codecs.digest128 *: text *: foundDecoder)
         .map { case (key, version, found) => key -> (version -> found) }
   }

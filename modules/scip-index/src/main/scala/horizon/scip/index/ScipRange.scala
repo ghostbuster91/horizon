@@ -8,10 +8,11 @@ package horizon.scip.index
   * costs one int and removes the "is this the three- or four-element form" question from
   * every call site that ever renders or compares a range.
   *
-  * `character` is a **UTF-16 code unit** offset by javac convention only:
-  * `position_encoding` is never written, so the encoding is formally unspecified and
-  * non-BMP source is a known mis-highlighting hazard (notes §6, spec §7). The reader does
-  * not try to fix that — it cannot, the information isn't on the wire.
+  * `character` is a **UTF-16 code unit** offset. scip-java never writes
+  * `position_encoding` and counts as javac does, in UTF-16 by convention only, so for its
+  * indexes the unit is formally unspecified and non-BMP source is a known mis-highlighting
+  * hazard (notes §6, spec §7). An indexer that does name its unit, as scip-go names UTF-8
+  * bytes, has its columns converted by the reader ([[Utf16Columns]]).
   */
 final case class ScipRange(
     startLine: Int,

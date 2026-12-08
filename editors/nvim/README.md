@@ -10,7 +10,7 @@ Requires Neovim 0.10 or later.
 { dir = "/path/to/horizon/editors/nvim", config = function()
     require("horizon").setup({
       cmd = { "horizon", "lsp" },  -- add "--url", "https://..." if logged in to several
-      filetypes = { "scala", "java" },
+      filetypes = { "scala", "java", "go" },
       on_attach = function(client, bufnr) end,  -- optional, see below
       mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- optional, see below
       tree = { split = "left", width = 40, icons = true },  -- optional, see below
@@ -27,7 +27,7 @@ pinned to the `horizon` from the same build. You can still override it with `set
 programs.neovim.plugins = [{
   plugin = inputs.horizon.packages.${pkgs.system}.nvim-plugin;
   type = "lua";
-  config = ''require("horizon").setup({ filetypes = { "scala", "java" } })'';
+  config = ''require("horizon").setup({ filetypes = { "scala", "java", "go" } })'';
 }];
 ```
 

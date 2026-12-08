@@ -265,4 +265,37 @@ object Fixtures {
     import cats.effect.unsafe.implicits.global
     Using.resource(stream(name))(ScipIndexReader.readAll(_).unsafeRunSync())
   }
+
+  /** scip-go's index of `go-unicode/main.go` (see the resources README): one Go file with
+    * non-ASCII names, versioned `.` because it was indexed outside git.
+    */
+  val GoUnicode: String = "go-unicode.index.scip"
+
+  /** The source `GoUnicode` indexes, read as UTF-8. */
+  lazy val goUnicodeSource: String =
+    new String(bytes("go-unicode/main.go"), java.nio.charset.StandardCharsets.UTF_8)
+
+  /** `GoUnicode` as `horizon upload` sends it: with `main.go`'s text filled in, which is
+    * what the reader converts its columns by.
+    */
+  lazy val goUnicodeFilled: ScipIndex = {
+    import cats.effect.unsafe.implicits.global
+    import cats.effect.IO
+    val texts = new SourceTexts[IO] {
+      override def read(relativePath: String): IO[SourceLookup] =
+        IO.pure(
+          if relativePath == "main.go" then SourceLookup.Found(goUnicodeSource)
+          else SourceLookup.Missing
+        )
+      override def unindexed(indexed: Set[String]): fs2.Stream[IO, UnindexedFile] =
+        fs2.Stream.empty
+    }
+    val out = java.io.ByteArrayOutputStream()
+    Using.resource(stream(GoUnicode))(in =>
+      ScipTextFill
+        .fill(in, out)(_ => IO.pure(texts))
+        .flatMap(_ => ScipIndexReader.readAll(ByteArrayInputStream(out.toByteArray)))
+        .unsafeRunSync()
+    )
+  }
 }

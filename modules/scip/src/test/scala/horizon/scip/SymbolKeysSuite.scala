@@ -56,6 +56,26 @@ object SymbolKeysSuite extends SimpleIOSuite {
       expect.same(SymbolKeys.symbolKey(g, repoA), SymbolKeys.symbolKey(g, repoA))
   }
 
+  // --- a package with no version (scip-go outside git) ---------------------------
+
+  pureTest("a symbol of unknown version never shares an exact hash across repos") {
+    // scip-go writes `.` for the version of a module it cannot version. Two repositories
+    // that both did would otherwise share a definition, resolved as an exact match.
+    val g = global("scip-go gomod example.com/probe . `example.com/probe`/Tail().")
+    expect(g.isRepoScoped) and
+      expect(!g.isSentinelPackage) and
+      expect(SymbolKeys.symbolHash(g, repoA) != SymbolKeys.symbolHash(g, repoB))
+  }
+
+  pureTest("a symbol of unknown version aggregates with the other versions of its package") {
+    // The package name is real, so the version-blind key is the same in every repository
+    // and the same as a versioned build's: references to the module still add up.
+    val unknown   = global("scip-go gomod example.com/probe . `example.com/probe`/Tail().")
+    val versioned = global("scip-go gomod example.com/probe v1.0.0 `example.com/probe`/Tail().")
+    expect.same(SymbolKeys.symbolKey(unknown, repoA), SymbolKeys.symbolKey(unknown, repoB)) and
+      expect.same(SymbolKeys.symbolKey(versioned, repoA), SymbolKeys.symbolKey(unknown, repoB))
+  }
+
   // --- the two keys answer different questions -----------------------------------
 
   private val v123 = global("scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#bar().")

@@ -151,7 +151,7 @@ object CliCommandsSuite extends SimpleIOSuite {
           opts.repo == RepoSlug("acme", "widgets") &&
           opts.kind == SnapshotKind.BranchHead &&
           opts.gheToken.isEmpty &&
-          opts.toolName == "scip-java" &&
+          opts.toolName.isEmpty &&
           !opts.waitForReady
         case _ => false
       },

@@ -113,14 +113,16 @@ object Roots {
     * occurrence to have found it in), so this only ever resolves the non-sentinel,
     * globally-joinable case — which is the only case a standalone symbol string lookup
     * could mean anyway (spec §2, §7 requirement 1: a sentinel symbol is only ever
-    * meaningful relative to the snapshot that referenced it).
+    * meaningful relative to the snapshot that referenced it). A package of unknown version
+    * is hashed with its repository too (`ScipSymbol.Global.isRepoScoped`), and is just as
+    * unreachable from its string alone.
     */
   private def symbolQuery(
       args: SymbolArgs,
       env: Env
   ): ZQuery[ViewerContext, Throwable, Option[Symbol]] = {
     val hash = ScipSymbol.parse(args.text) match {
-      case Right(global: ScipSymbol.Global) if !global.isSentinelPackage =>
+      case Right(global: ScipSymbol.Global) if !global.isRepoScoped =>
         Some(SymbolKeys.symbolHash(global, RepoId(0L)))
       case _ => None
     }

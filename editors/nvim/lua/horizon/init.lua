@@ -4,7 +4,7 @@
 --
 --   require("horizon").setup({
 --     cmd = { "horizon", "lsp" },          -- add "--url", "https://..." if logged in to several
---     filetypes = { "scala", "java" },
+--     filetypes = { "scala", "java", "go" },
 --     on_attach = function(client, bufnr) end,  -- your buffer-local mappings, as for any server
 --     mappings = { parent = "-", open = "<CR>", reveal = "_" },  -- browsing; false unmaps one
 --     tree = { split = "left", width = 40, icons = true },  -- "right", or false for the current window
@@ -34,7 +34,7 @@ local HORIZON_BIN = "horizon"
 
 local defaults = {
   cmd = { HORIZON_BIN, "lsp" },
-  filetypes = { "scala", "java" },
+  filetypes = { "scala", "java", "go" },
   -- Buffer-local keys in `horizon://` buffers; false for one leaves it unmapped.
   mappings = {
     parent = "-", -- the directory a file is in, and a directory's parent

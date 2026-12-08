@@ -44,7 +44,7 @@ Out of scope: full-text/regex code search (point at [zoekt][zoekt] later), blame
 diffs, PR integration, a web frontend, non-JVM indexers. The design is
 language-agnostic because SCIP is, and the index reader should accept upstream's packed
 ranges *(notes §6)* so scip-typescript/scip-go cost nothing later — but only scip-java
-is wired up.
+is wired up. scip-go indexes have since been taken as well *(notes §17, ADR 0044)*.
 
 ### Decisions
 

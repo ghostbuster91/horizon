@@ -1,0 +1,18 @@
+
+K-
+scip-go0.2.10index-ogo-unicode.scipfile:///build/go-unicode �
+main.goF:scip-go gomod example.com/unicode . `example.com/unicode`/B[Iscip-go gomod example.com/unicode . `example.com/unicode`/`Zażółć`().BR?MAscip-go gomod example.com/unicode . `example.com/unicode`/Tail().B7;SAscip-go gomod example.com/unicode . `example.com/unicode`/Tail().B	R;local 0Blocal 0B)*UIscip-go gomod example.com/unicode . `example.com/unicode`/`Zażółć`().B-7\Hscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#B
+Z	
+ %eQscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#`Naïve`.B
+R
+#local 1BTHscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#BfTscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#`Größe`().BRJlocal 1B,-]Qscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#`Naïve`.B.4UIscip-go gomod example.com/unicode . `example.com/unicode`/`Zażółć`().B;E�
+Ascip-go gomod example.com/unicode . `example.com/unicode`/Tail().:Tail ends the greeting, after a character outside the BMP.(2Tail:"go*func Tail() string�
+Tscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#`Größe`().Größe reads the field.(2Größe:&"go* func (Ünïcödé).Größe() int�
+:scip-go gomod example.com/unicode . `example.com/unicode`/MPackage unicode is a fixture for the columns scip-go writes: bytes of UTF-8.
+(#2unicode:"go*package unicode�
+Hscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#:Ünïcödé has a field and a method with non-ASCII names.(12Ünïcödé:+"go*%type Ünïcödé struct{ Naïve int }|
+Qscip-go gomod example.com/unicode . `example.com/unicode`/`Ünïcödé`#`Naïve`.(2Naïve:"go*struct field Naïve int�
+Iscip-go gomod example.com/unicode . `example.com/unicode`/`Zażółć`().Zażółć returns a greeting.(2
+Zażółć:"go*func Zażółć() string'
+local 1(=2u:"go*var u Ünïcödé"
+local 0(=2s:"go*var s string"go0

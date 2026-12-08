@@ -31124,6 +31124,7 @@
           "modules/cli/src/test/scala/horizon/cli/CliCommandsSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/CliEndToEndSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/DependencyListsSuite.scala",
+          "modules/cli/src/test/scala/horizon/cli/IndexToolSuite.scala",
           "modules/cli/src/test/scala/horizon/cli/McpEndToEndSuite.scala"
         ]
       }
@@ -61751,6 +61752,7 @@
           "modules/scip-index/src/test/scala/horizon/scip/index/ScipIndexReaderSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/ScipTextFillSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/StreamLayoutSuite.scala",
+          "modules/scip-index/src/test/scala/horizon/scip/index/Utf16ColumnsSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/WireFormsSuite.scala",
           "modules/scip-index/src/test/scala/horizon/scip/index/unexpected.scala"
         ]
@@ -73311,6 +73313,7 @@
     "modules/cli/src/main/scala/horizon/cli/DependencyLists.scala",
     "modules/cli/src/main/scala/horizon/cli/EditorCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/IndexFill.scala",
+    "modules/cli/src/main/scala/horizon/cli/IndexTool.scala",
     "modules/cli/src/main/scala/horizon/cli/Main.scala",
     "modules/cli/src/main/scala/horizon/cli/McpToolCommands.scala",
     "modules/cli/src/main/scala/horizon/cli/SessionKeyCommands.scala",
@@ -73372,6 +73375,7 @@
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipMetadata.scala",
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipRange.scala",
     "modules/scip-index/src/main/scala/horizon/scip/index/ScipTextFill.scala",
+    "modules/scip-index/src/main/scala/horizon/scip/index/Utf16Columns.scala",
     "modules/scip/src/main/scala/horizon/scip/Descriptor.scala",
     "modules/scip/src/main/scala/horizon/scip/Digest128.scala",
     "modules/scip/src/main/scala/horizon/scip/PackageCoordinates.scala",

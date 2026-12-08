@@ -37,10 +37,13 @@ object RetentionViewsSuite extends SimpleIOSuite {
       val niche = rows.pkg("maven/com.example/niche", "0.1.0")
       rows.consumes(niche, serviceB)
 
-      // ...and everyone consumes the JDK, which is unprovided by construction.
+      // ...and everyone consumes the JDK, which is unprovided by construction, and so
+      // is Go's standard library, under a version per `go` directive (V16).
       val jdk = rows.pkg("jdk", "21")
       rows.consumes(jdk, serviceA)
       rows.consumes(jdk, serviceB)
+      rows.consumes(rows.pkg("github.com/golang/go/src", "go1.15"), serviceA)
+      rows.consumes(rows.pkg("github.com/golang/go/src", "go1.22"), serviceB)
 
       val queue = connection.query(
         """SELECT name, version, consumer_snapshots, consumer_repos

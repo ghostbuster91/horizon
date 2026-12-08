@@ -213,6 +213,10 @@ final case class UploadRow(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
+    /** What `createIndexUpload` declared the index's tool to be. The index's metadata must
+      * name the same one, which the worker checks (`IngestWorker.ToolMismatch`).
+      */
+    toolName: String,
     objectKey: String,
     /** GHE's word that the upload came from a job on a protected ref (ADR 0026). */
     fromProtectedRef: Boolean,
@@ -269,7 +273,7 @@ private object IndexUploadsStatements {
 
   private val loadDecoder: Decoder[UploadRow] =
     (Codecs.repoId *: text *: text *: text *: Codecs.visibility *: Codecs.gheRepoId.opt *:
-      text *: text *: Codecs.snapshotKind *: text *: bool *: bool).map {
+      text *: text *: Codecs.snapshotKind *: text *: text *: bool *: bool).map {
       case (
             repoId,
             org,
@@ -280,6 +284,7 @@ private object IndexUploadsStatements {
             commitSha,
             ref,
             kind,
+            toolName,
             objectKey,
             fromProtectedRef,
             hasDependencyList
@@ -290,6 +295,7 @@ private object IndexUploadsStatements {
           commitSha = commitSha,
           ref = ref,
           kind = kind,
+          toolName = toolName,
           objectKey = objectKey,
           fromProtectedRef = fromProtectedRef,
           hasDependencyList = hasDependencyList
@@ -298,7 +304,7 @@ private object IndexUploadsStatements {
 
   val loadForWorker: Query[UploadId, UploadRow] =
     sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch, r.visibility, r.ghe_repo_id,
-                 iu.commit_sha, iu.ref, iu.kind, iu.object_key, iu.from_protected_ref,
+                 iu.commit_sha, iu.ref, iu.kind, iu.tool_name, iu.object_key, iu.from_protected_ref,
                  iu.has_dependency_list
             FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
            WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)

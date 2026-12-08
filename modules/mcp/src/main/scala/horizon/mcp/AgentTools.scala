@@ -786,18 +786,20 @@ object AgentTools {
   private def unknownSymbol(symbol: String): ToolInputError =
     ToolInputError(
       if isUnpublished(symbol) then
-        s"$symbol belongs to a repository that publishes no package, so it cannot be looked up by its string alone; pass at instead: the repository, path, line and column of a place it occurs, as symbols_at or search_symbols's definition give them"
+        s"$symbol belongs to a repository that publishes no package, or to a package indexed without a version, so it cannot be looked up by its string alone; pass at instead: the repository, path, line and column of a place it occurs, as symbols_at or search_symbols's definition give them"
       else
         s"no symbol $symbol is indexed where you can see it; search_symbols finds symbols by name, symbols_at reads them off a line"
     )
 
   /** A symbol of a repository without package coordinates: `scheme manager . . descriptors`
-    * (spec §7). Its string means something only next to the snapshot it occurs in.
+    * (spec §7), or of a package without a version: `scip-go gomod example.com/m . …`, which
+    * scip-go writes for a module it could not version. Its string means something only
+    * next to the snapshot it occurs in.
     */
   private def isUnpublished(symbol: String): Boolean =
     symbol.split(' ').toList match {
-      case _ :: _ :: "." :: "." :: _ => true
-      case _                         => false
+      case _ :: _ :: name :: version :: _ => name == "." || version == "."
+      case _                              => false
     }
 
   private def unknownRepository(repository: String): ToolInputError =

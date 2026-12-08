@@ -48,7 +48,7 @@ object SessionsSuite extends SimpleIOSuite {
             .query(varchar(50).opt)
         )
       }
-      .map(expect.same(Some("15"), _))
+      .map(expect.same(Some("16"), _))
   }
 
   test("a pooled session idle for longer than the read timeout is still the same session") {

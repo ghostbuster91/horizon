@@ -158,6 +158,27 @@ object IngestWorkerSuite extends SimpleIOSuite {
     )
   }
 
+  test("an index made by another tool than its upload declared fails for good") {
+    // The upload declares scip-java; the bytes are scip-go's. Ingesting would name the
+    // snapshot scip-go and leave the upload's scip-java looking for it.
+    for {
+      harness <- IngestHarness.create("worker_tool_mismatch")
+      _       <- enqueue(harness, "7" * 40, ByteVector.view(Fixtures.bytes(Fixtures.GoUnicode)))
+      claimed <- run(harness)
+      row     <- harness.one(
+               sql"SELECT status, attempts, last_error FROM ingest_job"
+                 .query(text *: int4 *: text.opt)
+             )
+      snapshots <- harness.count("snapshot")
+    } yield expect.all(
+      claimed,
+      row._1 == "failed",
+      row._2 == 1,
+      row._3.exists(e => e.contains("scip-java") && e.contains("scip-go")),
+      snapshots == 0L
+    )
+  }
+
   test("a missing upload fails immediately, even though the read wraps the error") {
     // The index is read through fs2's toInputStream, which reports the store's NotFound
     // as `IOException("UpStream failed")`; retrying cannot bring the object back.

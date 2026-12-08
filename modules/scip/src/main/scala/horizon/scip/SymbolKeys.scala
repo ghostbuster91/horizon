@@ -52,9 +52,15 @@ object SymbolKeys {
     *
     * Making the repository a parameter rather than an `Option` removes the only way to
     * get it wrong: there is no overload that forgets it.
+    *
+    * A package with a name and an unknown version (`example.com/m .`, scip-go) is scoped
+    * the same way, but only here: the hash claims "the same version", which `.` cannot
+    * back, while [[symbolKey]] drops the version anyway, so its references still
+    * aggregate with every other version of the package. See
+    * [[ScipSymbol.Global.isRepoScoped]].
     */
   def symbolHash(symbol: ScipSymbol.Global, repo: RepoId): SymbolHash =
-    if (symbol.isSentinelPackage) preImage(Tag.HashRepoScoped, Some(repo), Nil, symbol.text)
+    if (symbol.isRepoScoped) preImage(Tag.HashRepoScoped, Some(repo), Nil, symbol.text)
     else preImage(Tag.HashGlobal, None, Nil, symbol.text)
 
   /** Hashes `(package name, descriptors)`, dropping the version.

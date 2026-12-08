@@ -86,6 +86,7 @@ object PackageResolver {
     // repository they cannot read never contributes to `consumer_repos`/`consumer_snapshots`
     // or reveals a package only it consumes. Both consumer and provider sides filter, so
     // the onboarding queue agrees with what the viewer's navigation can reach (spec §7).
+    // The JDK and Go's standard library are left out as the view leaves them out (V16).
     val page: skunk.Query[(RepoAccess, RepoAccess, Int, Int, Long, Int), Row] =
       sql"""WITH visible_unprovided AS (
               SELECT p.id                                AS package_id,
@@ -98,7 +99,7 @@ object PackageResolver {
                 JOIN snapshot consumer      ON consumer.id = pc.snapshot_id AND consumer.status = 'ready'
                 JOIN repo consumer_repo     ON consumer_repo.id = consumer.repo_id
                                            AND ${RepoAccess.visible("consumer_repo")}
-               WHERE p.name <> 'jdk'
+               WHERE p.name NOT IN ('jdk', 'github.com/golang/go/src')
                  AND NOT EXISTS (
                      SELECT 1
                        FROM package_provided_by pp

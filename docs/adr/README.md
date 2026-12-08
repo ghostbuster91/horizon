@@ -49,6 +49,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0041](0041-an-admin-panel-served-by-the-api.md) | An admin panel, in Scala.js, served by the api from its own jar | Accepted |
 | [0042](0042-web-clients-take-query-hashes-from-the-api.md) | Web clients take persisted-query hashes from the API | Accepted |
 | [0043](0043-artifacts-indexed-by-scip-java-index-artifact.md) | An artifact is indexed by `scip-java index-artifact` | Accepted |
+| [0044](0044-indexes-from-scip-go.md) | Indexes from scip-go | Accepted |
 
 ## Conventions
 

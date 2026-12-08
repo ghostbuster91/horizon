@@ -593,3 +593,87 @@ aggregated index per commit**.
   (authoritative on `javacopts.txt` / `dependencies.txt`). Two known errors in those
   docs: `manual-configuration.md` claims `index.scip` is JSON (it's protobuf), and
   `SymbolRewriter`'s javadoc example uses a stale symbol format.
+
+---
+
+## 17. scip-go
+
+Everything above is about scip-java. This section is the same checklist for
+[scip-go](https://github.com/scip-code/scip-go), read at `e44a76b` (version 0.2.10, on
+`scip-code/scip/bindings/go/scip` 0.10.0, the bindings our fork's schema comes from) and
+measured on real indexes of `spf13/pflag` v1.0.9 and `spf13/cobra` v1.10.2, which pins
+pflag v1.0.9. Paths are relative to the scip-go checkout. What it means for Horizon is
+ADR 0044.
+
+**Layout: the same stream.** One `Index` per message written: the metadata first, then
+one per document, then one per external symbol, concatenated into one file
+(`cmd/scip-go/main.go`, the `writer` in `IndexCmd.Run`; `internal/index/scip.go`,
+`Index`). The reader takes it as it takes scip-java's (§1).
+
+**Symbols.** `scip-go gomod <module path> <version> <descriptors>`, formatted by the
+bindings' `VerboseSymbolFormatter` (`internal/symbols/composer.go`). The first
+descriptor is the package's import path as one backticked namespace, so the path's
+slashes stay inside one name: ``scip-go gomod github.com/spf13/pflag v1.0.9
+`github.com/spf13/pflag`/FlagSet#Parse().``. A function or a concrete type's method is a
+method descriptor with an empty disambiguator, since Go has no overloading; an
+interface's method is a term (`Writer#Write.`); a field, variable or constant is a term
+under its type or package. Every symbol in all four indexes parsed, descriptors
+included.
+
+**Versions are git's, not a registry's** (`internal/loader/loader.go`,
+`normalizePackage`; `internal/git/infer_module_version.go`):
+
+| Whose | Version |
+|---|---|
+| the indexed module's own | `--module-version`, else a semver tag on `HEAD`, else any tag on it, else `HEAD`'s first 12 hex digits; `.` outside git |
+| a dependency, from `go.mod` | its version, build metadata dropped (`+incompatible`) |
+| a dependency on a pseudo-version | only the revision the pseudo-version ends with (12 hex digits) |
+| a dependency whose version is unknown | `.`, with the module path kept |
+| the standard library | name `github.com/golang/go/src`, version `go` + the consumer's `go` directive (`go1.15`), not the toolchain that compiled it |
+
+So a tag's index and a consumer of that tag write byte-identical strings, and an
+untagged head and a consumer pinned to that commit by pseudo-version do too. **Measured**:
+cobra v1.10.2 references 64 distinct pflag symbols (682 occurrences), all 64
+byte-identical to a pflag v1.0.9 definition. Through Horizon's ingest and
+`DefinitionResolution`: 64/64 `EXACT` into the v1.0.9 release; with only pflag's head
+indexed (version `45c23e5380f6`), 64/64 `APPROXIMATE` into the head. The standard library
+gets 164 distinct references from cobra and nothing defines them.
+
+A real name with version `.` is new: scip-java writes `.` for both fields or neither
+(§8). Indexed outside git, every symbol of `example.com/m` carries it.
+
+**Columns are bytes of UTF-8, and the document says so.** Every document sets
+`position_encoding = UTF8CodeUnitOffsetFromLineStart` (`internal/visitors/visitor_file.go`,
+`ToScipDocument`; columns from `go/token`'s byte-based `Column`). On a line with a
+non-ASCII character before an occurrence, the columns are larger than UTF-16's. pflag and
+cobra happen to be ASCII wherever an occurrence follows (every one of their 6,335 and
+9,180 named occurrences covers its name in either unit), so the fixture
+`modules/scip-index/src/test/resources/go-unicode` is a small module that is not.
+
+**Ranges** are the typed `oneof`s (§6), written through the bindings' `AsTypedRange`;
+enclosing ranges on definitions only (pflag v1.0.9: 1,098 definitions have one, no
+reference does). **No `Document.text`**, as for javac (§4).
+
+**Roles: three bits** (`visitor_file.go`, `newDefinition`, `newReference`,
+`ToScipDocument`): `Definition` (1), `ReadAccess` (8) on every reference, and `Test` (32)
+on every occurrence in a `_test.go` file. pflag v1.0.9: 3,549 × 1, 6,987 × 8, 2,074 × 33,
+7,862 × 40. Horizon reads only bit 1 (§5), which still means "is a definition".
+
+**`SymbolInformation`**: display name, kind, Go doc comments, and
+`signature_documentation` in `go`, for globals and locals alike. Kinds seen: Package (35),
+Function (17), Method (26), MethodSpecification (67, an interface's method), Struct (49),
+Interface (21), Type (54), TypeAlias (55), Field (15), Variable (61), Constant (8).
+`Occurrence.diagnostics` carries one `Deprecated` diagnostic on an occurrence of a
+deprecated symbol; Horizon drops it with the other diagnostics (§3).
+
+**Relationships**: `is_implementation` only, from a type to each interface it satisfies
+and from its method to the interface's method (`internal/implementations`), computed with
+`go/types` across the module and its dependencies. A dependency's type that satisfies one
+of the module's interfaces goes to `external_symbols`; pflag and cobra have none.
+
+**One module per run.** `project_root` is the module's root (the `go.mod` directory) and
+`relative_path` is relative to it (`internal/visitors/visitors.go`,
+`VisitPackageSyntax`). A module below the repository's root therefore names its files
+from that directory, not the repository's. A repository with several modules needs one
+run each, and under `GOPACKAGESDRIVER` (Bazel) every module is `. .` unless
+`--module-path` and `--module-version` name it.

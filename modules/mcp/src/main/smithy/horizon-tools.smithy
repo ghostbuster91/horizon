@@ -118,9 +118,11 @@ operation SearchText {
 @readonly
 operation DescribeSymbol {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
-        /// repository that publishes no package (`scip-java maven . . ...`) and symbols
-        /// local to a function cannot be named this way: use `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
+        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
+        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
+        /// without a version) and symbols local to a function cannot be named this way: use
+        /// `at` for those.
         symbol: String
 
         /// A place the symbol occurs, as read_file and symbols_at number it.
@@ -169,9 +171,11 @@ operation DescribeSymbol {
 @readonly
 operation FindReferences {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
-        /// repository that publishes no package (`scip-java maven . . ...`) and symbols
-        /// local to a function cannot be named this way: use `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
+        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
+        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
+        /// without a version) and symbols local to a function cannot be named this way: use
+        /// `at` for those.
         symbol: String
 
         /// A place the symbol occurs, as read_file and symbols_at number it.
@@ -211,9 +215,10 @@ operation FindReferences {
 @readonly
 operation FindImplementations {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols of a
-        /// repository that publishes no package (`scip-java maven . . ...`) cannot be named
-        /// this way: use `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
+        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
+        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
+        /// without a version) cannot be named this way: use `at` for those.
         symbol: String
 
         /// A place the symbol occurs, as read_file and symbols_at number it.

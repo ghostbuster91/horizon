@@ -136,7 +136,10 @@ scip  →  scipIndex  →  occurrenceBlob
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
   coordinates, the two hash keys (`symbol_hash`, `symbol_key`). Dependency-free on
   purpose: ingest, the API, and future tooling all share it without dragging in a
-  database or protobuf runtime.
+  database or protobuf runtime. `ScipSymbol.Global.isRepoScoped` (the `. .` sentinel, or
+  scip-go's real name with version `.`, ADR 0044) is what decides whether a symbol's
+  exact hash needs its repository: ask it, not `isSentinelPackage`, before hashing a
+  symbol for a lookup by its string.
 - **`telemetry`** — what the `api`, `worker` and `indexer` roles log and trace with (ADR
   0032, 0040). `LogContext` is a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
   into SLF4J's MDC for the one call that writes a line: never set the MDC any other way,
@@ -153,7 +156,8 @@ scip  →  scipIndex  →  occurrenceBlob
   the whole index at once. `ScipIndexReader.open` walks the top-level fields by hand with
   `CodedInputStream`; everything inside a document goes through generated classes.
   Document order is **nondeterministic** (parallel shard aggregation) — nothing may
-  depend on it.
+  depend on it. Columns come out in UTF-16 code units whatever unit the index's
+  `position_encoding` names (scip-go's are bytes of UTF-8; `Utf16Columns`, ADR 0044).
 - **`occurrence-blob`** — Horizon's own persisted formats (tier 2 below): a document's
   occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed;
   and `SourceText`, a document's text as a plain zstd frame, with the git blob sha and
