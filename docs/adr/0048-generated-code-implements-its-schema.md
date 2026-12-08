@@ -56,12 +56,14 @@ Where the generator runs differs, and the layout decides which index holds what:
   generated so that a dependent build does not generate them again. One repository, one
   artifact, two languages.
 - **A build generates from a dependency's model.** The generated code is the consumer's
-  own, and in a leaf repository it carries the sentinel package (notes §8).
+  own, and carries the package of the module that generated it: the build's coordinates
+  where the build states them, which an sbt build does for every project whether or not
+  it publishes, and the sentinel where it states none (notes §8, §11).
 
 Either layout can put a shape and its class under one key. The shape
 `com.example.greeter#GetGreetingInput` and the case class generated for it are both
 naturally `com/example/greeter/GetGreetingInput#`, in one artifact in the first layout and
-in the sentinel package of one repository when the model is unpublished. That is one
+in one module's own package when the model is unpublished. That is one
 `symbol_key`, since only the scheme differs. Their references would merge, and the walk
 drops an edge between two symbols of one key (`from_sym.symbol_key <> seed.root_key`), so
 the edge this ADR adds would do nothing.
@@ -72,8 +74,8 @@ the edge this ADR adds would do nothing.
    JVM symbol does. No change to Horizon. Rejected: every schema indexer has to know a
    rule that exists for Horizon's key alone, and it rests on what scip-java never writes.
 2. **A package name of the model's own** (`smithy/com.example/greeter-api`). The key has
-   the package name in it. Rejected: an unpublished model and its generated code are both
-   in the sentinel package, which has one name.
+   the package name in it. Rejected: in a build that states no coordinates, an unpublished
+   model and its generated code are both in the sentinel package, which has one name.
 3. **The scheme in the key.** Chosen. The scheme is the one thing in a symbol string that
    says which language's indexer wrote it, and a consumer that only references a shape
    has nothing but the string.
@@ -111,11 +113,13 @@ the edge this ADR adds would do nothing.
    index never claims an edge for a symbol it does not define: not for a dependency's
    generated class, and not through `external_symbols`, although ADR 0045 would ingest it.
 
-3. **The target's package is the artifact whose jar carries the model file**, at the
-   version the build resolved, or the sentinel when the model is the repository's own and
-   unpublished: the coordinates scip-java gives that module's code (notes §9, §11). Exact
-   resolution (spec §2 step 3) then finds the shape when that release was indexed, and
-   the walk, on `symbol_key`, connects any version.
+3. **The target's package is the one scip-java gives the code of the module that holds
+   the model file** (notes §9, §11). For a dependency's model that is the artifact whose
+   jar carries it, at the version the build resolved. For the repository's own model it
+   is that module's own package: the build's coordinates where the build states them,
+   published or not, and the sentinel where it states none. Exact resolution (spec §2
+   step 3) then finds the shape when that release was indexed, and the walk, on
+   `symbol_key`, connects any version.
 
 4. **The scheme is part of `symbol_key`.** The key is the scheme, the package name and
    the descriptors, still without the version, for a sentinel symbol as for any other.
@@ -144,9 +148,11 @@ the edge this ADR adds would do nothing.
 5. **A repository with several indexers uploads them as one index, from one job.** A
    commit then has one snapshot, holding every language's documents. Two uploads would
    give the commit two snapshots, and two things fail:
-   - an unpublished model's shapes are sentinel symbols, which resolve only inside the
-     snapshot asking (spec §2 step 2), so the generated code's own snapshot would not
-     find them;
+   - an unpublished model's shapes resolve to this commit's file only inside the
+     snapshot asking. A sentinel symbol resolves nowhere else (spec §2 step 2), so the
+     generated code's own snapshot would not find them. One with the build's coordinates
+     is found past the local step by the exact one, which answers from a release or the
+     default branch's head: on any other branch, the shape as the default branch has it;
    - a commit's snapshot is chosen as the newest of its tools (`nearestSnapshot`, ADR
      0044), so an editor would see one language's files.
 
@@ -185,10 +191,10 @@ the edge this ADR adds would do nothing.
     computed the new way finds nothing among keys stored the old way.
   - **A sentinel symbol no snapshot uses cannot be re-keyed**, since nothing says whose
     it is. There will be many: `symbol` rows are never deleted, so every class and method
-    a leaf repository has dropped is one, once its snapshots are collected. The
-    migration deletes them, and has to: ingest finds a row by its hash and never
-    rewrites its key (`insertSymbols`), so a row left with an old key would be picked up
-    again by the repository's next upload and disagree with its own postings.
+    a repository of sentinel symbols has dropped is one, once its snapshots are
+    collected. The migration deletes them, and has to: ingest finds a row by its hash and
+    never rewrites its key (`insertSymbols`), so a row left with an old key would be
+    picked up again by the repository's next upload and disagree with its own postings.
   - **A search by name finds both** the shape and the class. The symbol's text says which
     is which; nothing friendlier does yet.
   - **`is_implementation` means "subtypes" and "was generated from".** Only the two

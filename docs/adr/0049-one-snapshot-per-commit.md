@@ -18,9 +18,13 @@ browser extension, `nearestSnapshot` and the MCP tools' `revision` all name
 - **One language navigates.** Both snapshots hold every tracked file as text (ADR 0033),
   so a file opens either way, and only the snapshot whose index named it has occurrences
   for it. ADR 0044 left this open for a repository with Java and Go.
-- **A repository's own symbols do not cross.** A sentinel symbol resolves only inside the
-  snapshot asking (spec §2 step 2). Generated code and the unpublished model it came from
-  would be in two snapshots (ADR 0048), and the one would not find the other.
+- **A repository's own symbols do not cross to the commit's other snapshot.** A sentinel
+  symbol resolves only inside the snapshot asking (spec §2 step 2). One with the build's
+  coordinates, which an sbt build gives every project (notes §11), is found by the exact
+  step, but in a release or the default branch's head, not in this commit's other
+  snapshot. Generated code and the unpublished model it came from would be in two
+  snapshots (ADR 0048), and the one would not find the other, or would find it as the
+  default branch has it.
 - **The two can be at different commits.** One indexer fails, or runs only when its files
   change, and the nearest indexed ancestor then differs per tool.
 - **A tool that stops uploading keeps its head.** The default branch's head is never
@@ -154,4 +158,7 @@ browser extension, `nearestSnapshot` and the MCP tools' `revision` all name
   uploaded with two `--index`, with the module's files opening at their repository
   paths.
 - The artifact indexer (ADR 0037): its uploads are one index each, so nothing should
-  change for them, but its claim's upload goes through the same `createIndexUpload`.
+  change for them. Its claim's upload is a mutation of its own,
+  `createArtifactIndexUpload`, which declares a `toolName` as `createIndexUpload` does
+  and stages the upload through the same `IndexUploads.create`. So `horizon indexer` is
+  upgraded with the server, as every job's CLI is.
