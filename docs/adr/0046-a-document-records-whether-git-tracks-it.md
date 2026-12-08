@@ -64,3 +64,28 @@ and `Document.tracked` exposes it.**
   accepts for the text of files the index does not name, the other way round.
 - Anything new that writes `document` rows has to say what it knows about `tracked`, and
   write null when it knows nothing.
+
+## Note: SCIP's own proposal for build-generated documents
+
+Added 2026-12-08; the decision above is unchanged.
+
+[scip-code/scip#537](https://github.com/scip-code/scip/issues/537) ("SEP: Indexing of
+documents generated at build-time", open since 2026-12-01) is the same problem from the
+indexer's side. As last proposed there, an index would name a `Metadata.build_root` and
+carry the documents under it in a new `Index.build_documents` field, with paths relative
+to that root. A maintainer would rather have a flag on ordinary documents. Nothing is
+merged.
+
+- **It is about out-of-tree builds**, where a generated file is outside `project_root`.
+  Output inside the checkout (`target/`, `build/`) stays in `documents`, so git is still
+  the only thing that knows about those, and this ADR is still needed.
+- **Horizon has the gap it describes.** A document outside the checkout has no path
+  relative to it, so `horizon upload` cannot fill its text.
+- **If it is merged and scip-java adopts it**, Horizon needs:
+  - `ScipIndexReader` to read the new field. It walks the top-level fields by hand and
+    skips one it does not know, so those documents would leave ingest without an error;
+  - a way to keep a build document apart from a source document at the same relative
+    path, which the proposal's own example has;
+  - the text of a build document, filled from the build root;
+  - `tracked = false` for a build document from the index itself, with git deciding for
+    the rest.
