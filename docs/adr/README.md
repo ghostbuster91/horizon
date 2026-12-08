@@ -53,6 +53,8 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0045](0045-external-symbols-relationships-only.md) | An external symbol's relationships are ingested, and nothing else of it | Accepted |
 | [0046](0046-a-document-records-whether-git-tracks-it.md) | A document records whether git tracks its file, as `horizon upload` sees it | Accepted |
 | [0047](0047-locations-open-on-their-code-host-or-in-horizon.md) | A location opens on its code host when that has a page for it, and in Horizon's viewer always | Accepted |
+| [0048](0048-generated-code-implements-its-schema.md) | Generated code implements the schema it was generated from | Proposed |
+| [0049](0049-one-snapshot-per-commit.md) | A commit has one snapshot, and `horizon upload` merges a job's indexes | Proposed |
 
 ## Conventions
 
