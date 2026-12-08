@@ -305,6 +305,7 @@ object Fixtures {
           )
       override def unindexed(indexed: Set[String]): fs2.Stream[IO, UnindexedFile] =
         fs2.Stream.empty
+      override def untracked(indexed: Set[String]): IO[Option[Set[String]]] = IO.none
     }
     val out = java.io.ByteArrayOutputStream()
     Using.resource(stream(index))(in =>
