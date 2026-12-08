@@ -11,7 +11,7 @@ package horizon.scip
   *   - `maven/<group>/<art>`  → [[Maven]], slash-separated — never `group:artifact`
   *   - anything else          → [[Other]], preserved verbatim rather than guessed at
   */
-enum ResolvedDependencys {
+enum PackageCoordinates {
 
   /** `. .` — scip-java could not attribute the symbol to any package.
     *
@@ -28,7 +28,7 @@ enum ResolvedDependencys {
 
   /** The package-name field as it appears in the symbol string. */
   def packageName: String = this match {
-    case Unknown              => ResolvedDependencys.SentinelName
+    case Unknown              => PackageCoordinates.SentinelName
     case Jdk(_)               => "jdk"
     case Maven(group, art, _) => s"maven/$group/$art"
     case Other(name, _)       => name
@@ -36,14 +36,14 @@ enum ResolvedDependencys {
 
   /** The package-version field as it appears in the symbol string. */
   def packageVersion: String = this match {
-    case Unknown              => ResolvedDependencys.SentinelName
+    case Unknown              => PackageCoordinates.SentinelName
     case Jdk(version)         => version
     case Maven(_, _, version) => version
     case Other(_, version)    => version
   }
 }
 
-object ResolvedDependencys {
+object PackageCoordinates {
 
   /** Classifies the raw `(name, version)` pair lifted out of a symbol string.
     *
@@ -52,7 +52,7 @@ object ResolvedDependencys {
     * a symbol because its coordinates came from an indexer we have not seen before would
     * trade a working link for nothing.
     */
-  def classify(name: String, version: String): ResolvedDependencys =
+  def classify(name: String, version: String): PackageCoordinates =
     if name == SentinelName then Unknown
     else if name == "jdk" then Jdk(version)
     else

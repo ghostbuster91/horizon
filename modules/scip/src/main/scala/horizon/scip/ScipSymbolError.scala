@@ -17,7 +17,7 @@ enum ScipSymbolError {
   /** A coordinate field is present — there is a space on each side of it — but empty: two
     * adjacent delimiters with nothing between them. Distinct from [[MissingField]], which
     * is the field never starting at all: a package name or version can legitimately be
-    * [[ResolvedDependencys.SentinelName]], but never the empty string, and letting it
+    * [[PackageCoordinates.SentinelName]], but never the empty string, and letting it
     * through would put an unjoinable, undisplayable row in the `package` table.
     */
   case EmptyField(text: String, field: String)
