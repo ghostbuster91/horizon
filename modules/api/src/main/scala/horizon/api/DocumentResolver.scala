@@ -25,7 +25,9 @@ final case class DocumentHandle(
     language: Option[String],
     occurrenceBlobUri: Option[String],
     /** The document's stored source text (ADR 0014); absent when the upload carried none. */
-    sourceUri: Option[String]
+    sourceUri: Option[String],
+    /** Whether git tracks the file at the commit (ADR 0046); absent when not known. */
+    tracked: Option[Boolean]
 )
 
 final case class Document(
@@ -37,6 +39,11 @@ final case class Document(
       * the definitions alone.
       */
     definitionsOnly: Boolean,
+    /** Whether git tracks the file at the snapshot's commit (ADR 0046). False for a file the
+      * build wrote, a generated source: Horizon has its text, and no code host a page for
+      * it. Null when the upload did not say, which every snapshot from before did not.
+      */
+    tracked: Option[Boolean],
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
     /** The symbol at a position, resolved as `hover`/`definition`/`references` resolve it,
       * so a client can ask everything about it in one query and tell "nothing here" (null)
@@ -68,6 +75,7 @@ object DocumentResolver {
       language = handle.language,
       text = textQuery(handle, env),
       definitionsOnly = handle.occurrenceBlobUri.isEmpty,
+      tracked = handle.tracked,
       occurrences = args => occurrencesQuery(handle, args, env),
       symbol = args => withSymbolAt(handle, env, args.line, args.character)(ZQuery.succeed(_)),
       hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),

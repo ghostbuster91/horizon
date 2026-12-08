@@ -235,7 +235,11 @@ disk, and they carry text only, with no navigation. Binary, empty and over-1 MiB
 skipped. `--no-fill-text` uploads the index as the indexer wrote it, for an index that
 already embeds its sources. Horizon stores each file's text once per repository and
 content, so later snapshots reuse a file that hasn't changed
-([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)).
+([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)). The CLI also
+tells Horizon which indexed files git does not track at the commit, generated sources
+mostly, since no code host has a page for those
+([ADR 0046](docs/adr/0046-a-document-records-whether-git-tracks-it.md)); a CLI that sends
+this needs a server that knows it, so upgrade the server first.
 
 It also sends the build's resolved dependencies, transitive ones included, read from the
 files scip-java's build plugins leave in the targetroot (`target/scip-targetroot` or

@@ -89,7 +89,7 @@ final class SnapshotIngest private (
       documented <- documents.zipWithIndex
                       .evalMap { case (document, idx) =>
                         val count = (idx + 1L).toInt
-                        writeDocument(writer, request.kind, repo, snapshot, document)
+                        writeDocument(writer, request, repo, snapshot, document)
                           .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
                       }
                       .compile
@@ -129,11 +129,12 @@ final class SnapshotIngest private (
     */
   private def writeDocument(
       writer: SnapshotWriter,
-      kind: SnapshotKind,
+      request: SnapshotRequest,
       repo: RepoId,
       snapshot: SnapshotId,
       rawDocument: ScipDocument
   ): IO[Tally] = {
+    val kind = request.kind
     // The indexer's own `relative_path` is nominally already repo-relative, but nothing
     // stops `./`, doubled slashes, or a stray `..` from reaching us — and an unnormalized
     // path here would both miss `git.blob` (which looks the path up verbatim) and let the
@@ -187,7 +188,8 @@ final class SnapshotIngest private (
                                    document.language,
                                    facts,
                                    blobUri,
-                                   source
+                                   source,
+                                   request.tracked(document.relativePath)
                                  )
                    ids          <- writer.internSymbols(parsed.symbolRows)
                    definitions   = parsed.definitionRows(snapshot, documentId, ids)

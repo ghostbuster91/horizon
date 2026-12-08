@@ -35,7 +35,11 @@ final case class UploadRequest(
       * has no list; the argument is left out of the mutation then, so a server older than
       * it still takes the upload.
       */
-    dependencies: Option[Vector[ResolvedDependency]] = None
+    dependencies: Option[Vector[ResolvedDependency]] = None,
+    /** The indexed files git does not track at the commit (ADR 0046). `None` is "not known",
+      * and leaves the argument out of the mutation, as `dependencies` does.
+      */
+    untrackedPaths: Option[Vector[String]] = None
 )
 
 /** `isIndexed`: the upload [[UploadRequest]] would make, less the index (ADR 0030). */
@@ -176,10 +180,22 @@ object UploadClient {
        |  })
        |}""".stripMargin
 
-  private def createMutation(kind: SnapshotKind, withDependencies: Boolean): String = {
-    val dependenciesVariable =
-      if withDependencies then ",\n  $dependencies: [PackageInput!]" else ""
-    val dependenciesField = if withDependencies then ",\n    dependencies: $dependencies" else ""
+  /** The optional arguments are declared only when sent, so that a server older than one of
+    * them still takes an upload that does not send it.
+    */
+  private def createMutation(
+      kind: SnapshotKind,
+      withDependencies: Boolean,
+      withUntrackedPaths: Boolean
+  ): String = {
+    val optional = List(
+      Option.when(withDependencies)(("dependencies", "[PackageInput!]")),
+      Option.when(withUntrackedPaths)(("untrackedPaths", "[String!]"))
+    ).flatten
+    val optionalVariables =
+      optional.map((name, tpe) => s",\n  $$$name: $tpe").mkString
+    val optionalFields =
+      optional.map((name, _) => s",\n    $name: $$$name").mkString
     s"""mutation CreateIndexUpload(
        |  $$org: String!,
        |  $$name: String!,
@@ -188,7 +204,7 @@ object UploadClient {
        |  $$ref: String!,
        |  $$sizeBytes: Long!,
        |  $$toolName: String!,
-       |  $$gheToken: String$dependenciesVariable
+       |  $$gheToken: String$optionalVariables
        |) {
        |  createIndexUpload(input: {
        |    repo: {
@@ -201,7 +217,7 @@ object UploadClient {
        |    kind: ${kindEnum(kind)},
        |    sizeBytes: $$sizeBytes,
        |    toolName: $$toolName,
-       |    gheToken: $$gheToken$dependenciesField
+       |    gheToken: $$gheToken$optionalFields
        |  }) {
        |    uploadId
        |    presignedPutUrl
@@ -304,11 +320,15 @@ object UploadClient {
           )
         }*)
       )
+      val optional = Json.fromFields(
+        dependencies.map("dependencies" -> _).toList ++
+          request.untrackedPaths.map(paths => "untrackedPaths" -> paths.asJson).toList
+      )
       postGraphQL[CreatedUploadResponse](
         request.endpoint,
         request.bearerToken,
-        createMutation(request.kind, dependencies.isDefined),
-        dependencies.fold(variables)(list => variables.deepMerge(Json.obj("dependencies" -> list))),
+        createMutation(request.kind, dependencies.isDefined, request.untrackedPaths.isDefined),
+        variables.deepMerge(optional),
         "createIndexUpload"
       )
     }

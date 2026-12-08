@@ -128,7 +128,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       kind: String = "BRANCH_HEAD",
       declaredDefaultBranch: String = "main",
       sync: SyncRepositories[IO] = SyncRepositories.disabled,
-      dependencies: Option[String] = None
+      dependencies: Option[String] = None,
+      untrackedPaths: Option[String] = None
   ): IO[(GraphQLResponse[CalibanError], List[(String, String)])] =
     Ref.of[IO, List[(String, String)]](Nil).flatMap { asked =>
       val harness = new ApiHarness(
@@ -138,7 +139,8 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         syncRepositories = sync
       )
       val ghe = gheToken.fold("")(token => s""", gheToken: "$token"""") +
-        dependencies.fold("")(list => s", dependencies: $list")
+        dependencies.fold("")(list => s", dependencies: $list") +
+        untrackedPaths.fold("")(list => s", untrackedPaths: $list")
       val mutation =
         s"""mutation {
            |  createIndexUpload(input: {
@@ -658,6 +660,48 @@ object UploadVisibilitySuite extends SimpleIOSuite {
         Some(true  -> Nil),
         Some(false -> Nil),
         // Refused before anything is written.
+        None
+      )
+    )
+  }
+
+  /** The `untracked_paths` staged for the upload of `commit`, sorted; `None` for no upload. */
+  private def stagedUntracked(commit: Int): IO[Option[Option[List[String]]]] =
+    IO(
+      database.withConnection { connection =>
+        connection
+          .query(
+            s"""SELECT array_to_string(untracked_paths, ' ')
+                  FROM index_upload WHERE commit_sha = '${Rows.sha(commit)}'"""
+          )(r => Option(r.getString(1)).map(_.split(' ').toList.filter(_.nonEmpty).sorted))
+          .headOption
+      }
+    )
+
+  test("an upload's untracked paths are staged with it, and none sent stays apart from empty") {
+    val token = (commit: Int) => bearer(actionsToken("acme/gen", "internal", 952L, commit))
+    for {
+      listed <- create(
+                  token(971),
+                  "acme",
+                  "gen",
+                  commit = 971,
+                  untrackedPaths =
+                    Some("""["target/Gen.java", "target/Gen.java", "b/Other.java"]""")
+                )
+      empty  <- create(token(972), "acme", "gen", commit = 972, untrackedPaths = Some("[]"))
+      none   <- create(token(973), "acme", "gen", commit = 973)
+      bad    <- create(token(974), "acme", "gen", commit = 974, untrackedPaths = Some("""[""]"""))
+      staged <- List(971, 972, 973, 974).traverse(stagedUntracked)
+    } yield expect.all(
+      listed._1.errors.isEmpty,
+      empty._1.errors.isEmpty,
+      none._1.errors.isEmpty,
+      bad._1.errors.nonEmpty,
+      staged == List(
+        Some(Some(List("b/Other.java", "target/Gen.java"))),
+        Some(Some(Nil)),
+        Some(None),
         None
       )
     )

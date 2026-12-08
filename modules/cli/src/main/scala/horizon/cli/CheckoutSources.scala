@@ -121,6 +121,8 @@ object CheckoutSources {
       // Without a project root there is nothing the index's paths are relative to, so no
       // other file could be named consistently with them.
       override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
+
+      override def untracked(indexed: Set[String]): IO[Option[Set[String]]] = IO.none
     }
 
   private final case class Checkout(
@@ -132,6 +134,10 @@ object CheckoutSources {
 
     override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] =
       commit.fold(Stream.empty)(TrackedFiles.of(root, base, _, indexed))
+
+    /** A plain directory ([[directory]]) has no commit, and so no word on what is tracked. */
+    override def untracked(indexed: Set[String]): IO[Option[Set[String]]] =
+      commit.flatTraverse(TrackedFiles.untracked(root, base, _, indexed))
 
     override def read(relativePath: String): IO[SourceLookup] =
       parsePath(relativePath) match {

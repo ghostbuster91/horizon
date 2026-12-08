@@ -84,6 +84,38 @@ object TrackedFiles {
     }
   }
 
+  /** The paths of `indexed` that are no file of `commit` under `base` (ADR 0046): what the
+    * build wrote rather than what was committed, so no code host shows them. Normalized as
+    * [[ScipDocument.normalizePath]] does, which is how `document.relative_path` names them.
+    *
+    * A tracked symlink or submodule entry is not a file of the commit either ([[fileAt]]),
+    * and a code host shows neither one's target at that path, so it counts as untracked.
+    *
+    * `None` when `root` is in no git checkout or `commit` is not in it: [[of]] has already
+    * said so on stderr, and nothing is known. Only names are read, never a blob.
+    */
+  def untracked(
+      root: Path,
+      base: Path,
+      commit: String,
+      indexed: Set[String]
+  ): IO[Option[Set[String]]] = {
+    val named = indexed.map(ScipDocument.normalizePath)
+    open(root).use {
+      case None       => IO.none
+      case Some(repo) =>
+        treeOf(repo, commit).flatMap(_.traverse { (workTree, tree) =>
+          entries(repo, tree)
+            .map((_, entry) => relativeTo(root, base, workTree / entry.path))
+            .unNone
+            .filter(named.contains)
+            .compile
+            .to(Set)
+            .map(named -- _)
+        })
+    }
+  }
+
   /** A regular or executable file of the commit's tree, as git names it. */
   private final case class Entry(path: String, blob: ObjectId)
 

@@ -65,6 +65,8 @@ final case class GcReport(
     uploadsAbandoned: Int,
     /** Staged dependency lists dropped (ADR 0036): one per upload, not per row. */
     dependencyListsDropped: Int,
+    /** Staged lists of untracked paths cleared (ADR 0046), one per upload. */
+    untrackedListsDropped: Int = 0,
     oauthAttemptsDeleted: Int,
     sessionsDeleted: Int
 ) {
@@ -117,6 +119,7 @@ object SnapshotGc {
         searchTextsPruned <- pruneReleaseOnlySearchTexts(0)
         uploadsAbandoned  <- abandonExpiredUploads
         listsDropped      <- dropFinishedDependencyLists
+        untrackedDropped  <- dropFinishedUntrackedLists
         oauthDeleted      <- pruneExpiredOAuthAttempts
         sessionsDeleted   <- pruneExpiredSessions
       } yield GcReport(
@@ -129,6 +132,7 @@ object SnapshotGc {
         searchTextsPruned = searchTextsPruned,
         uploadsAbandoned = uploadsAbandoned,
         dependencyListsDropped = listsDropped,
+        untrackedListsDropped = untrackedDropped,
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
       )
@@ -264,6 +268,15 @@ object SnapshotGc {
       */
     private def dropFinishedDependencyLists: IO[Int] =
       sessions.use(_.execute(SnapshotGcStatements.dropFinishedDependencyLists).map(_.size))
+
+    /** The same rule for the untracked paths an upload staged (ADR 0046). */
+    private def dropFinishedUntrackedLists: IO[Int] =
+      sessions.use { session =>
+        session.execute(SnapshotGcStatements.dropFinishedUntrackedLists).map {
+          case Completion.Update(count) => count
+          case _                        => 0
+        }
+      }
 
     private def pruneExpiredOAuthAttempts: IO[Int] =
       sessions.use { session =>
@@ -471,6 +484,15 @@ private object SnapshotGcStatements {
          RETURNING d.upload_id
           )
           SELECT DISTINCT upload_id FROM dropped""".query(Codecs.uploadId)
+
+  /** Null again is "not known", which nobody asks once the job is finished. */
+  val dropFinishedUntrackedLists: Command[Void] =
+    sql"""UPDATE index_upload iu
+             SET untracked_paths = NULL
+           WHERE iu.untracked_paths IS NOT NULL
+             AND (iu.state = 'abandoned'
+                  OR EXISTS (SELECT 1 FROM ingest_job j
+                              WHERE j.upload_id = iu.id AND j.status IN ('ready', 'failed')))""".command
 
   val pruneExpiredOAuthAttempts: Command[Void] =
     sql"""DELETE FROM oauth_attempt

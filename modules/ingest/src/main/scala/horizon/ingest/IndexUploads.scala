@@ -39,6 +39,9 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     * `dependencies` is the build's resolved dependency list (ADR 0036), `None` when the
     * upload sent none. It is staged in the transaction that creates the upload row, so a
     * worker finds a list whole or not at all.
+    *
+    * `untrackedPaths` is the indexed files git does not track at the commit (ADR 0046),
+    * `None` when not known; staged on the row itself, for the same reason.
     */
   def create(
       repo: RepoCoordinates,
@@ -49,7 +52,8 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
       sizeBytes: Long,
       ttl: FiniteDuration,
       fromProtectedRef: Boolean = false,
-      dependencies: Option[Vector[ResolvedDependency]] = None
+      dependencies: Option[Vector[ResolvedDependency]] = None,
+      untrackedPaths: Option[Vector[String]] = None
   ): IO[CreatedUpload] =
     for {
       id       <- IO(UploadId(UUID.randomUUID()))
@@ -77,7 +81,8 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
                             UploadState.AwaitingUpload,
                             presigned.expiresAt,
                             fromProtectedRef,
-                            dependencies.isDefined
+                            dependencies.isDefined,
+                            untrackedPaths.map(paths => Arr.fromFoldable(paths.distinct))
                           )
                         )
                    _ <- dependencies.map(ResolvedDependency.merge).filter(_.nonEmpty).traverse_ {
@@ -110,6 +115,15 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     */
   def dependencies(id: UploadId): IO[Vector[ResolvedDependency]] =
     sessions.use(_.execute(IndexUploadsStatements.dependencies)(id)).map(_.toVector)
+
+  /** The indexed paths `create` staged as untracked (ADR 0046); `None` when the upload did
+    * not know. Read apart from [[load]], which every finalize also runs, because the list
+    * can be long and only the worker needs it.
+    */
+  def untrackedPaths(id: UploadId): IO[Option[Vector[String]]] =
+    sessions
+      .use(_.unique(IndexUploadsStatements.untrackedPaths)(id))
+      .map(_.map(_.flattenTo(Vector)))
 
   /** Nullable variant for callers handling untrusted client-supplied upload ids. */
   def loadOption(id: UploadId): IO[Option[UploadRow]] =
@@ -258,17 +272,18 @@ private object IndexUploadsStatements {
         UploadState,
         Instant,
         Boolean,
-        Boolean
+        Boolean,
+        Option[Arr[String]]
     )
 
   private val insertEncoder: Encoder[InsertRow] =
     Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
-      Codecs.uploadState *: Codecs.instant *: bool *: bool
+      Codecs.uploadState *: Codecs.instant *: bool *: bool *: _text.opt
 
   val insert: Command[InsertRow] =
     sql"""INSERT INTO index_upload
             (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at,
-             from_protected_ref, has_dependency_list)
+             from_protected_ref, has_dependency_list, untracked_paths)
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
@@ -323,6 +338,10 @@ private object IndexUploadsStatements {
            WHERE upload_id = ${Codecs.uploadId}"""
       .query(text *: text *: Codecs.dependencyScope.opt)
       .map { case (name, version, scope) => ResolvedDependency(name, version, scope) }
+
+  val untrackedPaths: Query[UploadId, Option[Arr[String]]] =
+    sql"""SELECT untracked_paths FROM index_upload
+           WHERE id = ${Codecs.uploadId}""".query(_text.opt)
 
   private val statusDecoder: Decoder[UploadStatusRow] =
     (Codecs.uploadState *: text *: int8 *: bool).map {

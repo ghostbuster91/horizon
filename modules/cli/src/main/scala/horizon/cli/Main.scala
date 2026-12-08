@@ -88,7 +88,7 @@ object Main
                  )
         dependencies <- DependencyLists.read(options.dependencyPaths, root)
         _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
-        job          <- uploadable(options, root, commitSha).use { indexPath =>
+        job          <- uploadable(options, root, commitSha).use { (indexPath, untracked) =>
                  IndexTool.declared(indexPath, options.toolName).flatMap { tool =>
                    uploader.upload(
                      UploadRequest(
@@ -103,7 +103,8 @@ object Main
                        kind = options.kind,
                        toolName = tool,
                        gheToken = options.gheToken,
-                       dependencies = dependencies.map(_.dependencies)
+                       dependencies = dependencies.map(_.dependencies),
+                       untrackedPaths = untracked
                      )
                    )
                  }
@@ -179,16 +180,23 @@ object Main
   /** The index to send: filled in from the checkout (ADR 0014), with the commit's other
     * tracked files added (ADR 0033), unless `--no-fill-text`. The report goes to stderr,
     * where CI logs keep it next to the upload's own output.
+    *
+    * Next to it, the indexed files git does not track (ADR 0046), which the fill asks git
+    * for: `None` without a fill, which is "not known", not "none".
     */
-  private def uploadable(options: UploadOptions, root: Path, commit: String): Resource[IO, Path] =
-    if !options.fillText then Resource.pure(options.indexPath)
+  private def uploadable(
+      options: UploadOptions,
+      root: Path,
+      commit: String
+  ): Resource[IO, (Path, Option[Vector[String]])] =
+    if !options.fillText then Resource.pure((options.indexPath, None))
     else
       for {
         sources        <- Resource.eval(CheckoutSources.instance(root, commit))
         filled         <- IndexFill.filled(options.indexPath, sources)
         (path, summary) = filled
         _              <- Resource.eval(IndexFill.describe(summary).traverse_(Console[IO].errorln(_)))
-      } yield path
+      } yield (path, summary.untracked)
 
   private def resolveUploadToken(
       explicit: Option[String],

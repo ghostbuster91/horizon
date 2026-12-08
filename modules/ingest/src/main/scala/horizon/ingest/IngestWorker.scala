@@ -10,7 +10,7 @@ import skunk.*
 
 import horizon.db.IngestJobId
 import horizon.objects.{ObjectStore, ObjectStoreError, ObjectStoreException}
-import horizon.scip.index.{ScipIndexException, ScipIndexReader}
+import horizon.scip.index.{ScipDocument, ScipIndexException, ScipIndexReader}
 import horizon.telemetry.Correlation.Fields
 import horizon.telemetry.{Log, LogContext}
 
@@ -291,14 +291,19 @@ object IngestWorker {
         if upload.hasDependencyList then
           IndexUploads.instance(sessions, objects).dependencies(claimed.uploadId).map(Some(_))
         else IO.none
+      val untracked = IndexUploads
+        .instance(sessions, objects)
+        .untrackedPaths(claimed.uploadId)
+        .map(_.map(_.iterator.map(ScipDocument.normalizePath).toSet))
       toInputStreamResource(objects.read(objects.uriOf(upload.objectKey))).use { in =>
         for {
-          listed <- dependencies
-          source <- ScipIndexReader.open(in)
-          _      <- IO.raiseWhen(source.metadata.tool.name != upload.toolName)(
+          listed    <- dependencies
+          untracked <- untracked
+          source    <- ScipIndexReader.open(in)
+          _         <- IO.raiseWhen(source.metadata.tool.name != upload.toolName)(
                  ToolMismatch(upload.toolName, source.metadata.tool.name)
                )
-          request =
+          request    =
             SnapshotRequest(
               upload.repo,
               upload.commitSha,
@@ -306,7 +311,8 @@ object IngestWorker {
               upload.kind,
               source.metadata,
               upload.fromProtectedRef,
-              listed
+              listed,
+              untracked
             )
           summary <- ingest.run(
                        request,

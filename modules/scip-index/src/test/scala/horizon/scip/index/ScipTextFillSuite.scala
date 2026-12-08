@@ -127,6 +127,7 @@ object ScipTextFillSuite extends SimpleIOSuite {
             UnindexedFile.Skipped("logo.png", "binary"),
             UnindexedFile.Text("build.sbt", "lazy val root = project\n")
           )
+        override def untracked(named: Set[String]): IO[Option[Set[String]]] = IO.none
       }
       val out = ByteArrayOutputStream()
       for {
@@ -149,6 +150,28 @@ object ScipTextFillSuite extends SimpleIOSuite {
           expect(!byPath.contains("logo.png"))
       }
     }
+  }
+
+  test("the indexed files git does not track are reported, sorted, and only when known") {
+    val generated                                             = fixtureTexts.keys.toVector.sorted.take(2)
+    def sources(answer: Option[Set[String]]): SourceTexts[IO] =
+      new SourceTexts[IO] {
+        override def read(relativePath: String): IO[SourceLookup]             = IO.pure(SourceLookup.Missing)
+        override def unindexed(named: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
+        override def untracked(named: Set[String]): IO[Option[Set[String]]]   =
+          IO.pure(answer.map(_.intersect(named)))
+      }
+    def untrackedOf(answer: Option[Set[String]]): IO[Option[Vector[String]]] =
+      ScipTextFill
+        .fill(ByteArrayInputStream(fixture), ByteArrayOutputStream())(_ => IO.pure(sources(answer)))
+        .map(_.untracked)
+    for {
+      known   <- untrackedOf(Some(generated.reverse.toSet))
+      none    <- untrackedOf(Some(Set.empty))
+      unknown <- untrackedOf(None)
+    } yield expect.same(Some(generated), known) and
+      expect.same(Some(Vector.empty[String]), none) and
+      expect.same(None, unknown)
   }
 
   test("the sources are built from the index's own metadata") {
@@ -239,6 +262,7 @@ object ScipTextFillSuite extends SimpleIOSuite {
     new SourceTexts[IO] {
       override def read(relativePath: String): IO[SourceLookup]             = IO.pure(find(relativePath))
       override def unindexed(named: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
+      override def untracked(named: Set[String]): IO[Option[Set[String]]]   = IO.none
     }
 
   private def metadataOf(projectRoot: String): wire.Metadata =

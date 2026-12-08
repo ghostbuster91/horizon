@@ -206,7 +206,9 @@ snapshot(id, repo_id, commit_sha, ref, kind, tool_name, tool_version, project_ro
     -- from_protected_ref: GHE's word for the upload; decides what may replace it (ADR 0026)
 
 document(id, snapshot_id, relative_path, language, git_blob_sha, line_count,
-         occurrence_blob_uri, UNIQUE(snapshot_id, relative_path))
+         occurrence_blob_uri, tracked, UNIQUE(snapshot_id, relative_path))
+    -- tracked: git tracks the file at the commit; false for a generated source,
+    --          null when the upload did not say (ADR 0046)
 
 symbol(id, symbol_hash UNIQUE, symbol_text, symbol_key,
        pkg_name, pkg_version, descriptors,
@@ -225,6 +227,7 @@ package_provided_by(package_id, snapshot_id)
 package_consumed_by(package_id, snapshot_id)
 snapshot_dependency(snapshot_id, package_id, scope)  -- the build's resolved dependencies (ADR 0036)
 index_upload_dependency(upload_id, name, version, scope)  -- staged until the worker records it
+index_upload.untracked_paths text[]  -- staged likewise, for document.tracked (ADR 0046)
 
 snapshot_warning(id, snapshot_id, kind, detail)
 rejected_range(id, snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
@@ -561,6 +564,7 @@ type Snapshot {
 type Document {
   path: String!   language: String
   text: String!                                   # uploaded with the index (ADR 0014)
+  tracked: Boolean    # false: the build wrote it, no code host has it; null: unknown (ADR 0046)
   # viewport-scoped; in a document without a blob (a `release`), its definitions
   occurrences(startLine: Int, endLine: Int): [Occurrence!]!
 
@@ -636,7 +640,8 @@ mutation createIndexUpload(
            kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives the storage profile (§3)
            sizeBytes: Int!, toolName: String!,
            gheToken: String,       # upload tokens only: GHE says the visibility (ADR 0018)
-           dependencies: [PackageInput!] }  # the build's resolved list (ADR 0036)
+           dependencies: [PackageInput!],   # the build's resolved list (ADR 0036)
+           untrackedPaths: [String!] }      # indexed files git does not track (ADR 0046)
 ): IndexUpload!                    # → { uploadId, presignedPutUrl, expiresAt }
 
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!

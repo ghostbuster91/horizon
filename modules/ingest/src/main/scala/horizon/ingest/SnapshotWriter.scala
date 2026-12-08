@@ -192,11 +192,12 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       language: Option[String],
       facts: Option[SourceFacts],
       blobUri: Option[String],
-      source: Option[SourceTextClaim]
+      source: Option[SourceTextClaim],
+      tracked: Option[Boolean]
   ): IO[DocumentId] =
     one(
       SnapshotWriterStatements.insertDocument,
-      DocumentRow(snapshot, path, language, facts, blobUri, source)
+      DocumentRow(snapshot, path, language, facts, blobUri, source, tracked)
     )
 
   /** The `source_text` row for `repo`'s text with this git blob id (ADR 0033), created if
@@ -415,7 +416,9 @@ final case class DocumentRow(
     language: Option[String],
     facts: Option[SourceFacts],
     blobUri: Option[String],
-    source: Option[SourceTextClaim]
+    source: Option[SourceTextClaim],
+    /** Whether git tracks the file at the commit (ADR 0046); `None` when not known. */
+    tracked: Option[Boolean]
 )
 
 /** A `source_text` row as [[SnapshotWriter.claimSourceText]] left it: `stored` says whether
@@ -531,7 +534,7 @@ private object SnapshotWriterStatements {
 
   private val documentEncoder: Encoder[DocumentRow] =
     (Codecs.snapshotId *: text *: text.opt *: text.opt *: int4.opt *: text.opt *: text.opt *:
-      Codecs.sourceTextId.opt)
+      Codecs.sourceTextId.opt *: bool.opt)
       .contramap { row =>
         (
           row.snapshot,
@@ -541,14 +544,15 @@ private object SnapshotWriterStatements {
           row.facts.map(_.lineCount),
           row.blobUri,
           row.source.map(_.uri),
-          row.source.map(_.id)
+          row.source.map(_.id),
+          row.tracked
         )
       }
 
   val insertDocument: Query[DocumentRow, DocumentId] =
     sql"""INSERT INTO document
             (snapshot_id, relative_path, language, git_blob_sha, line_count,
-             occurrence_blob_uri, source_uri, source_text_id)
+             occurrence_blob_uri, source_uri, source_text_id, tracked)
           VALUES ($documentEncoder)
           RETURNING id""".query(Codecs.documentId)
 

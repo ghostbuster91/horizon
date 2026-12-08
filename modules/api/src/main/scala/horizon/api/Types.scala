@@ -292,7 +292,12 @@ final case class CreateIndexUploadInput(
     /** The build's resolved dependencies (ADR 0036), transitive ones included. Omitted,
       * the snapshot has no list, which is not the same as an empty one.
       */
-    dependencies: Option[List[PackageInput]] = None
+    dependencies: Option[List[PackageInput]] = None,
+    /** The indexed files git does not track at the commit, as the index names them: the
+      * build wrote them, so no code host has a page for them (ADR 0046). Omitted, which
+      * files are tracked is not known; an empty list says every one is.
+      */
+    untrackedPaths: Option[List[String]] = None
 )
 
 /** A package as `Package` names it: `maven/<group>/<artifact>` and a version. */

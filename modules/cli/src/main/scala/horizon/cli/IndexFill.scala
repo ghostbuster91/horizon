@@ -29,6 +29,8 @@ object IndexFill {
     * could not be filled, so that a misconfigured step names its own problem, then one line
     * for the tracked files the index did not name (ADR 0033). Those skipped are counted, not
     * listed: images and fonts are skipped as a matter of course, and would drown the rest.
+    * Last, when git could be asked, one line for the indexed files it does not track (ADR
+    * 0046).
     */
   def describe(summary: FillSummary): List[String] = {
     val totals =
@@ -40,7 +42,12 @@ object IndexFill {
     val unindexed =
       s"Tracked files the index does not name: ${summary.unindexed} added, " +
         s"${summary.skipped.size} skipped (binary, empty or over the size limit)."
-    (totals :: (missing ++ refused).toList) :+ unindexed
+    // Counted, not listed: a build with code generation writes hundreds of them.
+    val untracked = summary.untracked.map(paths =>
+      s"Indexed files git does not track at the commit (generated sources, mostly): " +
+        s"${paths.size}. They open in Horizon, not on the code host."
+    )
+    (totals :: (missing ++ refused).toList) ++ (unindexed :: untracked.toList)
   }
 
   private def requireIndex(index: Path): IO[Unit] =

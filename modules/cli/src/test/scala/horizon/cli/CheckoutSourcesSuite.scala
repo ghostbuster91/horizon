@@ -374,6 +374,77 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test("the indexed paths git does not track are the generated ones, a link's and a submodule's") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes),
+                      ("bin/Run.java", FileMode.EXECUTABLE_FILE, "class Run {}\n".getBytes),
+                      ("Link.java", FileMode.SYMLINK, "src/A.java".getBytes)
+                    ),
+                    submodule = Some("vendor/lib")
+                  )
+        untracked <- TrackedFiles.untracked(
+                       root,
+                       root,
+                       commit,
+                       Set(
+                         "./src//A.java",
+                         "bin\\Run.java",
+                         "target/src_managed/Gen.java",
+                         "Link.java",
+                         "vendor/lib/B.java"
+                       )
+                     )
+        none <- TrackedFiles.untracked(root, root, commit, Set("src/A.java"))
+      } yield expect.same(
+        Some(Set("target/src_managed/Gen.java", "Link.java", "vendor/lib/B.java")),
+        untracked
+      ) and expect.same(Some(Set.empty[String]), none)
+    }
+  }
+
+  test("the indexed paths are relative to the project root") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(("module/src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes))
+                  )
+        untracked <- TrackedFiles.untracked(
+                       root,
+                       root / "module",
+                       commit,
+                       Set("src/A.java", "module/src/A.java")
+                     )
+      } yield expect.same(Some(Set("module/src/A.java")), untracked)
+    }
+  }
+
+  test("outside a git checkout or without the commit, what is tracked is not known") {
+    checkout.use { case (repo, _) =>
+      gitCheckout.use { case (dir, git) =>
+        for {
+          _       <- commitFiles(git, List(("A.java", FileMode.REGULAR_FILE, "x\n".getBytes)))
+          root    <- Files[IO].realPath(dir)
+          notGit  <- TrackedFiles.untracked(repo, repo, noCommit, Set("A.java"))
+          unknown <- TrackedFiles.untracked(root, root, noCommit, Set("A.java"))
+          plain   <- CheckoutSources
+                     .directory(root)
+                     .flatMap(sources =>
+                       sources(ScipMetadata(root.toNioPath.toUri.toString, ToolInfo("t", "1")))
+                         .flatMap(_.untracked(Set("A.java")))
+                     )
+        } yield expect.same(None, notGit) and expect.same(None, unknown) and
+          expect.same(None, plain)
+      }
+    }
+  }
+
   test("a blob missing from a partial clone is skipped rather than failing the upload") {
     gitCheckout.use { case (dir, git) =>
       for {
@@ -446,7 +517,8 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
             "README.md"                   -> "# widgets\n"
           ),
           texts
-        ) and expect.same(2, summary.filled) and expect.same(1, summary.unindexed)
+        ) and expect.same(2, summary.filled) and expect.same(1, summary.unindexed) and
+          expect.same(Some(Vector("target/src_managed/Gen.java")), summary.untracked)
       }
     }
   }

@@ -80,8 +80,11 @@ object ScipTextFill {
             state match {
               case FillState.Start                            => fail(ScipIndexError.EmptyIndex)
               case FillState.Filling(texts, summary, indexed) =>
-                appendUnindexed(texts, indexed, summary, frames)
-                  .flatTap(_ => IO.blocking(sink.flush()))
+                for {
+                  appended  <- appendUnindexed(texts, indexed, summary, frames)
+                  _         <- IO.blocking(sink.flush())
+                  untracked <- texts.untracked(indexed)
+                } yield appended.copy(untracked = untracked.map(_.toVector.sorted))
             }
           case RawFrame.Metadata(bytes) =>
             state match {
@@ -181,6 +184,15 @@ trait SourceTexts[F[_]] {
     * index named, verbatim.
     */
   def unindexed(indexed: Set[String]): Stream[F, UnindexedFile]
+
+  /** The paths of `indexed` that git does not track at the commit (ADR 0046): the files the
+    * build wrote, generated sources above all, which no code host has a page for. Each is
+    * normalized as `document.relative_path` is ([[ScipDocument.normalizePath]]).
+    *
+    * `None` when nothing can be said, there being no commit to ask: never an empty set,
+    * which says that every indexed file is tracked.
+    */
+  def untracked(indexed: Set[String]): F[Option[Set[String]]]
 }
 
 /** A file [[SourceTexts.unindexed]] found that the index does not name. */
@@ -217,7 +229,8 @@ enum FillOutcome {
 /** The totals of one fill. The paths are kept so that the CLI can name what is missing.
   *
   * `unindexed` counts the files appended because the index did not name them (ADR 0033);
-  * `skipped` keeps the ones that were not, with why.
+  * `skipped` keeps the ones that were not, with why. `untracked` is what
+  * [[SourceTexts.untracked]] said of the indexed files, sorted (ADR 0046).
   */
 final case class FillSummary(
     filled: Int,
@@ -225,7 +238,8 @@ final case class FillSummary(
     missing: Vector[String],
     refused: Vector[(String, String)],
     unindexed: Int,
-    skipped: Vector[(String, String)]
+    skipped: Vector[(String, String)],
+    untracked: Option[Vector[String]] = None
 ) {
 
   /** The documents the index itself had. */

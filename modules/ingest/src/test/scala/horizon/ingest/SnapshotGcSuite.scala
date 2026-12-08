@@ -579,6 +579,51 @@ object SnapshotGcSuite extends SimpleIOSuite {
     } yield expect.all(report.dependencyListsDropped == 1, left == List(ids._2))
   }
 
+  test("GC clears staged untracked paths once the job is finished, and keeps a queued one's") {
+    val repo = RepoCoordinates("acme", "generated", "main", Visibility.Internal)
+    for {
+      harness <- IngestHarness.create("gc_untracked_paths")
+      ids     <- Sessions.single(harness.database.config).use { session =>
+               val uploads            = IndexUploads.sql(session, harness.objects)
+               def created(sha: Char) =
+                 uploads.create(
+                   repo,
+                   sha.toString * 40,
+                   "refs/heads/main",
+                   SnapshotKind.BranchHead,
+                   "scip-java",
+                   10,
+                   15.minutes,
+                   untrackedPaths = Some(Vector("target/Gen.java"))
+                 )
+               for {
+                 done   <- created('a')
+                 queued <- created('b')
+                 _      <- List(done, queued).traverse_(upload =>
+                        harness.objects.put(
+                          ObjectKeys.rawUpload(RawUploadRetention.Expiring, upload.id.value),
+                          scodec.bits.ByteVector.fill(10)(1)
+                        ) *> uploads.finalize(upload.id)
+                      )
+                 _ <-
+                   session.execute(
+                     sql"UPDATE ingest_job SET status = 'ready' WHERE upload_id = ${Codecs.uploadId}".command
+                   )(done.id)
+               } yield (done.id, queued.id)
+             }
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc.instance(sessions, harness.objects).runOnce
+                }
+      left <- Sessions.pooled(harness.database.config).use { sessions =>
+                val uploads = IndexUploads.instance(sessions, harness.objects)
+                (uploads.untrackedPaths(ids._1), uploads.untrackedPaths(ids._2)).tupled
+              }
+    } yield expect.all(
+      report.untrackedListsDropped == 1,
+      left == (None, Some(Vector("target/Gen.java")))
+    )
+  }
+
   test("GC prunes search rows for release-only source_texts while preserving the release's text") {
     val doc = ScipDocument(
       relativePath = "config/app.conf",

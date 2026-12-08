@@ -350,7 +350,10 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    checkout (`ScipTextFill`, `CheckoutSources`), and appended every other file git tracks
    at the commit as a text-only document (`TrackedFiles`, read from git's objects, not
    the disk; ADR 0033). Ingest stores a text only if the repository doesn't already have
-   it. Horizon never clones a repository (ADR 0014).
+   it. Horizon never clones a repository (ADR 0014). The CLI also sends the indexed paths
+   git does not track (`untrackedPaths`, `TrackedFiles.untracked`), generated sources
+   mostly, which ingest records as `document.tracked = false` (ADR 0046): no code host
+   has a page for them. Null is "not known", never "tracked".
 5. `SnapshotIngest` writes one document per transaction (never one long transaction for
    the whole snapshot), then does the **atomic visibility flip**: every read filters
    `snapshot.status = 'ready'`, so ingest can write freely and flip status in one final

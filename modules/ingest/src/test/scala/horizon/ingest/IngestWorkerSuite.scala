@@ -16,7 +16,7 @@ import weaver.SimpleIOSuite
 
 import horizon.db.*
 import horizon.objects.{ObjectKeys, ObjectStore, RawUploadRetention}
-import horizon.scip.index.Fixtures
+import horizon.scip.index.{Fixtures, ScipIndexReader}
 import horizon.telemetry.LogContext
 
 /** End to end: a worker claiming a real job, over a real database, with the real
@@ -107,6 +107,34 @@ object IngestWorkerSuite extends SimpleIOSuite {
               )
       // The scope travels through staging: one of the two had one.
     } yield expect.same(List((commitSha, true, 2, 1), ("2" * 40, false, 0, 0)), rows)
+  }
+
+  test(
+    "the untracked paths an upload sent mark its documents, and none sent is unknown (ADR 0046)"
+  ) {
+    for {
+      harness   <- IngestHarness.create("worker_untracked")
+      generated <- ScipIndexReader
+                     .readAll(java.io.ByteArrayInputStream(rawIndex.toArray))
+                     .map(_.documents.map(_.relativePath).min)
+      // As the index names it, not as `document` does: ingest normalizes both alike.
+      _    <- enqueue(harness, commitSha, untrackedPaths = Some(Vector(s"./$generated")))
+      _    <- enqueue(harness, "2" * 40)
+      _    <- run(harness)
+      _    <- run(harness)
+      rows <- harness.query(
+                sql"""SELECT s.commit_sha, d.tracked, count(*)::int
+                        FROM document d JOIN snapshot s ON s.id = d.snapshot_id
+                       GROUP BY s.commit_sha, d.tracked
+                       ORDER BY s.commit_sha, d.tracked""".query(text *: bool.opt *: int4)
+              )
+      untracked <- harness.query(
+                     sql"SELECT relative_path FROM document WHERE tracked = false".query(text)
+                   )
+    } yield expect.same(
+      List((commitSha, Some(false), 1), (commitSha, Some(true), 25), ("2" * 40, None, 26)),
+      rows
+    ) and expect.same(List(generated), untracked)
   }
 
   test("runOnce on an empty queue does nothing") {
@@ -412,7 +440,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
       bytes: ByteVector = rawIndex,
       fromProtectedRef: Boolean = false,
       dependencies: Option[Vector[ResolvedDependency]] = None,
-      tool: String = "scip-java"
+      tool: String = "scip-java",
+      untrackedPaths: Option[Vector[String]] = None
   ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
@@ -426,7 +455,8 @@ object IngestWorkerSuite extends SimpleIOSuite {
                      bytes.size,
                      15.minutes,
                      fromProtectedRef,
-                     dependencies
+                     dependencies,
+                     untrackedPaths
                    )
         key = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
         _  <- harness.objects.put(key, bytes)

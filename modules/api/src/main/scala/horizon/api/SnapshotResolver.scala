@@ -83,7 +83,8 @@ object SnapshotResolver {
       relativePath = document.relativePath,
       language = document.language,
       occurrenceBlobUri = document.occurrenceBlobUri,
-      sourceUri = document.sourceUri
+      sourceUri = document.sourceUri,
+      tracked = document.tracked
     )
 
   private def documentQuery(
@@ -239,23 +240,24 @@ object SnapshotResolver {
       relativePath: String,
       language: Option[String],
       occurrenceBlobUri: Option[String],
-      sourceUri: Option[String]
+      sourceUri: Option[String],
+      tracked: Option[Boolean]
   )
 
   private object Statements {
     private val documentRowDecoder: skunk.Decoder[DocumentRow] =
-      (Codecs.documentId *: text *: text.opt *: text.opt *: text.opt).map {
-        case (id, path, language, blobUri, sourceUri) =>
-          DocumentRow(id, path, language, blobUri, sourceUri)
+      (Codecs.documentId *: text *: text.opt *: text.opt *: text.opt *: bool.opt).map {
+        case (id, path, language, blobUri, sourceUri, tracked) =>
+          DocumentRow(id, path, language, blobUri, sourceUri, tracked)
       }
 
     val documentByPath: skunk.Query[(SnapshotId, String), DocumentRow] =
-      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri
+      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri, tracked
               FROM document WHERE snapshot_id = ${Codecs.snapshotId} AND relative_path = $text"""
         .query(documentRowDecoder)
 
     def documentsByPaths(size: Int): skunk.Query[(SnapshotId, List[String]), DocumentRow] =
-      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri
+      sql"""SELECT id, relative_path, language, occurrence_blob_uri, source_uri, tracked
               FROM document WHERE snapshot_id = ${Codecs.snapshotId}
                AND relative_path IN (${text.list(size)})"""
         .query(documentRowDecoder)

@@ -39,6 +39,10 @@ final case class RepoCoordinates(
   * 0036). `None` is an upload that sent none, which is not the same as an empty list: a
   * query over dependencies reports the first as unknown and the second as depending on
   * nothing.
+  *
+  * `untrackedPaths` is the indexed files git does not track at the commit, normalized as
+  * `document.relative_path` is (ADR 0046). `None` is not known, and leaves every document's
+  * `tracked` null; otherwise a document is tracked unless it is named here.
   */
 final case class SnapshotRequest(
     repo: RepoCoordinates,
@@ -47,8 +51,12 @@ final case class SnapshotRequest(
     kind: SnapshotKind,
     metadata: ScipMetadata,
     fromProtectedRef: Boolean = false,
-    dependencies: Option[Vector[ResolvedDependency]] = None
+    dependencies: Option[Vector[ResolvedDependency]] = None,
+    untrackedPaths: Option[Set[String]] = None
 ) {
+
+  /** What `document.tracked` says of the file at `path`, a normalized path (ADR 0046). */
+  def tracked(path: String): Option[Boolean] = untrackedPaths.map(!_.contains(path))
 
   /** A tag's upload: how a release is cut, whether or not GHE protects the tag. */
   def fromTag: Boolean = ref.startsWith("refs/tags/")

@@ -135,7 +135,8 @@ object IngestResolver {
                      _.map(d =>
                        ResolvedDependency(d.name, d.version, d.scope.map(Mappings.dependencyScope))
                      ).toVector
-                   )
+                   ),
+                   untrackedPaths = input.untrackedPaths.map(_.toVector)
                  )
     } yield IndexUpload(
       created.id.value.toString,
@@ -150,6 +151,9 @@ object IngestResolver {
     * keeps one request from staging an unbounded list.
     */
   val MaxDependencies: Int = 50_000
+
+  /** Far past the generated sources of any one build, and a bound on one request's list. */
+  val MaxUntrackedPaths: Int = 200_000
 
   /** A name or version that could never be a `package` row's: empty, the `.` sentinel
     * (notes §8), overlong, or carrying control characters.
@@ -174,6 +178,16 @@ object IngestResolver {
                    IO.raiseError(
                      GraphQLError(s"invalid dependency: ${d.name.take(80)} ${d.version.take(40)}")
                    )
+                 )
+           }
+      _ <- input.untrackedPaths.traverse_ { paths =>
+             IO.raiseWhen(paths.size > MaxUntrackedPaths)(
+               GraphQLError(s"untrackedPaths lists more than $MaxUntrackedPaths paths")
+             ) *>
+               paths
+                 .find(path => path.isEmpty || path.length > 4096 || path.exists(_.isControl))
+                 .traverse_(path =>
+                   IO.raiseError(GraphQLError(s"invalid untracked path: ${path.take(80)}"))
                  )
            }
     } yield ()

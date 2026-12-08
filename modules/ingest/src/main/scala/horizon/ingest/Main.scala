@@ -78,7 +78,8 @@ object Main extends IOApp {
                    IO.whenA(
                      report.totalDroppedSnapshots > 0 || report.sourceTextsDeleted > 0 ||
                        report.searchTextsPruned > 0 || report.uploadsAbandoned > 0 ||
-                       report.dependencyListsDropped > 0 || report.oauthAttemptsDeleted > 0 ||
+                       report.dependencyListsDropped > 0 || report.untrackedListsDropped > 0 ||
+                       report.oauthAttemptsDeleted > 0 ||
                        report.sessionsDeleted > 0
                    ) {
                      logger.info(
@@ -89,6 +90,7 @@ object Main extends IOApp {
                          s"searchTextsPruned=${report.searchTextsPruned} " +
                          s"uploadsAbandoned=${report.uploadsAbandoned} " +
                          s"dependencyListsDropped=${report.dependencyListsDropped} " +
+                         s"untrackedListsDropped=${report.untrackedListsDropped} " +
                          s"oauthDeleted=${report.oauthAttemptsDeleted} sessionsDeleted=${report.sessionsDeleted}"
                      )
                    }
