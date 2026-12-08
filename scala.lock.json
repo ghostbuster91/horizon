@@ -9907,8 +9907,20 @@
             "url": "https://repo1.maven.org/maven2/org/apache/ant/ant/1.10.3/ant-1.10.3.pom"
           },
           {
+            "sha256": "6il9zRFBNui46LYwIw1Sp2wvxp9sXbJdZysYVwAHKLg=",
+            "url": "https://repo1.maven.org/maven2/org/apache/apache/35/apache-35.pom"
+          },
+          {
             "sha256": "cXUu1MJDWh2Dhf4KTTMPOdBO/sifDRul0VmNOfc5ekQ=",
             "url": "https://repo1.maven.org/maven2/org/apache/apache/39/apache-39.pom"
+          },
+          {
+            "sha256": "Tu6ujSDAeKu2SwFewVit04OsWBVxzdxFxo8MmuAjByA=",
+            "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar"
+          },
+          {
+            "sha256": "qiVLNztvbUa8ncqGMxsHKoq4brJeqZIf1Dlhg5LpihY=",
+            "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.pom"
           },
           {
             "sha256": "oq8kfsTbbriUfhjiPgQz5IcafF0KQOH5Lkbt5Urh3v4=",
@@ -9921,6 +9933,10 @@
           {
             "sha256": "MaaNqrtLNhRTeIuQRayHpq6HxwXlePrNmeTZ3bakgek=",
             "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-parent/105/commons-parent-105.pom"
+          },
+          {
+            "sha256": "0Yn/LAAn6Wu2XTHm8iftKvlmFps2rx6XPdW6CJJtx7U=",
+            "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-parent/85/commons-parent-85.pom"
           },
           {
             "sha256": "pAss5thVHluQsb9jcGQwPzKUTWG1KrIBTjhpnfVzlBs=",
@@ -10117,6 +10133,10 @@
           {
             "sha256": "VbOL8aex2OpRjPL0866aqiNuYbvwtr0x/7SXU6BZ3V4=",
             "url": "https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.pom"
+          },
+          {
+            "sha256": "+mhFHqgwVy7UP/5R11tqBfel5mWmAqUfSda+AgY6ZfM=",
+            "url": "https://repo1.maven.org/maven2/org/junit/junit-bom/5.13.1/junit-bom-5.13.1.pom"
           },
           {
             "sha256": "Vwbo8poKB/Vu+76koGcHk0FBlLuNJNgUO6Hnh6LzKFY=",
@@ -10523,48 +10543,24 @@
             "url": "https://repo1.maven.org/maven2/org/scala-sbt/util-interface/1.10.7/util-interface-1.10.7.pom"
           },
           {
-            "sha256": "EmFfgjjiFL7WbLVXZpD3wA0/y5O9LjBWh5YEYmQo+8s=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.15.3/scalacheck_3-1.15.3.jar"
-          },
-          {
             "sha256": "2A2f9i/WVUlEyGq4DOr51fs8g0JG1T0mzxy7vYyFiV4=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.15.3/scalacheck_3-1.15.3.pom"
-          },
-          {
-            "sha256": "o0T8hOyEeLn69VARbfUen/+CJEi/4nmgX+yOFr+rNOM=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.15.4/scalacheck_3-1.15.4.jar"
           },
           {
             "sha256": "PeaWdC2XtTo1v1Ry2/wTR9jAfjm2Ygfh6LTvaOJPZng=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.15.4/scalacheck_3-1.15.4.pom"
           },
           {
-            "sha256": "K0kFyifJ/S6QuEzrKO+1hqheMzLA8gJy9JxnuTMA9xs=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.17.0/scalacheck_3-1.17.0.jar"
-          },
-          {
             "sha256": "qvcJg7oF1zD0T0x++YEmtUP3SSPCJ4xqzeSlkaVpEHc=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.17.0/scalacheck_3-1.17.0.pom"
-          },
-          {
-            "sha256": "CD1TyrD4uXA1EeHe/4pajskEYkmKfeyOEcdzy52qmDo=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.17.1/scalacheck_3-1.17.1.jar"
           },
           {
             "sha256": "NJzTYLHGinq2Ps7O5RFMlp2d8BTJW22mJyzQx32nlho=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.17.1/scalacheck_3-1.17.1.pom"
           },
           {
-            "sha256": "8l2VemYNl15RovkNYzYD9ZvWMsep/Lgdn/rV/9jV9eY=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.18.0/scalacheck_3-1.18.0.jar"
-          },
-          {
             "sha256": "ITRPAkKtR23yRDI1UqzOZKFOxejWMHkN+8BLD/7gDMw=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.18.0/scalacheck_3-1.18.0.pom"
-          },
-          {
-            "sha256": "7jV4ddOVs3MegqUV797wUbo/iYu5CB88RjXan+I1/Mg=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.18.1/scalacheck_3-1.18.1.jar"
           },
           {
             "sha256": "4grxXnL7ljZP8oQUjBSgo/wHOJe6+dkwEz1gGh+20Us=",
@@ -10577,10 +10573,6 @@
           {
             "sha256": "AqXqlrwRhhE60/BNWUwuz7KJEnwT4qEYurzIz3cTdyc=",
             "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.19.0/scalacheck_3-1.19.0.pom"
-          },
-          {
-            "sha256": "D4glkrUbSPBTlU5/xek3fuWi4VzGlVheD3U7JaOiYow=",
-            "url": "https://repo1.maven.org/maven2/org/scalacheck/scalacheck_3/1.20.0/scalacheck_3-1.20.0.jar"
           },
           {
             "sha256": "5kldFslRUbRwJLb3KQI/TqcV4s4DIM3Xlt5BiAR32sw=",
@@ -11323,6 +11315,38 @@
             "url": "https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/9/oss-parent-9.pom"
           },
           {
+            "sha256": "EFBfh3RkoF61lrkfFwjCjy1Q5L9dKWCIFCmpnB26+wA=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-common_3/4.20.9/specs2-common_3-4.20.9.jar"
+          },
+          {
+            "sha256": "g3ExUkHymexWZ+BfSH5c92Ts85R0XO0d87VfhCyRQFc=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-common_3/4.20.9/specs2-common_3-4.20.9.pom"
+          },
+          {
+            "sha256": "90wavqtZZWpW4Ahvi3PV2oLBCeVW1jNri01OBX8A9os=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-core_3/4.20.9/specs2-core_3-4.20.9.jar"
+          },
+          {
+            "sha256": "yzdck08rQKuDIbKnumR60aoVqrJExsSfHS6TAofpbcg=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-core_3/4.20.9/specs2-core_3-4.20.9.pom"
+          },
+          {
+            "sha256": "xrzQmEjXxh+T3R5GxCuZD8NbnMd5KSnS/dXvr74cfpE=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-fp_3/4.20.9/specs2-fp_3-4.20.9.jar"
+          },
+          {
+            "sha256": "ZqqUoHWGSJubj0ixmrhAUtzxyDfvpSfbJr/+wWJkBRw=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-fp_3/4.20.9/specs2-fp_3-4.20.9.pom"
+          },
+          {
+            "sha256": "Vm/bjJTGT2E3ccl9w/49yuMN+8DZeevO+vkRSXIKwjk=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-matcher_3/4.20.9/specs2-matcher_3-4.20.9.jar"
+          },
+          {
+            "sha256": "bSS2I26D3r3zCH2a1dvlHeOb0n/92B1Az59jpxH0Jl4=",
+            "url": "https://repo1.maven.org/maven2/org/specs2/specs2-matcher_3/4.20.9/specs2-matcher_3-4.20.9.pom"
+          },
+          {
             "sha256": "Y3J0iPlxfVfw0KD+5aH8EKK+nPz/LsOnGHZW1mPAd04=",
             "url": "https://repo1.maven.org/maven2/org/testng/testng/7.3.0/testng-7.3.0.jar"
           },
@@ -11407,16 +11431,8 @@
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-core_3/2.9.0/cats-core_3-2.9.0.pom"
           },
           {
-            "sha256": "i4mQTgbpqNYce5gpQv+C17xR4vFd8MKrO9XoLcRZc5E=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-kernel-testkit_3/3.5.4/cats-effect-kernel-testkit_3-3.5.4.jar"
-          },
-          {
             "sha256": "WT5N9DGuHRBfZEe/pj6QeLGaQq2y+xXkC2pIEl+foHE=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-kernel-testkit_3/3.5.4/cats-effect-kernel-testkit_3-3.5.4.pom"
-          },
-          {
-            "sha256": "kB9AiTkDe18m3ojKAnkvho23Hl53U01L6+eYN3R+T4g=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-kernel-testkit_3/3.7.0/cats-effect-kernel-testkit_3-3.7.0.jar"
           },
           {
             "sha256": "NSNhK+6nJAPO789GA2h2MDxnld7o7ihSRQcRsgBL1i4=",
@@ -11487,16 +11503,8 @@
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-std_3/3.7.1/cats-effect-std_3-3.7.1.pom"
           },
           {
-            "sha256": "YLrwr0GgqI/5/vrbeukQneC2u5V6qJfZQfVWgmdJlc4=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-testkit_3/3.5.4/cats-effect-testkit_3-3.5.4.jar"
-          },
-          {
             "sha256": "6iCCO29LK1lpWpQMXd8QMIRH9waIsmN3Xqxa7cFmMtk=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-testkit_3/3.5.4/cats-effect-testkit_3-3.5.4.pom"
-          },
-          {
-            "sha256": "arUF2+fUQuCCzcEXOsWs40oCwZ3TJLD3zqj4phlOl3c=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect-testkit_3/3.7.0/cats-effect-testkit_3-3.7.0.jar"
           },
           {
             "sha256": "W8thGH6L7TIaMhJGDp9abP4sTJApFAm7+V8LtttJQoE=",
@@ -11531,16 +11539,16 @@
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-effect_3/3.7.1/cats-effect_3-3.7.1.pom"
           },
           {
+            "sha256": "cLWq9gln8FHN3rA1jPmSxYEfBri4RTrwKtG8bK00+Xs=",
+            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-free_3/2.12.0/cats-free_3-2.12.0.pom"
+          },
+          {
             "sha256": "UHln0aQA7NXyP/uou9bSgXtKgSmL31esPDScCSqoXH0=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-free_3/2.13.0/cats-free_3-2.13.0.jar"
           },
           {
             "sha256": "xrvV0dB3K2/KYTCA/zUhQ2j8BRZFb/rZbSp/BQA2tcc=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-free_3/2.13.0/cats-free_3-2.13.0.pom"
-          },
-          {
-            "sha256": "atNbrt/PD76QCluwssyOI3BjO1fjunlcPv6pWYi527E=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-free_3/2.9.0/cats-free_3-2.9.0.jar"
           },
           {
             "sha256": "X1Dn/StaHhJut1a3lKdMdDmMQ2CgyuhPmbfy3xjqt7I=",
@@ -11623,6 +11631,10 @@
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-mtl_3/1.3.0/cats-mtl_3-1.3.0.pom"
           },
           {
+            "sha256": "oRhMXItw4bmWqRWzxaM5s4VWPn+kdczJVXsUUlhQFnk=",
+            "url": "https://repo1.maven.org/maven2/org/typelevel/cats-mtl_3/1.5.0/cats-mtl_3-1.5.0.pom"
+          },
+          {
             "sha256": "qmQqaPZDqyvI6i8bNmClaN4KnO9VES6eHUfi2X2XQy8=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-mtl_3/1.6.0/cats-mtl_3-1.6.0.pom"
           },
@@ -11645,10 +11657,6 @@
           {
             "sha256": "a1uIm8eEIensMnJKF3wt/4AF6/6Q/W0fb4xNfeF5vrk=",
             "url": "https://repo1.maven.org/maven2/org/typelevel/cats-parse_3/1.1.0/cats-parse_3-1.1.0.pom"
-          },
-          {
-            "sha256": "Y/1PC8RLD1w7RSeI7ehYnjACiLhQQWJLAv4FL6MQSnk=",
-            "url": "https://repo1.maven.org/maven2/org/typelevel/coop_3/1.2.0/coop_3-1.2.0.jar"
           },
           {
             "sha256": "6qLDx6j8nx0+42dIN7nWd0Ik52VOtyQXssqfOkeaAhc=",

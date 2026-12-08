@@ -1,6 +1,6 @@
 package horizon.api
 
-import cats.effect.IO
+import cats.effect.{Clock, IO}
 
 import horizon.auth.UserId
 
@@ -27,12 +27,15 @@ object AdHocRateLimiter {
     override def allow(userId: UserId): IO[Boolean] = IO.pure(true)
   }
 
-  /** Constructs a thread-safe in-memory token bucket limiter. */
+  /** Constructs a thread-safe in-memory token bucket limiter; `clock` as
+    * [[RateLimiter.instance]] takes it.
+    */
   def instance(
       permitsPerMinute: Int = DefaultPermitsPerMinute,
-      burst: Int = DefaultBurst
+      burst: Int = DefaultBurst,
+      clock: Clock[IO] = Clock[IO]
   ): IO[AdHocRateLimiter[IO]] =
-    RateLimiter.instance[UserId](permitsPerMinute, burst).map { underlying =>
+    RateLimiter.instance[UserId](permitsPerMinute, burst, clock).map { underlying =>
       new AdHocRateLimiter[IO] {
         override def allow(userId: UserId): IO[Boolean] = underlying.allow(userId)
       }

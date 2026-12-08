@@ -2,8 +2,12 @@ package horizon.api
 
 import java.time.Instant
 
+import scala.concurrent.duration.*
+
 import caliban.{GraphQLRequest, InputValue, Value}
-import cats.effect.{IO, Resource}
+import cats.effect.testkit.TestControl
+import cats.effect.{Clock, IO, Resource}
+import cats.syntax.all.*
 import org.http4s.dsl.Http4sDsl
 import org.http4s.{Header, HttpRoutes, Method, Request, Status, Uri}
 import org.typelevel.ci.*
@@ -82,14 +86,56 @@ object OperationalRoutesSuite extends SimpleIOSuite {
     )
   }
 
+  // The limiters refill one permit a second in these tests. On the runtime's own clock, a
+  // test that spends its burst and expects the next request refused fails whenever the
+  // machine is slow enough for a second to pass in between. So time is held still:
+  // virtual under `TestControl` where the whole test is `IO`, and a stopped clock where it
+  // runs through ZIO, which `TestControl` cannot drive (it would wait on ZIO's threads and
+  // report the program as never finishing).
+
+  /** A clock that never moves, for the limiters of a test `TestControl` cannot run. */
+  private val stoppedClock: Clock[IO] = new Clock[IO] {
+    override def applicative: cats.Applicative[IO] = IO.asyncForIO
+    override def monotonic: IO[FiniteDuration]     = IO.pure(Duration.Zero)
+    override def realTime: IO[FiniteDuration]      = IO.pure(Duration.Zero)
+  }
+
   test("AdHocRateLimiter isolates per-user buckets and throttles once burst is exhausted") {
-    for {
-      limiter <- AdHocRateLimiter.instance(permitsPerMinute = 60, burst = 2)
-      a1      <- limiter.allow(UserId(1L))
-      a2      <- limiter.allow(UserId(1L))
-      a3      <- limiter.allow(UserId(1L))
-      b1      <- limiter.allow(UserId(2L))
-    } yield expect.all(a1, a2, !a3, b1)
+    TestControl.executeEmbed {
+      for {
+        limiter <- AdHocRateLimiter.instance(permitsPerMinute = 60, burst = 2)
+        a1      <- limiter.allow(UserId(1L))
+        a2      <- limiter.allow(UserId(1L))
+        a3      <- limiter.allow(UserId(1L))
+        b1      <- limiter.allow(UserId(2L))
+      } yield expect.all(a1, a2, !a3, b1)
+    }
+  }
+
+  test("RateLimiter allows a throttled key again once a permit has refilled") {
+    // 60 a minute is one a second: refused just short of it, allowed at it.
+    TestControl.executeEmbed {
+      for {
+        limiter <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 1)
+        first   <- limiter.allow("k")
+        refused <- limiter.allow("k")
+        _       <- IO.sleep(999.millis)
+        early   <- limiter.allow("k")
+        _       <- IO.sleep(1.second)
+        refill  <- limiter.allow("k")
+      } yield expect.all(first, !refused, !early, refill)
+    }
+  }
+
+  test("RateLimiter refills no more than its burst, however long a key is idle") {
+    TestControl.executeEmbed {
+      for {
+        limiter <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 2)
+        _       <- limiter.allow("k")
+        _       <- IO.sleep(1.hour)
+        allowed <- List.fill(3)(limiter.allow("k")).sequence
+      } yield expect.same(List(true, true, false), allowed)
+    }
   }
 
   test(
@@ -114,7 +160,7 @@ object OperationalRoutesSuite extends SimpleIOSuite {
 
     harness.withEnv { env =>
       for {
-        limiter <- AdHocRateLimiter.instance(permitsPerMinute = 60, burst = 1)
+        limiter <- AdHocRateLimiter.instance(permitsPerMinute = 60, burst = 1, stoppedClock)
         results <-
           runZio {
             GraphQLApi.build(env, persistedMap, limiter).flatMap { api =>
@@ -312,7 +358,8 @@ object OperationalRoutesSuite extends SimpleIOSuite {
     harness.withEnv { env =>
       for {
         bearerLimiter <-
-          RateLimiter.instance[scodec.bits.ByteVector](permitsPerMinute = 60, burst = 1)
+          RateLimiter
+            .instance[scodec.bits.ByteVector](permitsPerMinute = 60, burst = 1, stoppedClock)
         results <-
           runZio {
             GraphQLApi
@@ -341,7 +388,6 @@ object OperationalRoutesSuite extends SimpleIOSuite {
   }
 
   test("DeviceLoginRoutes rate-limits /start and /poll and returns 400 on malformed JSON") {
-    import scala.concurrent.duration.*
     import horizon.auth.{GheDeviceAuth, GheDeviceCode, GheDevicePoll, GheOAuthError}
 
     val stubDevice = new GheDeviceAuth[IO] {
@@ -362,11 +408,13 @@ object OperationalRoutesSuite extends SimpleIOSuite {
 
     harness.withResources { resources =>
       for {
-        startPerClient <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 1)
-        startGlobal    <- RateLimiter.instance[Unit](permitsPerMinute = 60, burst = 10)
-        pollPerClient  <- RateLimiter.instance[String](permitsPerMinute = 60, burst = 2)
-        limiters        = DeviceLoginRoutes.RateLimiters(startPerClient, startGlobal, pollPerClient)
-        app             =
+        startPerClient <-
+          RateLimiter.instance[String](permitsPerMinute = 60, burst = 1, stoppedClock)
+        startGlobal   <- RateLimiter.instance[Unit](permitsPerMinute = 60, burst = 10, stoppedClock)
+        pollPerClient <-
+          RateLimiter.instance[String](permitsPerMinute = 60, burst = 2, stoppedClock)
+        limiters = DeviceLoginRoutes.RateLimiters(startPerClient, startGlobal, pollPerClient)
+        app      =
           DeviceLoginRoutes.routes(resources.copy(gheDeviceAuth = stubDevice), limiters).orNotFound
         start1 <-
           runZio(app.run(Request[Task](Method.POST, Uri.unsafeFromString("/auth/device/start"))))

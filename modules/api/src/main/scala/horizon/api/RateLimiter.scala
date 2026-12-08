@@ -27,9 +27,14 @@ object RateLimiter {
     override def allow(key: K): IO[Boolean] = IO.pure(true)
   }
 
+  /** `clock` is what the buckets refill by: the runtime's own, except in a test that has to
+    * hold time still while it runs through code `TestControl` cannot drive (the ZIO side
+    * of the API).
+    */
   def instance[K](
       permitsPerMinute: Int,
-      burst: Int
+      burst: Int,
+      clock: Clock[IO] = Clock[IO]
   ): IO[RateLimiter[IO, K]] =
     IO.defer {
       require(permitsPerMinute > 0, s"permitsPerMinute must be > 0, got $permitsPerMinute")
@@ -39,6 +44,7 @@ object RateLimiter {
         .map(state =>
           new TokenBucket(
             state,
+            clock,
             permitsPerMinute.toDouble / 60.seconds.toNanos.toDouble,
             burst.toDouble
           )
@@ -47,12 +53,13 @@ object RateLimiter {
 
   private final class TokenBucket[K](
       state: Ref[IO, Map[K, Bucket]],
+      clock: Clock[IO],
       tokensPerNano: Double,
       capacity: Double
   ) extends RateLimiter[IO, K] {
 
     override def allow(key: K): IO[Boolean] =
-      Clock[IO].monotonic.flatMap { now =>
+      clock.monotonic.flatMap { now =>
         val nowNanos = now.toNanos
         state.modify { existing =>
           val pruned =

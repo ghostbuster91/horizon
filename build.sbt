@@ -442,7 +442,9 @@ lazy val api = (project in file("modules/api"))
       // immune to catastrophic backtracking (ReDoS).
       "com.google.re2j" % "re2j" % "1.9",
       ciris,
-      weaver
+      weaver,
+      // `TestControl`: the rate limiters' tests run on virtual time.
+      "org.typelevel" %% "cats-effect-testkit" % catsEffectVersion % Test
     )
   )
 
