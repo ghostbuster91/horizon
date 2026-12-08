@@ -144,7 +144,7 @@ object SymbolResolver {
     val all  = local.contents.occurrences.filter(_.symbol == info.symbol)
 
     def toLocation(occ: horizon.scip.index.ScipOccurrence): Location =
-      Location(
+      env.resources.links.location(
         doc.repoOrg,
         doc.repoName,
         doc.relativePath,
@@ -155,7 +155,8 @@ object SymbolResolver {
           occ.range.endCharacter
         ),
         doc.commitSha,
-        Some(doc.ref)
+        Some(doc.ref),
+        doc.tracked
       )
 
     val localDefs = all.filter(_.isDefinition).map(toLocation).toList

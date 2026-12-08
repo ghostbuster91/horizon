@@ -70,7 +70,9 @@ object AdminRoutesSuite extends SimpleIOSuite {
       (strangerStatus, _, strangerBody)      <- get(human("mallory"), "/admin")
     } yield expect.all(
       anonymousStatus == Status.TemporaryRedirect,
-      anonymousHeaders.get("location") == Some("/login"),
+      // And back to the panel once they have (ADR 0047).
+      anonymousHeaders.get("location").exists(_.startsWith("/login?next=")),
+      anonymousHeaders.get("location").exists(_.contains("admin")),
       strangerStatus == Status.Forbidden,
       strangerBody.contains("HORIZON_ADMIN_LOGINS"),
       !strangerBody.contains("admin.js")

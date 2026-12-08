@@ -52,6 +52,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0044](0044-indexes-from-scip-go.md) | Indexes from scip-go | Accepted |
 | [0045](0045-external-symbols-relationships-only.md) | An external symbol's relationships are ingested, and nothing else of it | Accepted |
 | [0046](0046-a-document-records-whether-git-tracks-it.md) | A document records whether git tracks its file, as `horizon upload` sees it | Accepted |
+| [0047](0047-locations-open-on-their-code-host-or-in-horizon.md) | A location opens on its code host when that has a page for it, and in Horizon's viewer always | Accepted |
 
 ## Conventions
 

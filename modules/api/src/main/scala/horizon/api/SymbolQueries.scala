@@ -19,13 +19,14 @@ object LocationBuilder {
       case None    => ZQuery.succeed(None)
       case Some(v) =>
         ofDocument(v.documentId, env).map(_.map { meta =>
-          Location(
+          env.resources.links.location(
             meta.org,
             meta.name,
             meta.path,
             Range(v.startLine, v.startCharacter, v.endLine, v.endCharacter),
             meta.commitSha,
-            Some(meta.ref)
+            Some(meta.ref),
+            meta.tracked
           )
         })
     }
@@ -65,13 +66,14 @@ object SymbolQueries {
             LocationBuilder
               .ofDocument(row.documentId, env)
               .map(_.map { meta =>
-                Location(
+                env.resources.links.location(
                   meta.org,
                   meta.name,
                   meta.path,
                   Range(row.sl, row.sc, row.el, row.ec),
                   meta.commitSha,
-                  Some(meta.ref)
+                  Some(meta.ref),
+                  meta.tracked
                 )
               })
           }

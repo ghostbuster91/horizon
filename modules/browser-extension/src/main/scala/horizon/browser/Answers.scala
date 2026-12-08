@@ -1,7 +1,5 @@
 package horizon.browser
 
-import scala.scalajs.js.URIUtils.encodeURIComponent
-
 import io.circe.{ACursor, Decoder, Json}
 
 /** Horizon's 0-based, end-exclusive range, characters in UTF-16 code units (scip-notes §6):
@@ -47,22 +45,26 @@ object OccurrenceIndex {
     spans.minByOption(_.length)
 }
 
+/** A location and where it opens (ADR 0047): `hostUrl` is its line on its code host, when
+  * that has a page for it, `horizonUrl` its line in Horizon's viewer, always.
+  */
 final case class Location(
     repoOwner: String,
     repoName: String,
     path: String,
     commitSha: String,
-    range: Range
+    range: Range,
+    hostUrl: Option[String],
+    horizonUrl: String
 ) derives Decoder {
 
-  /** The file at the commit Horizon indexed, on GHE, with its line highlighted: the page
-    * this extension decorates, so navigation carries on from there.
+  /** Where a page of `origin` sends it: GHE's page when it is on this GHE, the page this
+    * extension decorates, so navigation carries on from there; Horizon's viewer otherwise,
+    * where it carries on too. Never a code host's page that does not exist: a generated
+    * source (ADR 0046) or a Maven artifact's file has none.
     */
-  def url(ghe: String): String = {
-    val segments = (repoOwner :: repoName :: "blob" :: commitSha :: path.split('/').toList)
-      .map(encodeURIComponent)
-    s"$ghe/${segments.mkString("/")}#L${range.startLine + 1}"
-  }
+  def url(origin: String): String =
+    hostUrl.filter(url => Origin.ofPage(url).exists(_ == origin)).getOrElse(horizonUrl)
 }
 
 final case class Hover(

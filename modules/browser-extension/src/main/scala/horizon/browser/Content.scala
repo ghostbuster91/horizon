@@ -255,7 +255,7 @@ object Content {
       )
 
     private def goToDefinition(file: PageFile, span: Span): IO[Unit] =
-      ask(LspQueries.Definition, position(file, span)).flatMap(answer =>
+      ask(BrowserQueries.WebDefinition, position(file, span)).flatMap(answer =>
         dataOf(answer).flatMap(Answers.definitions) match {
           case Left(message)      => note(message)
           case Right(Nil)         => note("no definition found")
@@ -275,7 +275,7 @@ object Content {
         position(file, span).deepMerge(
           Json.obj("first" -> PageSize.asJson, "after" -> after.asJson)
         )
-      ask(LspQueries.References, variables).flatMap(answer =>
+      ask(BrowserQueries.WebReferences, variables).flatMap(answer =>
         dataOf(answer).flatMap(Answers.references) match {
           case Left(message)      => note(message)
           case Right(None)        => note("no symbol here")

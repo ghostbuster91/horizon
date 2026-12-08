@@ -464,6 +464,67 @@ object CrossRepoEndToEndSuite extends weaver.IOSuite {
     }
   }
 
+  test("the browser's WebDefinition query says where a definition opens on the web") { ingested =>
+    import caliban.{InputValue, Value}
+    val q     = horizon.queries.BrowserQueries.WebDefinition
+    val links = Links.of(
+      org.http4s.Uri.unsafeFromString("https://ghe.example.com"),
+      org.http4s.Uri.unsafeFromString("https://horizon.example.com/callback")
+    )
+    val harness =
+      ApiHarness(ingested.harness.database, ingested.harness.objects, links = links)
+    val request = GraphQLRequest(
+      operationName = Some(q.operationName),
+      variables = Some(
+        Map(
+          "owner"     -> Value.StringValue(Org),
+          "name"      -> Value.StringValue("consumer"),
+          "revision"  -> Value.StringValue(consumer.commitSha),
+          "path"      -> Value.StringValue(appJava.path),
+          "line"      -> Value.IntValue(consumerGreet1.line),
+          "character" -> Value.IntValue(appJava.span(consumerGreet1).startCharacter)
+        )
+      ),
+      extensions = Some(
+        Map(
+          "persistedQuery" -> InputValue.ObjectValue(
+            Map("version" -> Value.IntValue(1), "sha256Hash" -> Value.StringValue(q.hash))
+          )
+        )
+      )
+    )
+    val lib  = mylib.location(greeterJava, greetMethod)
+    val line = lib.range.startLine + 1
+    harness.withEnv { env =>
+      runZio(
+        GraphQLApi.build(env, Main.PersistedQueries).flatMap { api =>
+          ZIO
+            .fromEither(api.interpreterEither)
+            .flatMap(_.provideEnvironment(ZEnvironment(human)).executeRequest(request))
+        }
+      ).map { response =>
+        val text = response.data.toString
+        // Into the release the consumer compiled against, at its own commit, on GHE and in
+        // Horizon's viewer alike.
+        expect(response.errors.isEmpty, response.errors.toString) and
+          expect(
+            text.contains(
+              s"\"hostUrl\":\"https://ghe.example.com/$Org/mylib/blob/${lib.commitSha}/" +
+                s"${greeterJava.path}#L$line\""
+            ),
+            text
+          ) and
+          expect(
+            text.contains(
+              s"\"horizonUrl\":\"https://horizon.example.com/view/$Org/mylib/" +
+                s"${lib.commitSha}/${greeterJava.path}#L$line\""
+            ),
+            text
+          )
+      }
+    }
+  }
+
   test("in a release document, a definition's position finds its references") { ingested =>
     val query =
       s"""{

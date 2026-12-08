@@ -21,6 +21,8 @@ final case class Range(startLine: Int, startCharacter: Int, endLine: Int, endCha
   * client jumping across repos (e.g. into a dependency's definition) can open the exact
   * commit or release tag the location came from, rather than guessing at the target
   * repo's default branch.
+  *
+  * Built by [[Links.location]], which fills in where it opens on the web (ADR 0047).
   */
 final case class Location(
     repoOwner: String,
@@ -28,7 +30,14 @@ final case class Location(
     path: String,
     range: Range,
     commitSha: String,
-    ref: Option[String]
+    ref: Option[String],
+    /** The line's page on the repository's code host. Null when there is none: a file git
+      * does not track at the commit (a generated source, ADR 0046), or a repository on no
+      * host (a Maven artifact, ADR 0037).
+      */
+    hostUrl: Option[String],
+    /** The line in Horizon's own viewer, which shows every location Horizon has. */
+    horizonUrl: String
 )
 
 final case class LocationConnection(

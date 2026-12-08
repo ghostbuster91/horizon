@@ -45,7 +45,7 @@ devShell; config is `HORIZON_*` env vars, listed in the README):
 
 ```sh
 sbt "cli/run worker"   # runs migrations, provisions the S3 bucket — start it before the api
-sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /login, /callback, /healthz, /readyz, /webhooks/ghe
+sbt "cli/run api"      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /view, /login, /callback, /healthz, /readyz, /webhooks/ghe
 sbt "cli/run repo register --repo org/name"
 sbt "cli/run token issue --name local --repo org/name --expires-in 1d"
 sbt "cli/run upload --url http://localhost:8080 --index index.scip --repo org/name --commit $SHA --ref refs/heads/main --ghe-token $GHE_TOKEN --wait"
@@ -99,7 +99,7 @@ changing how those commands start up. The launcher also sends the JVM's own log 
 stderr, since stdout is the protocol of `lsp` and `mcp`.
 
 Module names (for `sbt "<module>/..."`): `scip`, `scipIndex`, `db`, `occurrenceBlob`,
-`objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueriesJVM`, `apiQueriesJS`, `apiClient`, `api`, `lsp`, `mcp`, `cli`, `browserExtension`, `adminPanel` (see `build.sbt`'s
+`objectStore`, `telemetry`, `ingest`, `resolution`, `auth`, `apiQueriesJVM`, `apiQueriesJS`, `apiClient`, `api`, `lsp`, `mcp`, `cli`, `browserExtension`, `adminPanel`, `codeViewer` (see `build.sbt`'s
 `lazy val` names, not the `name :=` artifact strings).
 
 **The devShell is not optional.** `modules/db`'s schema tests boot a throwaway Postgres
@@ -131,6 +131,7 @@ scip  →  scipIndex  →  occurrenceBlob
 
    api-queries (Scala.js) → browser-extension  (no server module either; not part of cli)
                           → admin-panel        (linked into api's jar as a resource, ADR 0041)
+                          → code-viewer        (likewise, ADR 0047)
 ```
 
 - **`scip`** — the SCIP wire vocabulary: symbol string parsing, descriptors, package
@@ -265,6 +266,13 @@ scip  →  scipIndex  →  occurrenceBlob
   jar under `horizon/admin/`, which `http/AdminRoutes` serves. So `api/compile` links it.
   A new admin task is a new tab: an admin-checked field, a query in `AdminQueries`, and an
   `Action`/`Effect` pair.
+- **`code-viewer`** — Horizon's viewer at `/view/<owner>/<name>/<commit>/<path>` (ADR
+  0047): a file as Horizon has it, for the locations no code host has a page for
+  (generated sources, Maven artifacts' files). Built, linked into the api's jar (under
+  `horizon/viewer/`, served by `http/ViewerRoutes`) and tested like `admin-panel`:
+  `Viewer.update` is the whole behavior, `View` draws the file once and the selection on
+  every render. It sends `BrowserQueries.Web*` with the session cookie; every link it
+  draws is a location's `horizonUrl`, with its `hostUrl` beside.
 - **`cli`** — `horizon.cli.Main`, a decline `CommandIOApp` dispatching to the role mains,
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,
   `EditorCommands`). `horizon upload` uploads the commit checked out in the source root
@@ -415,6 +423,10 @@ and `Bridge.task` restores them, as log fields and as the otel4s parent span, in
 runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
 `ZIO.logAnnotations`.
 
+- **A `Location` says where it opens** (ADR 0047): `hostUrl` on its repository's code
+  host, null for a file git does not track (ADR 0046) or a repository on no host (a Maven
+  artifact), and `horizonUrl` in the viewer, always. Build one with `Links.location` from
+  the document's `tracked`, never by hand; a client never builds a code host's URL.
 - **Batching is mandatory**: a file view fans out `[Occurrence] → Symbol → definition`, so
   every per-symbol field resolves through a `DataSource` in `api/datasources` (one SQL
   query per batch), never a per-item query.

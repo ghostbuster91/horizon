@@ -78,7 +78,8 @@ lazy val root = (project in file("."))
     mcp,
     cli,
     browserExtension,
-    adminPanel
+    adminPanel,
+    codeViewer
   )
   .settings(
     name           := "horizon",
@@ -425,6 +426,18 @@ lazy val api = (project in file("modules/api"))
         (out ** "*").get().filter(_.isFile)
       }
     }.taskValue,
+    // The viewer (ADR 0047) likewise, under `horizon/viewer/`, which `ViewerRoutes` reads.
+    Compile / resourceGenerators += Def.task {
+      Def.uncached {
+        val linked = (codeViewer / Compile / fullLinkJSOutput).value
+        val web    = (codeViewer / Compile / resourceDirectory).value
+        val out    = (Compile / resourceManaged).value / "horizon" / "viewer"
+        IO.delete(out)
+        IO.copyDirectory(web, out)
+        IO.copyFile(linked / "main.js", out / "viewer.js")
+        (out ** "*").get().filter(_.isFile)
+      }
+    }.taskValue,
     libraryDependencies ++= Seq(
       "com.github.ghostdogpr" %% "caliban"             % calibanVersion,
       "com.github.ghostdogpr" %% "caliban-http4s"      % calibanVersion,
@@ -640,6 +653,27 @@ lazy val adminPanel = (project in file("modules/admin-panel"))
     // sbt-scalajs resolves its linker when it links, outside any `update`; `scn lock-sbt`
     // scans this key so `nix build` has it offline (ADR 0041).
     scalaJSLinkerModules := Seq("org.scala-js" %% "scalajs-linker" % scalaJSVersion),
+    libraryDependencies ++= Seq(
+      "org.scala-js"  %% "scalajs-dom"  % "2.8.1",
+      "org.typelevel" %% "cats-effect"  % catsEffectVersion,
+      "io.circe"      %% "circe-core"   % circeVersion,
+      "io.circe"      %% "circe-parser" % circeVersion,
+      "org.typelevel" %% "weaver-cats"  % "0.13.1" % Test
+    )
+  )
+
+// Horizon's viewer (ADR 0047): the page at `/view/<owner>/<name>/<commit>/<path>` that
+// shows a file as Horizon has it, for the locations no code host has a page for (generated
+// sources, Maven artifacts). Built and served as the admin panel is: Scala.js, one classic
+// script in the api's jar, a client of the GraphQL API only, sending `BrowserQueries` by
+// hash with the browser's session cookie.
+lazy val codeViewer = (project in file("modules/code-viewer"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(apiQueriesJS)
+  .settings(
+    name                            := "horizon-code-viewer",
+    scalaJSUseMainModuleInitializer := true,
+    scalaJSLinkerModules            := Seq("org.scala-js" %% "scalajs-linker" % scalaJSVersion),
     libraryDependencies ++= Seq(
       "org.scala-js"  %% "scalajs-dom"  % "2.8.1",
       "org.typelevel" %% "cats-effect"  % catsEffectVersion,

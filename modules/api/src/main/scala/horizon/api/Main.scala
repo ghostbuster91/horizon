@@ -28,7 +28,8 @@ import horizon.api.http.{
   HomeRoutes,
   LoginRoutes,
   PersistedQueryRoutes,
-  RequestTelemetry
+  RequestTelemetry,
+  ViewerRoutes
 }
 import horizon.auth.{
   CipherKeys,
@@ -115,8 +116,9 @@ object Main extends IOApp {
                    bearerRateLimiter = bearerLimiter
                  )
                  .zip(AdminRoutes.Assets.load)
-                 .flatMap((mounted, admin) =>
-                   serveHttp(config, appResources, mounted, admin, deviceLimiter)
+                 .zip(ViewerRoutes.Assets.load)
+                 .flatMap((mounted, admin, viewer) =>
+                   serveHttp(config, appResources, mounted, admin, viewer, deviceLimiter)
                  )
              logger.info(s"Starting Horizon API server on 0.0.0.0:${config.httpPort}") *>
                logger.info(
@@ -153,6 +155,7 @@ object Main extends IOApp {
       appResources: AppResources,
       mounted: GraphQLRoutes.Mounted,
       admin: AdminRoutes.Assets,
+      viewer: ViewerRoutes.Assets,
       deviceLimiter: DeviceLoginRoutes.RateLimiters
   ): Task[Unit] = {
     given Network[Task] = Network.forAsync[Task]
@@ -162,6 +165,7 @@ object Main extends IOApp {
     )
     val rootRoutes = HomeRoutes.routes <+>
       AdminRoutes.routes(admin, appResources) <+>
+      ViewerRoutes.routes(viewer, appResources) <+>
       PersistedQueryRoutes.routes(RegisteredQueries) <+>
       HealthRoutes.routes(appResources) <+>
       LoginRoutes.routes(appResources, secureCookies = !config.insecureCookies) <+>
@@ -255,7 +259,8 @@ object Main extends IOApp {
       syncRepositories,
       Bridge.Runner(dispatcher, context, telemetry.tracer),
       requests,
-      config.adminLogins
+      config.adminLogins,
+      Links.of(config.gheOAuth.host, config.gheOAuth.redirectUri)
     )
 
   private def bundled(config: ApiConfig, telemetry: Telemetry): Resource[IO, Resources] =

@@ -1,13 +1,10 @@
 package horizon.api.http
 
-import java.nio.charset.StandardCharsets.UTF_8
-
 import org.http4s.dsl.Http4sDsl
-import org.http4s.headers.{Location, `Cache-Control`, `Content-Type`}
-import org.http4s.{CacheDirective, Charset, Header, HttpRoutes, MediaType, Request, Response, Uri}
-import org.typelevel.ci.*
+import org.http4s.headers.{Location, `Content-Type`}
+import org.http4s.{Charset, HttpRoutes, MediaType, Request, Response}
+import zio.Task
 import zio.interop.catz.*
-import zio.{Task, ZIO}
 
 import horizon.api.{AppResources, RequestIdentity, ViewerContext}
 
@@ -24,54 +21,17 @@ import horizon.api.{AppResources, RequestIdentity, ViewerContext}
 object AdminRoutes {
 
   /** The three files, read once at startup. */
-  final case class Assets private (page: String, script: String, stylesheet: String)
+  type Assets = PageAssets
 
   object Assets {
-
-    private val Prefix = "horizon/admin/"
-
-    /** Fails when the build did not put them in the jar, rather than serving 404s later. */
     val load: Task[Assets] =
-      for {
-        page       <- read("index.html")
-        script     <- read("admin.js")
-        stylesheet <- read("admin.css")
-      } yield Assets(page, script, stylesheet)
-
-    private def read(name: String): Task[String] =
-      ZIO
-        .attemptBlocking(Option(getClass.getClassLoader.getResourceAsStream(Prefix + name)))
-        .flatMap {
-          case None =>
-            ZIO.fail(
-              IllegalStateException(
-                s"the admin panel's $name is not on the classpath ($Prefix$name)"
-              )
-            )
-          case Some(stream) =>
-            ZIO
-              .attemptBlocking(new String(stream.readAllBytes(), UTF_8))
-              .ensuring(
-                ZIO.succeed(stream.close())
-              )
-        }
+      PageAssets.load("horizon/admin/", "admin.js", "admin.css", "the admin panel")
   }
 
   private val dsl = Http4sDsl[Task]
   import dsl.*
 
-  /** Only what the page loads from its own origin, and requests to the API there. */
-  private val PageSecurityPolicy: Header.Raw =
-    Header.Raw(
-      ci"Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-    )
-
-  private val NoSniff: Header.Raw = Header.Raw(ci"X-Content-Type-Options", "nosniff")
-
-  /** A new deploy's script must reach an open browser on its next load. */
-  private val Revalidate: `Cache-Control` = `Cache-Control`(CacheDirective.`no-cache`())
+  import PageAssets.{NoSniff, Revalidate, SecurityPolicy as PageSecurityPolicy}
 
   private val NotAdminPage: String =
     """<!doctype html>
@@ -116,11 +76,11 @@ object AdminRoutes {
       case RequestIdentity.Human(_) =>
         Forbidden(NotAdminPage, html, PageSecurityPolicy, NoSniff)
       case _ =>
-        TemporaryRedirect(Location(Uri.unsafeFromString("/login")))
+        TemporaryRedirect(Location(LoginRoutes.loginFor("/admin")))
     }
 
   private def file(body: String, mediaType: MediaType): Task[Response[Task]] =
     Ok(body, `Content-Type`(mediaType, Charset.`UTF-8`), NoSniff, Revalidate)
 
-  private val html: `Content-Type` = `Content-Type`(MediaType.text.html, Charset.`UTF-8`)
+  private val html: `Content-Type` = PageAssets.Html
 }

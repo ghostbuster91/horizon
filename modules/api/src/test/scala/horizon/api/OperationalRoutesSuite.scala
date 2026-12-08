@@ -292,6 +292,77 @@ object OperationalRoutesSuite extends SimpleIOSuite {
     }
   }
 
+  test("a login started from a viewer page lands back on it, and on / if the cookie lies") {
+    import org.http4s.headers.Location
+    import horizon.auth.{GheOAuth, GheOAuthError, GheTokenResponse, GheViewer}
+
+    val ghe = new GheOAuth[IO] {
+      def authorizeUrl(state: String, challenge: String): Uri =
+        Uri.unsafeFromString("https://ghe.example.com/authorize").withQueryParam("state", state)
+      def exchangeCode(
+          code: String,
+          verifier: String
+      ): IO[Either[GheOAuthError, GheTokenResponse]] =
+        IO.pure(Right(GheTokenResponse("ghu_next", "bearer", "repo")))
+      def fetchViewer(accessToken: String): IO[GheViewer] =
+        IO.pure(GheViewer(9102L, "next-user"))
+    }
+    val page = s"/view/acme/app/${"a" * 40}/src/App.java"
+
+    harness.withResources { resources =>
+      val routes = LoginRoutes.routes(resources.copy(gheOAuth = ghe)).orNotFound
+      def landing(
+          next: Option[String],
+          cookie: String => Option[String]
+      ): IO[(Option[String], Option[String])] =
+        for {
+          login <- runZio(
+                     routes.run(
+                       Request[Task](
+                         Method.GET,
+                         next.fold(Uri.unsafeFromString("/login"))(LoginRoutes.loginFor)
+                       )
+                     )
+                   )
+          state = login.cookies
+                    .find(_.name == LoginRoutes.OAuthStateCookieName)
+                    .map(_.content)
+                    .getOrElse("")
+          set = login.cookies
+                  .find(_.name == LoginRoutes.NextCookieName)
+                  .map(_.content)
+                  .filter(_.nonEmpty)
+          request = Request[Task](
+                      Method.GET,
+                      Uri
+                        .unsafeFromString("/callback")
+                        .withQueryParam("state", state)
+                        .withQueryParam("code", "c")
+                    ).addCookie(LoginRoutes.OAuthStateCookieName, state)
+          callback <- runZio(
+                        routes.run(
+                          cookie(set.getOrElse(""))
+                            .fold(request)(request.addCookie(LoginRoutes.NextCookieName, _))
+                        )
+                      )
+        } yield (set, callback.headers.get[Location].map(_.uri.renderString))
+      for {
+        (set, back) <- landing(Some(page), Some(_))
+        (_, forged) <- landing(
+                         Some(page),
+                         _ => Some(java.net.URLEncoder.encode("https://evil.example.com/", "UTF-8"))
+                       )
+        (none, home) <- landing(None, _ => None)
+      } yield expect.all(
+        set.isDefined,
+        back == Some(page),
+        forged == Some("/"),
+        none.isEmpty,
+        home == Some("/")
+      )
+    }
+  }
+
   test("an hzs_ bearer is the human whose session it is; logging out with it revokes it") {
     import scala.concurrent.duration.*
     import horizon.auth.{AppUsers, UserSessions}

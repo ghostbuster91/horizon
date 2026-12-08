@@ -47,5 +47,7 @@ final case class AppResources(
     /** The GHE logins, in lower case, of those who may approve libraries for indexing
       * (ADR 0037). Nobody, unless `HORIZON_ADMIN_LOGINS` names them.
       */
-    admins: Set[String] = Set.empty
+    admins: Set[String] = Set.empty,
+    /** Where a location opens on the web: its code host, and Horizon's viewer (ADR 0047). */
+    links: Links = Links.local
 )

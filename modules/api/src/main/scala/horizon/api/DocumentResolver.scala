@@ -44,6 +44,10 @@ final case class Document(
       * it. Null when the upload did not say, which every snapshot from before did not.
       */
     tracked: Option[Boolean],
+    /** The file's page on its repository's code host, null when there is none, as
+      * [[Location.hostUrl]] (ADR 0047).
+      */
+    hostUrl: Option[String],
     occurrences: OccurrencesArgs => ZQuery[ViewerContext, Throwable, List[Occurrence]],
     /** The symbol at a position, resolved as `hover`/`definition`/`references` resolve it,
       * so a client can ask everything about it in one query and tell "nothing here" (null)
@@ -76,6 +80,14 @@ object DocumentResolver {
       text = textQuery(handle, env),
       definitionsOnly = handle.occurrenceBlobUri.isEmpty,
       tracked = handle.tracked,
+      hostUrl = env.resources.links.hostUrl(
+        handle.repoOrg,
+        handle.repoName,
+        handle.commitSha,
+        handle.relativePath,
+        handle.tracked,
+        None
+      ),
       occurrences = args => occurrencesQuery(handle, args, env),
       symbol = args => withSymbolAt(handle, env, args.line, args.character)(ZQuery.succeed(_)),
       hover = args => withSymbolAt(handle, env, args.line, args.character)(hoverOf),

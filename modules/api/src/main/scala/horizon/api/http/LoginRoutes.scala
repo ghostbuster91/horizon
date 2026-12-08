@@ -1,11 +1,13 @@
 package horizon.api.http
 
+import java.net.{URLDecoder, URLEncoder}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 
 import org.http4s.*
 import org.http4s.dsl.Http4sDsl
 import org.http4s.headers.{Authorization, Location}
+import org.http4s.implicits.*
 import zio.Task
 import zio.interop.catz.*
 
@@ -20,6 +22,25 @@ object LoginRoutes {
 
   val OAuthStateCookieName: String = "horizon_oauth_state"
 
+  /** Where to land once signed in, between `/login` and `/callback`: one of [[safeNext]]'s
+    * pages, never an address someone else chose (ADR 0047).
+    */
+  val NextCookieName: String = "horizon_login_next"
+
+  /** `/login`, coming back to `next` once signed in, when [[safeNext]] allows it. */
+  def loginFor(next: String): Uri =
+    safeNext(next).fold(uri"/login")(page => uri"/login".withQueryParam("next", page))
+
+  /** `raw` when it is one of Horizon's own pages a person is sent to sign in from: the
+    * admin panel or a file in the viewer. Anything else, another origin above all (an open
+    * redirect), lands on `/`.
+    */
+  def safeNext(raw: String): Option[String] =
+    Option(raw).filter(page =>
+      (page == "/admin" || page.startsWith("/view/")) && page.length <= 2048 &&
+        !page.exists(c => c.isControl || c == '\\')
+    )
+
   private val OAuthStateMaxAgeSeconds: Long = 600L
   private val SessionMaxAgeSeconds: Long    = UserSessions.Lifetime.toSeconds
 
@@ -28,7 +49,7 @@ object LoginRoutes {
 
   def routes(resources: AppResources, secureCookies: Boolean = true): HttpRoutes[Task] =
     HttpRoutes.of[Task] {
-      case GET -> Root / "login" =>
+      case GET -> Root / "login" :? NextParam(next) =>
         Bridge
           .task(loginFlow(resources).start)(using resources.runner)
           .flatMap { uri =>
@@ -43,8 +64,21 @@ object LoginRoutes {
                 path = Some("/callback")
               )
             }
+            // Set for this attempt, or cleared: an abandoned attempt's page is not this one's.
+            val page       = next.flatMap(safeNext)
+            val nextCookie = ResponseCookie(
+              NextCookieName,
+              page.fold("")(URLEncoder.encode(_, UTF_8)),
+              maxAge = Some(page.fold(0L)(_ => OAuthStateMaxAgeSeconds)),
+              httpOnly = true,
+              secure = secureCookies,
+              sameSite = Some(SameSite.Lax),
+              path = Some("/callback")
+            )
             TemporaryRedirect(Location(uri))
-              .map(response => stateCookie.fold(response)(response.addCookie))
+              .map(response =>
+                (stateCookie.toList :+ nextCookie).foldLeft(response)(_.addCookie(_))
+              )
           }
 
       case req @ GET -> Root / "callback" :? StateParam(state) +& CodeParam(code) =>
@@ -59,7 +93,15 @@ object LoginRoutes {
             .flatMap {
               case Left(error)    => Forbidden(describe(error)).map(clearStateCookie(_, secureCookies))
               case Right(session) =>
-                TemporaryRedirect(Location(Uri.unsafeFromString("/"))).map { response =>
+                val landing = req.cookies
+                  .find(_.name == NextCookieName)
+                  .flatMap(cookie =>
+                    scala.util.Try(URLDecoder.decode(cookie.content, UTF_8)).toOption
+                  )
+                  .flatMap(safeNext)
+                  .flatMap(page => Uri.fromString(page).toOption)
+                  .getOrElse(uri"/")
+                TemporaryRedirect(Location(landing)).map { response =>
                   clearStateCookie(response, secureCookies).addCookie(
                     ResponseCookie(
                       ViewerLayer.SessionCookieName,
@@ -102,18 +144,21 @@ object LoginRoutes {
         revoke *> NoContent().map(clearSessionCookie(_, secureCookies))
     }
 
+  /** The next page goes with the state: both are for one login attempt only. */
   private def clearStateCookie(response: Response[Task], secureCookies: Boolean): Response[Task] =
-    response.addCookie(
-      ResponseCookie(
-        OAuthStateCookieName,
-        "",
-        maxAge = Some(0L),
-        httpOnly = true,
-        secure = secureCookies,
-        sameSite = Some(SameSite.Lax),
-        path = Some("/callback")
+    List(OAuthStateCookieName, NextCookieName).foldLeft(response) { (response, name) =>
+      response.addCookie(
+        ResponseCookie(
+          name,
+          "",
+          maxAge = Some(0L),
+          httpOnly = true,
+          secure = secureCookies,
+          sameSite = Some(SameSite.Lax),
+          path = Some("/callback")
+        )
       )
-    )
+    }
 
   private def clearSessionCookie(response: Response[Task], secureCookies: Boolean): Response[Task] =
     response.addCookie(
@@ -138,6 +183,7 @@ object LoginRoutes {
     case LoginError.ProviderError(detail) => s"GHE login failed: $detail"
   }
 
+  private object NextParam  extends OptionalQueryParamDecoderMatcher[String]("next")
   private object StateParam extends QueryParamDecoderMatcher[String]("state")
   private object CodeParam  extends QueryParamDecoderMatcher[String]("code")
   private object ErrorParam extends QueryParamDecoderMatcher[String]("error")

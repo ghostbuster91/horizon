@@ -42,7 +42,9 @@ final case class ReferencePostingRow(
     blobUri: Option[String],
     refCount: Int,
     commitSha: String,
-    ref: String
+    ref: String,
+    /** Whether git tracks the file at the commit (ADR 0046); `None` when not known. */
+    tracked: Option[Boolean]
 )
 
 final case class SymbolReferencesPage(
@@ -301,8 +303,20 @@ object SymbolReferencesDataSource {
 
     private val pageDecoder: skunk.Decoder[(Digest128, ReferencePostingRow)] =
       (Codecs.digest128 *: Codecs.repoId *: text *: text *: Codecs.documentId *: text *: text.opt *:
-        int4 *: text *: text).map {
-        case (key, repoId, org, name, documentId, path, blobUri, refCount, commitSha, ref) =>
+        int4 *: text *: text *: bool.opt).map {
+        case (
+              key,
+              repoId,
+              org,
+              name,
+              documentId,
+              path,
+              blobUri,
+              refCount,
+              commitSha,
+              ref,
+              tracked
+            ) =>
           key -> ReferencePostingRow(
             repoId,
             org,
@@ -312,7 +326,8 @@ object SymbolReferencesDataSource {
             blobUri,
             refCount,
             commitSha,
-            ref
+            ref,
+            tracked
           )
       }
 
@@ -323,12 +338,12 @@ object SymbolReferencesDataSource {
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
-                   commit_sha, ref
+                   commit_sha, ref, tracked
               FROM (
                 SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
                        r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
                        doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
-                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       s.commit_sha AS commit_sha, s.ref AS ref, doc.tracked AS tracked,
                        row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
                   FROM symbol_document sd
                   JOIN document doc ON doc.id = sd.document_id
@@ -353,12 +368,12 @@ object SymbolReferencesDataSource {
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
-                   commit_sha, ref
+                   commit_sha, ref, tracked
               FROM (
                 SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
                        r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
                        doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
-                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       s.commit_sha AS commit_sha, s.ref AS ref, doc.tracked AS tracked,
                        row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
                   FROM symbol_document sd
                   JOIN document doc ON doc.id = sd.document_id
@@ -384,12 +399,12 @@ object SymbolReferencesDataSource {
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
-                   commit_sha, ref
+                   commit_sha, ref, tracked
               FROM (
                 SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
                        r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
                        doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
-                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       s.commit_sha AS commit_sha, s.ref AS ref, doc.tracked AS tracked,
                        row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
                   FROM symbol_document sd
                   JOIN document doc ON doc.id = sd.document_id
@@ -414,12 +429,12 @@ object SymbolReferencesDataSource {
       (Digest128, ReferencePostingRow)
     ] =
       sql"""SELECT symbol_key, repo_id, org, name, document_id, path, blob_uri, ref_count,
-                   commit_sha, ref
+                   commit_sha, ref, tracked
               FROM (
                 SELECT sd.symbol_key AS symbol_key, r.id AS repo_id, r.ghe_org AS org,
                        r.ghe_name AS name, doc.id AS document_id, doc.relative_path AS path,
                        doc.occurrence_blob_uri AS blob_uri, sd.ref_count AS ref_count,
-                       s.commit_sha AS commit_sha, s.ref AS ref,
+                       s.commit_sha AS commit_sha, s.ref AS ref, doc.tracked AS tracked,
                        row_number() OVER (PARTITION BY sd.symbol_key ORDER BY doc.id) AS rn
                   FROM symbol_document sd
                   JOIN document doc ON doc.id = sd.document_id

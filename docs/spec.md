@@ -565,6 +565,7 @@ type Document {
   path: String!   language: String
   text: String!                                   # uploaded with the index (ADR 0014)
   tracked: Boolean    # false: the build wrote it, no code host has it; null: unknown (ADR 0046)
+  hostUrl: String     # the file's page on its code host; null when there is none (ADR 0047)
   # viewport-scoped; in a document without a blob (a `release`), its definitions
   occurrences(startLine: Int, endLine: Int): [Occurrence!]!
 
@@ -617,6 +618,13 @@ type ReferenceConnection {
   groups: [FileReferenceGroup!]!   # tier-1 postings: repo, path, count
   nodes: [Location!]!              # tier-2 precise ranges, paged, decoded from blobs
   pageInfo: PageInfo!
+}
+
+type Location {
+  repoOwner: String!  repoName: String!  path: String!  range: Range!
+  commitSha: String!  ref: String       # the revision it was resolved against
+  hostUrl: String     # its line on the repo's code host; null: no page there (ADR 0047)
+  horizonUrl: String! # its line in Horizon's viewer, /view/<owner>/<name>/<commit>/<path>
 }
 ```
 

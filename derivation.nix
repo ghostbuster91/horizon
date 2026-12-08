@@ -24,9 +24,10 @@ sbtNix.buildSbtApp {
     "modules/lsp/src/main/smithy"
     "modules/mcp/src/main/smithy"
   ];
-  # The api's jar carries the admin panel, linked by a resource generator (ADR 0041), so
-  # sbt resolves the Scala.js panel too, though `cli` does not `dependsOn` it.
-  extraModules = [ "adminPanel" ];
+  # The api's jar carries the admin panel and the viewer, linked by resource generators
+  # (ADR 0041, 0047), so sbt resolves both Scala.js modules too, though `cli` does not
+  # `dependsOn` them.
+  extraModules = [ "adminPanel" "codeViewer" ];
 
   # The launcher starts the JVM with a class-data-sharing archive of what an editor's or
   # an agent's session loads (`nix/cds-archive.sh`), which halves the startup of

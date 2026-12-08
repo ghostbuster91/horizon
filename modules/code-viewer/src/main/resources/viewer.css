@@ -1,0 +1,75 @@
+/* Horizon's viewer (ADR 0047). System colors and fonts only, so it follows the browser's
+   light or dark theme and loads nothing else. */
+
+:root {
+  color-scheme: light dark;
+  --fg: CanvasText;
+  --bg: Canvas;
+  --muted: color-mix(in srgb, CanvasText 60%, Canvas);
+  --line: color-mix(in srgb, CanvasText 14%, Canvas);
+  --tint: color-mix(in srgb, CanvasText 5%, Canvas);
+  --accent: #2f6fde;
+  --mark: color-mix(in srgb, #f2c94c 35%, Canvas);
+  --bad: #c53030;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+body { margin: 0; color: var(--fg); background: var(--bg); }
+[hidden] { display: none !important; }
+a { color: var(--accent); }
+
+.bar {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 1rem;
+  padding: 0.6rem 1rem; background: var(--bg); border-bottom: 1px solid var(--line);
+}
+.home { font-weight: 600; color: inherit; text-decoration: none; }
+.where { flex: 1; font-size: 1rem; font-weight: 400; margin: 0; overflow-wrap: anywhere; }
+.where .repo { font-weight: 600; }
+.where .at { color: var(--muted); }
+.where .path { margin-left: 0.75rem; font-family: ui-monospace, monospace; }
+.notice { margin: 0; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); }
+.quiet { color: var(--muted); }
+.problem { color: var(--bad); }
+
+.layout { display: flex; align-items: flex-start; }
+.code {
+  flex: 1; min-width: 0; overflow-x: auto; padding: 0.5rem 0;
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.line { display: flex; white-space: pre; }
+.line.chosen { background: var(--mark); }
+.num {
+  flex: none; width: 4.5em; padding-right: 1em; text-align: right; color: var(--muted);
+  text-decoration: none; user-select: none;
+}
+.num:hover { color: var(--fg); }
+.text { padding-right: 1rem; }
+.tok { cursor: pointer; border-radius: 2px; }
+.tok:hover { background: var(--tint); text-decoration: underline; }
+.tok.selected { background: color-mix(in srgb, var(--accent) 22%, Canvas); }
+
+.panel {
+  position: sticky; top: 3rem; flex: none; width: min(28rem, 40vw); max-height: calc(100vh - 4rem);
+  overflow: auto; margin: 0.5rem 1rem; padding: 0.75rem 1rem;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+}
+.panel-head { display: flex; justify-content: flex-end; }
+.panel h2 { font-size: 1rem; margin: 0.25rem 0; overflow-wrap: anywhere; }
+.panel h3 { font-size: 0.9rem; margin: 1rem 0 0.25rem; color: var(--muted); font-weight: 600; }
+.signature {
+  white-space: pre-wrap; margin: 0.5rem 0; padding: 0.5rem; background: var(--tint);
+  border-radius: 4px; font: 12px/1.45 ui-monospace, monospace;
+}
+.doc { white-space: pre-wrap; margin: 0.5rem 0; }
+.locations { list-style: none; margin: 0; padding: 0; }
+.locations li { padding: 0.2rem 0; overflow-wrap: anywhere; }
+.locations .repo { color: var(--muted); }
+.locations .path { font-family: ui-monospace, monospace; }
+.external { margin-left: 0.5rem; font-size: 0.85em; }
+
+button {
+  font: inherit; padding: 0.3rem 0.75rem; cursor: pointer; margin-top: 0.75rem;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit;
+}
+button:hover { background: var(--tint); }
+button.small { margin: 0; padding: 0.05rem 0.5rem; font-size: 0.85em; }

@@ -23,7 +23,9 @@ final case class DocumentMetaRow(
     name: String,
     path: String,
     commitSha: String,
-    ref: String
+    ref: String,
+    /** Whether git tracks the file at the commit (ADR 0046); `None` when not known. */
+    tracked: Option[Boolean]
 )
 
 final case class DocumentMetaRequest(documentId: DocumentId)
@@ -50,14 +52,15 @@ object DocumentMetaDataSource {
 
   private object Statements {
     def byId(size: Int): skunk.Query[List[DocumentId], (DocumentId, DocumentMetaRow)] =
-      sql"""SELECT doc.id, r.ghe_org, r.ghe_name, doc.relative_path, s.commit_sha, s.ref
+      sql"""SELECT doc.id, r.ghe_org, r.ghe_name, doc.relative_path, s.commit_sha, s.ref,
+                   doc.tracked
               FROM document doc
               JOIN snapshot s ON s.id = doc.snapshot_id
               JOIN repo r ON r.id = s.repo_id
              WHERE doc.id IN (${Codecs.documentId.list(size)})"""
-        .query(Codecs.documentId *: text *: text *: text *: text *: text)
-        .map { case (id, org, name, path, commitSha, ref) =>
-          id -> DocumentMetaRow(org, name, path, commitSha, ref)
+        .query(Codecs.documentId *: text *: text *: text *: text *: text *: bool.opt)
+        .map { case (id, org, name, path, commitSha, ref, tracked) =>
+          id -> DocumentMetaRow(org, name, path, commitSha, ref, tracked)
         }
   }
 }

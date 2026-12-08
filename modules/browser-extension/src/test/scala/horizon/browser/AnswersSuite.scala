@@ -60,7 +60,8 @@ object AnswersSuite extends SimpleIOSuite {
   pureTest("definitions, hover and references are read from the document") {
     val location =
       """{"repoOwner":"org","repoName":"lib","path":"src/A.java","commitSha":"abc",
-        | "range":{"startLine":9,"startCharacter":2,"endLine":9,"endCharacter":7}}""".stripMargin
+        | "range":{"startLine":9,"startCharacter":2,"endLine":9,"endCharacter":7},
+        | "hostUrl":null,"horizonUrl":"https://horizon.example.com/view/org/lib/abc/src/A.java#L10"}""".stripMargin
     val data = json(
       s"""{"repository":{"snapshot":{"document":{
          |  "definition":[$location],
@@ -69,7 +70,15 @@ object AnswersSuite extends SimpleIOSuite {
          |                "pageInfo":{"hasNextPage":true,"endCursor":"c1"}}
          |}}}}""".stripMargin
     )
-    val expected = Location("org", "lib", "src/A.java", "abc", Range(9, 2, 9, 7))
+    val expected = Location(
+      "org",
+      "lib",
+      "src/A.java",
+      "abc",
+      Range(9, 2, 9, 7),
+      None,
+      "https://horizon.example.com/view/org/lib/abc/src/A.java#L10"
+    )
     expect.all(
       Answers.definitions(data) == Right(List(expected)),
       Answers.hover(data) == Right(
@@ -82,11 +91,23 @@ object AnswersSuite extends SimpleIOSuite {
     )
   }
 
-  pureTest("a location is its file at the indexed commit on GHE, line 1-based, segments encoded") {
-    val location = Location("my org", "lib", "src/a b/A#.java", "abc", Range(9, 2, 9, 7))
-    expect(
-      location.url("https://ghe.example.com") ==
-        "https://ghe.example.com/my%20org/lib/blob/abc/src/a%20b/A%23.java#L10"
+  pureTest("a location opens on this GHE when its code host is it, and in Horizon otherwise") {
+    val onGhe = Location(
+      "org",
+      "lib",
+      "src/A.java",
+      "abc",
+      Range(9, 2, 9, 7),
+      Some("https://ghe.example.com/org/lib/blob/abc/src/A.java#L10"),
+      "https://horizon.example.com/view/org/lib/abc/src/A.java#L10"
+    )
+    // A generated source, or a Maven artifact's file: no page on any code host (ADR 0047).
+    val nowhere = onGhe.copy(hostUrl = None)
+    expect.all(
+      onGhe.url("https://ghe.example.com") == onGhe.hostUrl.get,
+      // A page on another host is not one this extension carries on from.
+      onGhe.url("https://other-ghe.example.com") == onGhe.horizonUrl,
+      nowhere.url("https://ghe.example.com") == nowhere.horizonUrl
     )
   }
 

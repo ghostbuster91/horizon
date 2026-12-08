@@ -108,7 +108,7 @@ S3-compatible bucket (AWS S3, Garage, …). Neither keeps local state. (A third 
 
 ```sh
 horizon worker   # ingests uploads; runs migrations and provisions the bucket, so start it first
-horizon api      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /login, /healthz, /readyz
+horizon api      # GraphQL on :8080 (/api/graphql, /graphiql, /api/persisted-queries), / (landing page), /admin, /view, /login, /healthz, /readyz
 ```
 
 You need a GHE OAuth app with **Enable Device Flow** ticked, since editors log in through
@@ -491,6 +491,11 @@ A Chrome/Firefox extension makes GHE's file view navigable from the same index
 signature and documentation, Ctrl/⌘-click it to go to its definition (in whichever
 repository that is), or open its references across repositories in a side panel. It works
 on files at a commit Horizon indexed; other commits show a "not indexed" note.
+
+A location GHE has no page for, such as a generated source or a file of a Maven artifact
+Horizon indexed, opens in Horizon's own viewer instead, at
+`/view/<owner>/<name>/<commit>/<path>`, where hover, go-to-definition and references keep
+working ([ADR 0047](docs/adr/0047-locations-open-on-their-code-host-or-in-horizon.md)).
 
 ```sh
 sbt browserExtension/packageExtension   # unpacked under target/out/sjs1/scala-3.9.0/horizon-browser-extension/extension/, plus a zip

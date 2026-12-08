@@ -45,7 +45,8 @@ final class ApiHarness(
     val grants: RepoGrants[IO] = ApiHarness.NoGrants,
     val gheRepositories: GheRepositoryLookup[IO] = ApiHarness.NoGheRepositories,
     val syncRepositories: SyncRepositories[IO] = SyncRepositories.disabled,
-    val admins: Set[String] = Set.empty
+    val admins: Set[String] = Set.empty,
+    val links: Links = Links.local
 ) {
 
   /** Acquires the session pool once and builds [[Env]] around it for the duration of
@@ -74,7 +75,8 @@ final class ApiHarness(
         syncRepositories = syncRepositories,
         runner = ApiHarness.runner(dispatcher),
         requests = horizon.api.http.RequestTelemetry.noop,
-        admins = admins
+        admins = admins,
+        links = links
       )
     }
 

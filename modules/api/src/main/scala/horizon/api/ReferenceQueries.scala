@@ -126,7 +126,7 @@ object ReferencesResolver {
               Option.when(
                 !occurrence.isDefinition && occurrenceKey(occurrence.symbol, row.repoId) == key
               ) {
-                Location(
+                env.resources.links.location(
                   row.org,
                   row.name,
                   row.path,
@@ -137,7 +137,8 @@ object ReferencesResolver {
                     occurrence.range.endCharacter
                   ),
                   row.commitSha,
-                  Some(row.ref)
+                  Some(row.ref),
+                  row.tracked
                 )
               }
             }
