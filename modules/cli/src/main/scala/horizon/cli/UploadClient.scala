@@ -14,7 +14,8 @@ import org.http4s.headers.{Accept, Authorization, `Content-Length`}
 import org.http4s.{AuthScheme, Credentials, Headers, MediaType, Method, Request, Uri}
 
 import horizon.db.SnapshotKind
-import horizon.ingest.ResolvedDependency
+import horizon.ingest.{PackageAlias, ReleaseClaim, ResolvedDependency}
+import horizon.scip.index.ToolInfo
 
 final case class UploadRequest(
     endpoint: Uri,
@@ -26,7 +27,8 @@ final case class UploadRequest(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    toolName: String,
+    /** What made the index: the tool of each index merged into it (ADR 0049). */
+    tools: Vector[ToolInfo],
     /** Sent only when set: an upload token's way for Horizon to ask GHE how visible the
       * repository is (ADR 0018).
       */
@@ -39,7 +41,11 @@ final case class UploadRequest(
     /** The indexed files git does not track at the commit (ADR 0046). `None` is "not known",
       * and leaves the argument out of the mutation, as `dependencies` does.
       */
-    untrackedPaths: Option[Vector[String]] = None
+    untrackedPaths: Option[Vector[String]] = None,
+    /** The package aliases and copies the build's files state (ADR 0051). Left out of the
+      * mutation when there are none.
+      */
+    packageAliases: Vector[PackageAlias] = Vector.empty
 )
 
 /** `isIndexed`: the upload [[UploadRequest]] would make, less the index (ADR 0030). */
@@ -51,7 +57,18 @@ final case class IndexedRequest(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    toolName: String,
+    gheToken: Option[String] = None
+)
+
+/** `markRelease`: that the commit's snapshot be the release of the tag `ref` (ADR 0050). */
+final case class MarkReleaseRequest(
+    endpoint: Uri,
+    bearerToken: String,
+    org: String,
+    name: String,
+    commitSha: String,
+    ref: String,
+    claim: ReleaseClaim,
     gheToken: Option[String] = None
 )
 
@@ -96,6 +113,9 @@ trait UploadClient[F[_]] {
   def upload(request: UploadRequest): F[IngestJobStatus]
 
   def isIndexed(request: IndexedRequest): F[Boolean]
+
+  /** Whether the commit's snapshot is that tag's release once this returns. */
+  def markRelease(request: MarkReleaseRequest): F[Boolean]
 
   def pollUntilDone(
       endpoint: Uri,
@@ -167,7 +187,6 @@ object UploadClient {
        |  $$name: String!,
        |  $$commitSha: String!,
        |  $$ref: String!,
-       |  $$toolName: String!,
        |  $$gheToken: String
        |) {
        |  isIndexed(input: {
@@ -175,10 +194,29 @@ object UploadClient {
        |    commitSha: $$commitSha,
        |    ref: $$ref,
        |    kind: ${kindEnum(kind)},
-       |    toolName: $$toolName,
        |    gheToken: $$gheToken
        |  })
        |}""".stripMargin
+
+  private val MarkReleaseMutation: String =
+    """mutation MarkRelease(
+      |  $owner: String!,
+      |  $name: String!,
+      |  $commitSha: String!,
+      |  $ref: String!,
+      |  $packages: [PublishedPackageInput!],
+      |  $version: String,
+      |  $gheToken: String
+      |) {
+      |  markRelease(input: {
+      |    repo: { owner: $owner, name: $name },
+      |    commitSha: $commitSha,
+      |    ref: $ref,
+      |    packages: $packages,
+      |    version: $version,
+      |    gheToken: $gheToken
+      |  })
+      |}""".stripMargin
 
   /** The optional arguments are declared only when sent, so that a server older than one of
     * them still takes an upload that does not send it.
@@ -186,11 +224,13 @@ object UploadClient {
   private def createMutation(
       kind: SnapshotKind,
       withDependencies: Boolean,
-      withUntrackedPaths: Boolean
+      withUntrackedPaths: Boolean,
+      withPackageAliases: Boolean
   ): String = {
     val optional = List(
       Option.when(withDependencies)(("dependencies", "[PackageInput!]")),
-      Option.when(withUntrackedPaths)(("untrackedPaths", "[String!]"))
+      Option.when(withUntrackedPaths)(("untrackedPaths", "[String!]")),
+      Option.when(withPackageAliases)(("packageAliases", "[PackageAliasInput!]"))
     ).flatten
     val optionalVariables =
       optional.map((name, tpe) => s",\n  $$$name: $tpe").mkString
@@ -203,7 +243,7 @@ object UploadClient {
        |  $$commitSha: String!,
        |  $$ref: String!,
        |  $$sizeBytes: Long!,
-       |  $$toolName: String!,
+       |  $$tools: [ToolInput!],
        |  $$gheToken: String$optionalVariables
        |) {
        |  createIndexUpload(input: {
@@ -216,7 +256,7 @@ object UploadClient {
        |    ref: $$ref,
        |    kind: ${kindEnum(kind)},
        |    sizeBytes: $$sizeBytes,
-       |    toolName: $$toolName,
+       |    tools: $$tools,
        |    gheToken: $$gheToken$optionalFields
        |  }) {
        |    uploadId
@@ -262,11 +302,38 @@ object UploadClient {
           "name"      -> request.name.asJson,
           "commitSha" -> request.commitSha.asJson,
           "ref"       -> request.ref.asJson,
-          "toolName"  -> request.toolName.asJson,
           "gheToken"  -> request.gheToken.asJson
         ),
         "isIndexed"
       )
+
+    override def markRelease(request: MarkReleaseRequest): IO[Boolean] = {
+      val (packages, version) = request.claim match {
+        case ReleaseClaim.Packages(list) =>
+          (
+            Json.arr(list.map { (name, version) =>
+              Json.obj("name" -> name.asJson, "version" -> version.asJson)
+            }*),
+            Json.Null
+          )
+        case ReleaseClaim.Version(version) => (Json.Null, version.asJson)
+      }
+      postGraphQL[Boolean](
+        request.endpoint,
+        request.bearerToken,
+        MarkReleaseMutation,
+        Json.obj(
+          "owner"     -> request.org.asJson,
+          "name"      -> request.name.asJson,
+          "commitSha" -> request.commitSha.asJson,
+          "ref"       -> request.ref.asJson,
+          "packages"  -> packages,
+          "version"   -> version,
+          "gheToken"  -> request.gheToken.asJson
+        ),
+        "markRelease"
+      )
+    }
 
     override def pollUntilDone(
         endpoint: Uri,
@@ -307,8 +374,10 @@ object UploadClient {
         "commitSha"     -> request.commitSha.asJson,
         "ref"           -> request.ref.asJson,
         "sizeBytes"     -> sizeBytes.asJson,
-        "toolName"      -> request.toolName.asJson,
-        "gheToken"      -> request.gheToken.asJson
+        "tools"         -> Json.arr(request.tools.map { tool =>
+          Json.obj("name" -> tool.name.asJson, "version" -> tool.version.asJson)
+        }*),
+        "gheToken" -> request.gheToken.asJson
       )
       val dependencies = request.dependencies.map(list =>
         Json.arr(list.map { d =>
@@ -320,14 +389,30 @@ object UploadClient {
           )
         }*)
       )
+      val aliases = Option.when(request.packageAliases.nonEmpty)(
+        Json.arr(request.packageAliases.map { alias =>
+          Json.obj(
+            "name"         -> alias.name.asJson,
+            "alias"        -> alias.alias.asJson,
+            "version"      -> alias.versions.map(_._1).asJson,
+            "aliasVersion" -> alias.versions.map(_._2).asJson
+          )
+        }*)
+      )
       val optional = Json.fromFields(
         dependencies.map("dependencies" -> _).toList ++
-          request.untrackedPaths.map(paths => "untrackedPaths" -> paths.asJson).toList
+          request.untrackedPaths.map(paths => "untrackedPaths" -> paths.asJson).toList ++
+          aliases.map("packageAliases" -> _).toList
       )
       postGraphQL[CreatedUploadResponse](
         request.endpoint,
         request.bearerToken,
-        createMutation(request.kind, dependencies.isDefined, request.untrackedPaths.isDefined),
+        createMutation(
+          request.kind,
+          dependencies.isDefined,
+          request.untrackedPaths.isDefined,
+          aliases.isDefined
+        ),
         variables.deepMerge(optional),
         "createIndexUpload"
       )

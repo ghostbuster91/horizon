@@ -16,8 +16,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
   pureTest("every migration applies to an empty database") {
     val database = TestPostgres.create("migration")
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(17, summary.applied) and
-      expect.same(Some("17"), summary.schemaVersion)
+    expect.same(23, summary.applied) and
+      expect.same(Some("23"), summary.schemaVersion)
   }
 
   pureTest("migrating an already-migrated database does nothing") {
@@ -28,15 +28,15 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     val database = TestPostgres.create("migration_idempotent")
     val first    = Migrations.run(database.jdbcUrl, database.user, database.password)
     val second   = Migrations.run(database.jdbcUrl, database.user, database.password)
-    expect.same(17, first.applied) and
+    expect.same(23, first.applied) and
       expect.same(0, second.applied) and
-      expect.same(Some("17"), second.schemaVersion)
+      expect.same(Some("23"), second.schemaVersion)
   }
 
   pureTest("a migration can be driven from an existing DataSource") {
     // The overload the api and worker will actually use, once they own a pool.
     val database = TestPostgres.create("migration_datasource")
-    val first    = expect.same(17, Migrations.run(database.dataSource).applied)
+    val first    = expect.same(23, Migrations.run(database.dataSource).applied)
     val second   = expect.same(0, Migrations.run(database.dataSource).applied)
     first and second
   }
@@ -61,11 +61,14 @@ object SchemaMigrationSuite extends SimpleIOSuite {
         "definition",
         "document",
         "index_upload",
+        "index_upload_alias",
         "index_upload_dependency",
+        "index_upload_tool",
         "ingest_job",
         "oauth_attempt",
         "package",
         "package_consumed_by",
+        "package_copy",
         "package_provided_by",
         "rejected_range",
         "repo",
@@ -73,6 +76,8 @@ object SchemaMigrationSuite extends SimpleIOSuite {
         "session_cipher_key",
         "snapshot",
         "snapshot_dependency",
+        "snapshot_package_alias",
+        "snapshot_tool",
         "snapshot_warning",
         "source_text",
         "source_text_search",
@@ -86,13 +91,24 @@ object SchemaMigrationSuite extends SimpleIOSuite {
     )
   }
 
-  pureTest("both retention rules exist as views") {
+  pureTest("the retention rules and what they read through exist as views") {
     val views = database.withConnection {
       _.query(
         "SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name"
       )(_.getString(1))
     }
-    expect.same(Vector("droppable_release_snapshot", "unprovided_package"), views)
+    expect.same(
+      Vector(
+        "droppable_release_snapshot",
+        "head_consumption",
+        "package_alias",
+        "package_copy_in_force",
+        "resolvable_snapshot",
+        "symbol_twin",
+        "unprovided_package"
+      ),
+      views
+    )
   }
 
   pureTest("symbol_document is hash-partitioned by repo_id into 16 partitions") {

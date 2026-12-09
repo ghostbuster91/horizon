@@ -1,6 +1,6 @@
 # 0030: An uploader may ask whether its upload's snapshot is already there
 
-- **Status**: Accepted
+- **Status**: Accepted (asked without a tool since [0049](0049-one-snapshot-per-commit.md); a release mark instead of a build by [0050](0050-a-snapshot-can-be-a-head-and-a-release.md))
 - **Extends**: [0020](0020-upload-credentials-read-job-progress-only.md), what an upload
   credential may read
 

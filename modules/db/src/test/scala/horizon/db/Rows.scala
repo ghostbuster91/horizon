@@ -30,19 +30,43 @@ final class Rows(connection: Connection) {
       kind: String = "branch_head",
       status: String = "ready",
       ref: String = "refs/heads/main",
-      toolName: String = "scip-java"
+      releaseRef: String | Null = null
   ): Long =
     connection.insertId(
       """INSERT INTO snapshot
-           (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status, indexed_at)
-         VALUES (?, ?, ?, ?, ?, '0.10.0', 'file:///build/repo/', ?, now()) RETURNING id""",
+           (repo_id, commit_sha, ref, kind, release_ref, project_root, status, indexed_at)
+         VALUES (?, ?, ?, ?, ?, 'file:///build/repo/', ?, clock_timestamp()) RETURNING id""",
       repoId,
       commitSha,
       ref,
       kind,
-      toolName,
+      releaseRef,
       status
     )
+
+  /** A package alias held by a snapshot (ADR 0051), stored smaller name first. */
+  def alias(snapshotId: Long, one: String, other: String, inferred: Boolean = false): Unit = {
+    val _ = connection.exec(
+      "INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred) VALUES (?, ?, ?, ?)",
+      snapshotId,
+      if one < other then one else other,
+      if one < other then other else one,
+      inferred
+    )
+  }
+
+  /** A copy a repository stated (ADR 0051): `carrier` carries `carried`, each at a version. */
+  def copy(repoId: Long, carrier: (String, String), carried: (String, String)): Unit = {
+    val _ = connection.exec(
+      """INSERT INTO package_copy (repo_id, name_a, version_a, name_b, version_b)
+         VALUES (?, ?, ?, ?, ?)""",
+      repoId,
+      carrier._1,
+      carrier._2,
+      carried._1,
+      carried._2
+    )
+  }
 
   def document(snapshotId: Long, path: String): Long =
     connection.insertId(
@@ -64,11 +88,12 @@ final class Rows(connection: Connection) {
     val keys = SymbolKeys.of(global, RepoId(repoId))
     connection.insertId(
       """INSERT INTO symbol
-           (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors,
+           (symbol_hash, symbol_key, name_key, symbol_text, pkg_name, pkg_version, descriptors,
             display_name, kind_num, is_sentinel_package)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
       keys.hash.toBytes,
       keys.key.toBytes,
+      SymbolKeys.nameKey(global).toBytes,
       global.text,
       global.packageName,
       global.packageVersion,

@@ -14,7 +14,9 @@ import horizon.scip.RepoId
   * A snapshot is superseded only by a newer one on its own ref, so the last snapshot of a
   * ref that will never upload again would stay `ready` for good. Retiring it marks it
   * `superseded`, which every read already leaves out, and `SnapshotGc`'s next pass deletes
-  * it with its objects, as it does any superseded snapshot off the default branch.
+  * it with its objects, as it does any superseded snapshot off the default branch. One
+  * that carries a release stops being a head and stays, as that release ([[HeadEnding]],
+  * ADR 0050).
   *
   * Like everything else GHE's webhook may do (ADR 0021), this can only take away: a
   * delivery replayed after the pull request was reopened costs that ref its snapshot until
@@ -28,9 +30,7 @@ import horizon.scip.RepoId
   */
 final class RefRetirement private (session: Session[IO]) {
 
-  /** The snapshots retired: one per tool that indexed the ref, none if it had no `ready`
-    * snapshot.
-    */
+  /** The snapshots that stopped being the ref's head: its `ready` one, if it had one. */
   def retireRow(repo: RepoId, ref: String): IO[List[SnapshotId]] =
     session.execute(RefRetirementStatements.retireRow)((repo, ref))
 
@@ -47,7 +47,7 @@ private object RefRetirementStatements {
 
   private def retire[A](target: Fragment[A]): Query[(A, String), SnapshotId] =
     sql"""UPDATE snapshot s
-             SET status = 'superseded'
+             SET #${HeadEnding.set("s")}
             FROM repo r
            WHERE r.id = s.repo_id
              AND $target

@@ -17,6 +17,7 @@ import org.typelevel.otel4s.Attribute
 import org.typelevel.otel4s.metrics.{Histogram, Meter}
 import org.typelevel.otel4s.trace.{Span, StatusCode, Tracer}
 
+import horizon.scip.CrossBuild
 import horizon.scip.index.{FillSummary, ScipMetadata, SourceTexts}
 import horizon.telemetry.Correlation.Fields
 import horizon.telemetry.{Log, LogContext}
@@ -53,11 +54,25 @@ trait ArtifactIndexerApi[F[_]] {
 
   /** `false` when the claim is no longer this indexer's. */
   def fail(job: ArtifactJob, outcome: ArtifactJobOutcome, detail: String): F[Boolean]
+
+  /** The approved artifacts whose other builds have not been looked for (ADR 0052), as
+    * `(group id, artifact id)`.
+    */
+  def unexpanded: F[List[(String, String)]]
+
+  /** Says what the repositories have of an approved artifact: the name its builds share,
+    * none for an artifact that is nobody's build, and those builds. Returns how many were
+    * approved with it.
+    */
+  def expand(
+      groupId: String,
+      artifactId: String,
+      base: Option[String],
+      builds: List[String]
+  ): F[Int]
 }
 
 object ArtifactIndexerApi {
-
-  val ToolName: String = "scip-java"
 
   private given Decoder[ArtifactJob] =
     Decoder.forProduct5("claimId", "groupId", "artifactId", "version", "attempt")(ArtifactJob.apply)
@@ -81,6 +96,15 @@ object ArtifactIndexerApi {
 
   private val Fail: String =
     "mutation ($input: ArtifactIndexFailureInput!) { failArtifactIndex(input: $input) }"
+
+  private val Unexpanded: String =
+    "query { unexpandedArtifactApprovals { groupId artifactId } }"
+
+  private val Expand: String =
+    "mutation ($input: ExpandArtifactApprovalInput!) { expandArtifactApproval(input: $input) }"
+
+  private final case class Approved(groupId: String, artifactId: String)
+  private given Decoder[Approved] = Decoder.forProduct2("groupId", "artifactId")(Approved.apply)
 
   /** Each GraphQL request carries the current span of `tracer` as a W3C `traceparent`, so
     * that the API's span for it joins the indexer's job (ADR 0032). The presigned PUT does
@@ -106,8 +130,7 @@ object ArtifactIndexerApi {
                          "input" -> Json.obj(
                            "claimId"   -> job.claimId.asJson,
                            "commitSha" -> commitSha.asJson,
-                           "sizeBytes" -> size.asJson,
-                           "toolName"  -> ToolName.asJson
+                           "sizeBytes" -> size.asJson
                          )
                        ),
                        "createArtifactIndexUpload"
@@ -121,6 +144,29 @@ object ArtifactIndexerApi {
                  )
           id <- IO.fromEither(job.hcursor.get[String]("ingestJobId"))
         } yield id
+
+      def unexpanded: IO[List[(String, String)]] =
+        post[List[Approved]](Unexpanded, Json.obj(), "unexpandedArtifactApprovals")
+          .map(_.map(approved => (approved.groupId, approved.artifactId)))
+
+      def expand(
+          groupId: String,
+          artifactId: String,
+          base: Option[String],
+          builds: List[String]
+      ): IO[Int] =
+        post[Int](
+          Expand,
+          Json.obj(
+            "input" -> Json.obj(
+              "groupId"        -> groupId.asJson,
+              "artifactId"     -> artifactId.asJson,
+              "baseArtifactId" -> base.asJson,
+              "builds"         -> builds.asJson
+            )
+          ),
+          "expandArtifactApproval"
+        )
 
       def fail(job: ArtifactJob, outcome: ArtifactJobOutcome, detail: String): IO[Boolean] =
         post[Boolean](
@@ -326,11 +372,44 @@ final class ArtifactIndexer private (
     */
   private def next: IO[Boolean] =
     for {
+      _       <- expandApprovals
       asked   <- IO.realTime
       claimed <- api.claim
       got     <- IO.realTime
       _       <- claimed.traverse_(handle(_, asked, got))
     } yield claimed.isDefined
+
+  /** An admin approves one artifact and means the library (ADR 0052). Before asking for
+    * work, the indexer looks for the other builds of each newly approved artifact, the
+    * same library for another Scala version or platform: it asks its repositories for the
+    * artifacts of the group by the name the builds share, without any build's suffix, and
+    * tells Horizon, which approves them with it. Their versions that indexed code uses
+    * are then jobs like any other.
+    *
+    * An artifact whose repositories cannot be asked right now is left for the next round,
+    * and holds up neither the others nor the queue.
+    */
+  private def expandApprovals: IO[Unit] =
+    api.unexpanded.flatMap(_.traverse_ { (groupId, artifactId) =>
+      val base = CrossBuild.baseOf(artifactId)
+      base
+        .traverse(shared => source.artifactIds(groupId, shared).map(CrossBuild.buildsOf(shared, _)))
+        .flatMap(found => api.expand(groupId, artifactId, base, found.getOrElse(Nil)))
+        .flatMap { approved =>
+          IO.whenA(approved > 0)(
+            log.info(
+              s"Approved $approved other build(s) of $groupId:$artifactId, found under " +
+                s"${base.getOrElse(artifactId)}"
+            )
+          )
+        }
+        .handleErrorWith(error =>
+          log.warn(
+            s"Could not look for the other builds of $groupId:$artifactId: " +
+              ArtifactIndexer.describe(error)
+          )
+        )
+    })
 
   /** One job, to an upload or to a reason. Whatever goes wrong that is not the artifact's
     * doing is reported as worth another try, so the job is not lost with this attempt.
@@ -433,7 +512,7 @@ final class ArtifactIndexer private (
                 // A published artifact has no commit. Hashing the version together with both
                 // jars gives a deterministic idempotency key that replaces on re-index while
                 // keeping two versions with identical sources jars from colliding on
-                // (repo_id, commit_sha, tool_name).
+                // (repo_id, commit_sha).
                 commit <-
                   ArtifactIndexer.commitSha(job.version, fetched.sources, fetched.binary.jar)
                 sources <- CheckoutSources.directory(built.sourceRoot)

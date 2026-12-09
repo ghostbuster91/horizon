@@ -95,6 +95,15 @@ object ScipSymbol {
       */
     def render: String =
       s"$scheme $manager ${Global.quote(packageName)} ${Global.quote(packageVersion)} $descriptors"
+
+    /** The same scheme, manager and descriptors in another package: the symbol a build
+      * that compiled against `name` at `version` writes for this one. It is how a symbol is
+      * looked up, exactly, under a package stated to carry the same code (ADR 0051).
+      */
+    def under(name: String, version: String): Global = {
+      val moved = copy(packageName = name, packageVersion = version)
+      moved.copy(text = moved.render)
+    }
   }
 
   object Global {

@@ -15,6 +15,7 @@ import skunk.implicits.*
 import horizon.db.*
 import horizon.objects.{ObjectKeys, ObjectStore, PresignedUpload, RawUploadRetention}
 import horizon.scip.RepoId
+import horizon.scip.index.ToolInfo
 
 /** `createIndexUpload` and `finalizeIndexUpload` (spec §4, §6), minus the GraphQL
   * plumbing: the handshake that gets CI a presigned PUT, and the check that turns a
@@ -42,18 +43,26 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     *
     * `untrackedPaths` is the indexed files git does not track at the commit (ADR 0046),
     * `None` when not known; staged on the row itself, for the same reason.
+    *
+    * `tools` is what made the index, each index `horizon upload` merged into it (ADR
+    * 0049); empty for an upload that did not say, whose snapshot is then described by its
+    * index's own metadata.
+    *
+    * `aliases` is what the upload states about package names that are one package (ADR
+    * 0051), staged like the dependency list.
     */
   def create(
       repo: RepoCoordinates,
       commitSha: String,
       ref: String,
       kind: SnapshotKind,
-      toolName: String,
       sizeBytes: Long,
       ttl: FiniteDuration,
       fromProtectedRef: Boolean = false,
       dependencies: Option[Vector[ResolvedDependency]] = None,
-      untrackedPaths: Option[Vector[String]] = None
+      untrackedPaths: Option[Vector[String]] = None,
+      tools: Vector[ToolInfo] = Vector.empty,
+      aliases: Vector[PackageAlias] = Vector.empty
   ): IO[CreatedUpload] =
     for {
       id       <- IO(UploadId(UUID.randomUUID()))
@@ -75,7 +84,6 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
                             commitSha,
                             ref,
                             kind,
-                            toolName,
                             sizeBytes,
                             key,
                             UploadState.AwaitingUpload,
@@ -96,6 +104,31 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
                               )
                             )
                         }
+                   _ <- IO.whenA(tools.nonEmpty)(
+                          session
+                            .execute(IndexUploadsStatements.insertTools)(
+                              (
+                                id,
+                                Arr.fromFoldable(tools.map(_.name)),
+                                Arr.fromFoldable(tools.map(_.version))
+                              )
+                            )
+                            .void
+                        )
+                   stated = aliases.filter(_.wellFormed).distinct
+                   _     <- IO.whenA(stated.nonEmpty)(
+                          session
+                            .execute(IndexUploadsStatements.insertAliases)(
+                              (
+                                id,
+                                Arr.fromFoldable(stated.map(_.name)),
+                                Arr.fromFoldable(stated.map(_.versions.fold("")(_._1))),
+                                Arr.fromFoldable(stated.map(_.alias)),
+                                Arr.fromFoldable(stated.map(_.versions.fold("")(_._2)))
+                              )
+                            )
+                            .void
+                        )
                  } yield ()
                }
              }
@@ -115,6 +148,14 @@ final class IndexUploads private (sessions: Resource[IO, Session[IO]], objects: 
     */
   def dependencies(id: UploadId): IO[Vector[ResolvedDependency]] =
     sessions.use(_.execute(IndexUploadsStatements.dependencies)(id)).map(_.toVector)
+
+  /** The tools `create` staged for the upload (ADR 0049); empty when it named none. */
+  def tools(id: UploadId): IO[Vector[ToolInfo]] =
+    sessions.use(_.execute(IndexUploadsStatements.tools)(id)).map(_.toVector)
+
+  /** The aliases and copies `create` staged for the upload (ADR 0051). */
+  def aliases(id: UploadId): IO[Vector[PackageAlias]] =
+    sessions.use(_.execute(IndexUploadsStatements.aliases)(id)).map(_.toVector)
 
   /** The indexed paths `create` staged as untracked (ADR 0046); `None` when the upload did
     * not know. Read apart from [[load]], which every finalize also runs, because the list
@@ -227,10 +268,6 @@ final case class UploadRow(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    /** What `createIndexUpload` declared the index's tool to be. The index's metadata must
-      * name the same one, which the worker checks (`IngestWorker.ToolMismatch`).
-      */
-    toolName: String,
     objectKey: String,
     /** GHE's word that the upload came from a job on a protected ref (ADR 0026). */
     fromProtectedRef: Boolean,
@@ -266,7 +303,6 @@ private object IndexUploadsStatements {
         String,
         String,
         SnapshotKind,
-        String,
         Long,
         String,
         UploadState,
@@ -277,18 +313,18 @@ private object IndexUploadsStatements {
     )
 
   private val insertEncoder: Encoder[InsertRow] =
-    Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: int8 *: text *:
+    Codecs.uploadId *: Codecs.repoId *: text *: text *: Codecs.snapshotKind *: int8 *: text *:
       Codecs.uploadState *: Codecs.instant *: bool *: bool *: _text.opt
 
   val insert: Command[InsertRow] =
     sql"""INSERT INTO index_upload
-            (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at,
+            (id, repo_id, commit_sha, ref, kind, size_bytes, object_key, state, expires_at,
              from_protected_ref, has_dependency_list, untracked_paths)
           VALUES ($insertEncoder)""".command
 
   private val loadDecoder: Decoder[UploadRow] =
     (Codecs.repoId *: text *: text *: text *: Codecs.visibility *: Codecs.gheRepoId.opt *:
-      text *: text *: Codecs.snapshotKind *: text *: text *: bool *: bool).map {
+      text *: text *: Codecs.snapshotKind *: text *: bool *: bool).map {
       case (
             repoId,
             org,
@@ -299,7 +335,6 @@ private object IndexUploadsStatements {
             commitSha,
             ref,
             kind,
-            toolName,
             objectKey,
             fromProtectedRef,
             hasDependencyList
@@ -310,7 +345,6 @@ private object IndexUploadsStatements {
           commitSha = commitSha,
           ref = ref,
           kind = kind,
-          toolName = toolName,
           objectKey = objectKey,
           fromProtectedRef = fromProtectedRef,
           hasDependencyList = hasDependencyList
@@ -319,7 +353,7 @@ private object IndexUploadsStatements {
 
   val loadForWorker: Query[UploadId, UploadRow] =
     sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch, r.visibility, r.ghe_repo_id,
-                 iu.commit_sha, iu.ref, iu.kind, iu.tool_name, iu.object_key, iu.from_protected_ref,
+                 iu.commit_sha, iu.ref, iu.kind, iu.object_key, iu.from_protected_ref,
                  iu.has_dependency_list
             FROM index_upload iu JOIN repo r ON r.id = iu.repo_id
            WHERE iu.id = ${Codecs.uploadId}""".query(loadDecoder)
@@ -338,6 +372,36 @@ private object IndexUploadsStatements {
            WHERE upload_id = ${Codecs.uploadId}"""
       .query(text *: text *: Codecs.dependencyScope.opt)
       .map { case (name, version, scope) => ResolvedDependency(name, version, scope) }
+
+  val insertTools: Command[(UploadId, Arr[String], Arr[String])] =
+    sql"""INSERT INTO index_upload_tool (upload_id, name, version)
+          SELECT ${Codecs.uploadId}, name, version
+            FROM unnest(${_text}, ${_text}) AS t(name, version)
+          ON CONFLICT DO NOTHING""".command
+
+  val tools: Query[UploadId, ToolInfo] =
+    sql"""SELECT name, version FROM index_upload_tool
+           WHERE upload_id = ${Codecs.uploadId}
+           ORDER BY name, version"""
+      .query(text *: text)
+      .map { case (name, version) => ToolInfo(name, version) }
+
+  /** Four parallel arrays, a version `''` for none: Skunk's arrays carry no nulls. */
+  val insertAliases: Command[(UploadId, Arr[String], Arr[String], Arr[String], Arr[String])] =
+    sql"""INSERT INTO index_upload_alias (upload_id, name_a, version_a, name_b, version_b)
+          SELECT ${Codecs.uploadId}, name_a, NULLIF(version_a, ''), name_b, NULLIF(version_b, '')
+            FROM unnest(${_text}, ${_text}, ${_text}, ${_text})
+                 AS a(name_a, version_a, name_b, version_b)
+          ON CONFLICT DO NOTHING""".command
+
+  val aliases: Query[UploadId, PackageAlias] =
+    sql"""SELECT name_a, name_b, version_a, version_b FROM index_upload_alias
+           WHERE upload_id = ${Codecs.uploadId}
+           ORDER BY name_a, name_b, version_a, version_b"""
+      .query(text *: text *: text.opt *: text.opt)
+      .map { case (name, alias, version, aliasVersion) =>
+        PackageAlias(name, alias, (version, aliasVersion).tupled)
+      }
 
   val untrackedPaths: Query[UploadId, Option[Arr[String]]] =
     sql"""SELECT untracked_paths FROM index_upload

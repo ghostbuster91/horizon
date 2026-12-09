@@ -49,11 +49,19 @@ final class SnapshotIngest private (
         placement <- writer.replaceSnapshot(repo, request)
         summary   <- placement match {
                      // Not this upload's to replace (ADR 0026): the index is not read.
-                     case SnapshotPlacement.Kept(existing)    => IO.pure(IngestSummary.kept(existing))
-                     case SnapshotPlacement.Created(snapshot) =>
+                     case SnapshotPlacement.Kept(existing) => IO.pure(IngestSummary.kept(existing))
+                     // A release's contents are a tag's upload's alone (ADR 0050).
+                     case SnapshotPlacement.TookHead(existing) =>
+                       IO.pure(IngestSummary.tookHead(existing))
+                     // Another job's snapshot, still being written: nothing of it is
+                     // touched, and this upload's job asks again later.
+                     case SnapshotPlacement.Waits(existing) =>
+                       IO.raiseError(ReleaseBeingWritten(existing))
+                     case SnapshotPlacement.Created(snapshot, kind) =>
                        ingest(
                          writer,
                          request,
+                         kind,
                          repo,
                          snapshot,
                          documents,
@@ -77,6 +85,7 @@ final class SnapshotIngest private (
   private def ingest(
       writer: SnapshotWriter,
       request: SnapshotRequest,
+      kind: SnapshotKind,
       repo: RepoId,
       snapshot: SnapshotId,
       documents: Stream[IO, ScipDocument],
@@ -89,25 +98,21 @@ final class SnapshotIngest private (
       documented <- documents.zipWithIndex
                       .evalMap { case (document, idx) =>
                         val count = (idx + 1L).toInt
-                        writeDocument(writer, request, repo, snapshot, document)
+                        writeDocument(writer, request, kind, repo, snapshot, document)
                           .flatTap(_ => IO.whenA(count % step == 0)(onProgress(count)))
                       }
                       .compile
                       .foldMonoid
       externals <- external.flatMap(writeExternal(writer, repo, snapshot, _))
       tally      = documented |+| externals
-      _         <- linkPackages(writer, request.kind, snapshot, tally)
+      _         <- linkPackages(writer, snapshot, tally)
+      _         <- recordAliases(writer, request, repo, snapshot, tally)
       _         <- request.dependencies.traverse_(writer.recordDependencies(snapshot, _))
-      _         <- writer.markReady(
-             snapshot,
-             repo,
-             request.ref,
-             request.metadata.tool.name,
-             tally.sentinelRatio
-           )
+      _         <- writer.markReady(snapshot, tally.sentinelRatio)
     } yield IngestSummary(
       snapshotId = snapshot,
       kept = false,
+      note = None,
       documents = tally.documents,
       symbols = tally.symbols,
       definitions = tally.definitions,
@@ -130,11 +135,11 @@ final class SnapshotIngest private (
   private def writeDocument(
       writer: SnapshotWriter,
       request: SnapshotRequest,
+      kind: SnapshotKind,
       repo: RepoId,
       snapshot: SnapshotId,
       rawDocument: ScipDocument
   ): IO[Tally] = {
-    val kind = request.kind
     // The indexer's own `relative_path` is nominally already repo-relative, but nothing
     // stops `./`, doubled slashes, or a stray `..` from reaching us — and an unnormalized
     // path here would both miss `git.blob` (which looks the path up verbatim) and let the
@@ -217,7 +222,8 @@ final class SnapshotIngest private (
                    ownDefinitions = parsed.ownDefinitions,
                    sentinelDefinitions = parsed.sentinelDefinitions,
                    provided = parsed.provided,
-                   consumed = parsed.consumed
+                   consumed = parsed.consumed,
+                   aliases = parsed.inferredAliases
                  )
                }
     } yield tally
@@ -293,7 +299,8 @@ final class SnapshotIngest private (
              } yield ()
            }
       // Cross-repo text search searches default-branch `branch_head` snapshots only (ADR
-      // 0027, 0039): skip `release` snapshots so old versions do not bloat the GIN index,
+      // 0027, 0039): skip `release` snapshots so old versions do not bloat the GIN index
+      // (`kind` is the row's, so a tag's upload that kept a branch's head is indexed),
       // and skip unchanged content whose `source_text` row is already indexed. Texts over
       // `MaxSearchTextBytes` or containing NUL bytes (which Postgres `text` rejects) are
       // left out of the search index without failing ingest.
@@ -332,23 +339,19 @@ final class SnapshotIngest private (
     * both defined and referenced here counts as provided only: "consumes" should mean a
     * dependency, not a repository's own code.
     *
-    * Release snapshots populate `package_provided_by` only (spec §3), which is the one
-    * thing a release still stores less of than a branch head (ADR 0038): recording
-    * `package_consumed_by` for a release would cause historical releases to pin their own
-    * dependencies indefinitely in `droppable_release_snapshot` and pollute
-    * `unprovided_package`, where every library an indexed library uses would then wait
-    * to be indexed too (ADR 0037).
+    * Every snapshot records both, a release too (ADR 0050 decision 5), so that a snapshot
+    * can gain or lose a head without being ingested again. What keeps a release's
+    * dependencies from being pinned by it, and every library an indexed library uses from
+    * waiting to be indexed too, is on the reading side: `droppable_release_snapshot` and
+    * `unprovided_package` count the consumers that are heads.
     */
   private def linkPackages(
       writer: SnapshotWriter,
-      kind: SnapshotKind,
       snapshot: SnapshotId,
       tally: Tally
   ): IO[Unit] = {
     val provided = tally.provided.toVector
-    val consumed =
-      if kind == SnapshotKind.Release then Vector.empty
-      else (tally.consumed -- tally.provided).toVector
+    val consumed = (tally.consumed -- tally.provided).toVector
     for {
       ids <- writer.upsertPackages(provided ++ consumed)
       _   <- writer.linkPackages(
@@ -357,6 +360,22 @@ final class SnapshotIngest private (
              consumed.flatMap(ids.get)
            )
     } yield ()
+  }
+
+  /** The snapshot's package aliases (ADR 0051): what the upload stated, and what its
+    * documents showed. A copy is an alias of the snapshot like any other; its versions
+    * are kept for the repository, when this upload is one that may state them.
+    */
+  private def recordAliases(
+      writer: SnapshotWriter,
+      request: SnapshotRequest,
+      repo: RepoId,
+      snapshot: SnapshotId,
+      tally: Tally
+  ): IO[Unit] = {
+    val stated = request.aliases.filter(_.wellFormed)
+    writer.recordAliases(snapshot, stated.map(_.pair), tally.aliases) *>
+      IO.whenA(request.statesCopies)(writer.recordCopies(repo, stated.filter(_.versions.isDefined)))
   }
 
   private def describe(failure: Throwable): String =
@@ -402,7 +421,9 @@ private final case class Tally(
     ownDefinitions: Int = 0,
     sentinelDefinitions: Int = 0,
     provided: Set[(String, String)] = Set.empty,
-    consumed: Set[(String, String)] = Set.empty
+    consumed: Set[(String, String)] = Set.empty,
+    /** Package names the documents showed to be one package (ADR 0051), smaller first. */
+    aliases: Set[(String, String)] = Set.empty
 ) {
 
   /** The share of this snapshot's own definitions that carry no coordinates (spec §7).
@@ -434,7 +455,8 @@ private object Tally {
         ownDefinitions = left.ownDefinitions + right.ownDefinitions,
         sentinelDefinitions = left.sentinelDefinitions + right.sentinelDefinitions,
         provided = left.provided ++ right.provided,
-        consumed = left.consumed ++ right.consumed
+        consumed = left.consumed ++ right.consumed,
+        aliases = left.aliases ++ right.aliases
       )
   }
 }
@@ -460,6 +482,7 @@ private final case class ParsedDocument(
       SymbolRow(
         hash = both.hash,
         key = both.key,
+        nameKey = SymbolKeys.nameKey(symbol),
         text = symbol.text,
         packageName = symbol.packageName,
         packageVersion = symbol.packageVersion,
@@ -585,6 +608,27 @@ private final case class ParsedDocument(
 
   def consumed: Set[(String, String)] =
     globals.values.toVector.flatMap(ParsedDocument.coordinates).toSet -- provided
+
+  /** The package names this document shows to be one package (ADR 0051 decision 2): two
+    * definition occurrences with the same range, whose symbols have the same scheme and
+    * descriptors and different package names. That is what a library indexed in two of
+    * its builds looks like, since the sources they share are one document (ADR 0049) and
+    * each definition in it has a symbol for each build.
+    *
+    * The same descriptors are asked for because one range often defines several things (a
+    * case class and its companion, a field and its accessor), which differ in their
+    * descriptors and share a package. Neither `local` symbols nor the sentinel package
+    * infer one, and the versions are not compared.
+    */
+  def inferredAliases: Set[(String, String)] =
+    occurrences
+      .filter(_.isDefinition)
+      .flatMap(occurrence => globals.get(occurrence.symbol).map(occurrence.range -> _))
+      .filterNot(_._2.isSentinelPackage)
+      .groupMap((range, symbol) => (range, symbol.scheme, symbol.descriptors))(_._2.packageName)
+      .values
+      .flatMap(_.distinct.sorted.combinations(2).map(pair => (pair(0), pair(1))))
+      .toSet
 }
 
 private object ParsedDocument {

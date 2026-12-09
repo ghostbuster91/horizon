@@ -18,8 +18,15 @@ final case class Snapshot(
     kind: GqlSnapshotKind,
     /** The git ref CI indexed it from: `refs/heads/...` or `refs/tags/...`. */
     ref: String,
+    /** The tag a `BRANCH_HEAD` is also the release of (ADR 0050); null for every other
+      * snapshot, a `RELEASE` included, whose tag is its `ref`.
+      */
+    releaseRef: Option[String],
     indexedAt: Option[Instant],
-    tool: ToolInfo,
+    /** What indexed it, one entry per index its upload merged (ADR 0049). For display:
+      * nothing is looked up by a tool.
+      */
+    tools: List[ToolInfo],
     tree: TreeArgs => ZQuery[ViewerContext, Throwable, List[TreeEntry]],
     /** Each of `paths`' `tree`, in the order asked: every directory above a file, say. */
     trees: TreesArgs => ZQuery[ViewerContext, Throwable, List[TreeListing]],
@@ -45,11 +52,31 @@ final case class SnapshotRow(
     commitSha: String,
     ref: String,
     kind: SnapshotKind,
-    toolName: String,
-    toolVersion: String,
+    releaseRef: Option[String],
+    tools: List[ToolInfo],
     indexedAt: Option[Instant],
     sentinelRatio: Option[Double]
 )
+
+/** What every statement that reads a `snapshot` row for the API selects beside its own
+  * columns: the tag it is also the release of (ADR 0050), and its tools (ADR 0049) as two
+  * parallel arrays, which is how Skunk carries a list in one row.
+  */
+object SnapshotColumns {
+
+  /** `release_ref` and the two tool arrays of the snapshot aliased `alias`. */
+  def of(alias: String): String =
+    s"""$alias.release_ref,
+        ARRAY(SELECT t.name FROM snapshot_tool t WHERE t.snapshot_id = $alias.id
+               ORDER BY t.name, t.version),
+        ARRAY(SELECT t.version FROM snapshot_tool t WHERE t.snapshot_id = $alias.id
+               ORDER BY t.name, t.version)"""
+
+  val decoder: skunk.Decoder[(Option[String], List[ToolInfo])] =
+    (text.opt *: _text *: _text).map { case (releaseRef, names, versions) =>
+      (releaseRef, names.flattenTo(List).zip(versions.flattenTo(List)).map(ToolInfo.apply))
+    }
+}
 
 object SnapshotResolver {
 
@@ -58,8 +85,9 @@ object SnapshotResolver {
       commitSha = row.commitSha,
       kind = Mappings.snapshotKind(row.kind),
       ref = row.ref,
+      releaseRef = row.releaseRef,
       indexedAt = row.indexedAt,
-      tool = ToolInfo(row.toolName, row.toolVersion),
+      tools = row.tools,
       tree = args => treeQuery(row, args, env),
       trees = args => treesQuery(row, args, env),
       files = args => filesQuery(row, args, env),

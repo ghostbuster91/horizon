@@ -1,20 +1,67 @@
 package horizon.cli
 
+import java.io.OutputStream
+
+import cats.data.NonEmptyList
 import cats.effect.{IO, Ref, Resource}
+import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 
-import horizon.scip.index.{FillSummary, ScipMetadata, ScipTextFill, SourceTexts}
+import horizon.scip.index.{
+  FillSummary,
+  ScipIndexMerge,
+  ScipIndexReader,
+  ScipMetadata,
+  ScipTextFill,
+  SourceTexts
+}
 
-/** The index `horizon upload` actually sends: the indexer's, with `Document.text` filled
-  * in from the checkout (ADR 0014).
+/** The index `horizon upload` actually sends: the job's indexes as one (ADR 0049), with
+  * `Document.text` filled in from the checkout (ADR 0014).
   *
   * Written to a temporary file rather than streamed straight into the PUT because the
   * upload declares its size up front (`createIndexUpload`'s `sizeBytes`, checked again at
-  * finalize, spec §6), and the size is only known once every document has been filled.
+  * finalize, spec §6), and the size is only known once every document has been written.
   */
 object IndexFill {
 
-  /** The filled copy of `index`, deleted when the resource is released. */
+  /** What [[merged]] wrote: the one index to upload, what the fill did, and the tool of
+    * each index given, as `(name, version)`, in the order given and each once.
+    */
+  final case class MergedIndex(path: Path, summary: FillSummary, tools: Vector[(String, String)])
+
+  /** `indexes` as one index over `checkout`, deleted when the resource is released.
+    *
+    * All of them or nothing (ADR 0049 decision 5): an index that is missing, unreadable,
+    * or that cannot be placed or merged fails this, before anything is uploaded.
+    */
+  def merged(
+      indexes: NonEmptyList[IndexArgument],
+      checkout: CheckoutSources
+  ): Resource[IO, MergedIndex] =
+    for {
+      _      <- Resource.eval(indexes.traverse_(index => requireIndex(index.path)))
+      out    <- Files[IO].tempFile(None, "horizon-index-", ".scip", None)
+      result <- Resource.eval(writing(out) { os =>
+                  ScipIndexMerge.merge(
+                    indexes.map { index =>
+                      ScipIndexMerge.Input(
+                        name = index.path.toString,
+                        open = fs2.io.toInputStreamResource(Files[IO].readAll(index.path)),
+                        place = checkout.place(index, alone = indexes.tail.isEmpty)
+                      )
+                    },
+                    os,
+                    checkout.projectRoot,
+                    checkout.files
+                  )
+                })
+    } yield MergedIndex(out, result.summary, result.tools.map(tool => (tool.name, tool.version)))
+
+  /** The filled copy of the one index of a plain directory (`horizon indexer`, ADR 0037),
+    * deleted when the resource is released. The index stays as it is rooted, and
+    * `sources` alone says what its files are.
+    */
   def filled(
       index: Path,
       sources: ScipMetadata => IO[SourceTexts[IO]]
@@ -22,15 +69,37 @@ object IndexFill {
     for {
       _       <- Resource.eval(requireIndex(index))
       out     <- Files[IO].tempFile(None, "horizon-index-", ".scip", None)
-      summary <- Resource.eval(fill(index, out, sources))
+      summary <- Resource.eval(
+                   fs2.io
+                     .toInputStreamResource(Files[IO].readAll(index))
+                     .use(in => writing(out)(os => ScipTextFill.fill(in, os)(sources)))
+                 )
     } yield (out, summary)
+
+  /** The tool of each index, read off its leading metadata alone, as [[MergedIndex.tools]]
+    * has them. For indexes that are uploaded without being rewritten (`--no-fill-text`).
+    */
+  def tools(indexes: NonEmptyList[IndexArgument]): IO[Vector[(String, String)]] =
+    indexes.toList.toVector
+      .traverse { index =>
+        requireIndex(index.path) *>
+          fs2.io
+            .toInputStreamResource(Files[IO].readAll(index.path))
+            .use(ScipIndexReader.open(_).map(_.metadata.tool))
+            .adaptError { case failure: horizon.scip.index.ScipIndexException =>
+              CliException(s"${index.path}: ${failure.getMessage}")
+            }
+            .map(tool => (tool.name, tool.version))
+      }
+      .map(_.distinct)
 
   /** What the CI log should say about a fill: one line of totals, then every path that
     * could not be filled, so that a misconfigured step names its own problem, then one line
     * for the tracked files the index did not name (ADR 0033). Those skipped are counted, not
     * listed: images and fonts are skipped as a matter of course, and would drown the rest.
-    * Last, when git could be asked, one line for the indexed files it does not track (ADR
-    * 0046).
+    * Then, when git could be asked, one line for the indexed files it does not track (ADR
+    * 0046). Last, when several indexes named one file, how many such files there were (ADR
+    * 0049).
     */
   def describe(summary: FillSummary): List[String] = {
     val totals =
@@ -47,7 +116,10 @@ object IndexFill {
       s"Indexed files git does not track at the commit (generated sources, mostly): " +
         s"${paths.size}. They open in Horizon, not on the code host."
     )
-    (totals :: (missing ++ refused).toList) ++ (unindexed :: untracked.toList)
+    val merged = Option.when(summary.merged > 0)(
+      s"Files more than one index names, each written as one document: ${summary.merged}."
+    )
+    (totals :: (missing ++ refused).toList) ++ (unindexed :: untracked.toList) ++ merged.toList
   }
 
   private def requireIndex(index: Path): IO[Unit] =
@@ -57,30 +129,19 @@ object IndexFill {
       )
     }
 
-  /** fs2 end to end: the index is read as a byte stream handed to the fill as an
-    * `InputStream`, and the fill's `OutputStream` is turned back into a byte stream
-    * written to `out`. The summary is only known when the fill finishes, inside the
-    * writer, hence the `Ref`.
+  /** fs2 end to end: `write`'s `OutputStream` is turned into a byte stream written to
+    * `out`. What `write` answers is only known when it finishes, inside the writer, hence
+    * the `Ref`.
     */
-  private def fill(
-      index: Path,
-      out: Path,
-      sources: ScipMetadata => IO[SourceTexts[IO]]
-  ): IO[FillSummary] =
-    Ref.of[IO, Option[FillSummary]](None).flatMap { result =>
+  private def writing[A](out: Path)(write: OutputStream => IO[A]): IO[A] =
+    Ref.of[IO, Option[A]](None).flatMap { result =>
       fs2.io
-        .toInputStreamResource(Files[IO].readAll(index))
-        .use { in =>
-          fs2.io
-            .readOutputStream[IO](ChunkSize) { os =>
-              ScipTextFill.fill(in, os)(sources).flatMap(summary => result.set(Some(summary)))
-            }
-            .through(Files[IO].writeAll(out))
-            .compile
-            .drain
-        } >> result.get.flatMap {
-        case Some(summary) => IO.pure(summary)
-        case None          => IO.raiseError(IllegalStateException("the fill ended without a summary"))
+        .readOutputStream[IO](ChunkSize)(os => write(os).flatMap(done => result.set(Some(done))))
+        .through(Files[IO].writeAll(out))
+        .compile
+        .drain >> result.get.flatMap {
+        case Some(done) => IO.pure(done)
+        case None       => IO.raiseError(IllegalStateException("the fill ended without a summary"))
       }
     }
 

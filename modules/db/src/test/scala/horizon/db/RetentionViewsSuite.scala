@@ -169,9 +169,9 @@ object RetentionViewsSuite extends SimpleIOSuite {
   }
 
   pureTest("a release that consumes its own package does not keep itself alive") {
-    // A release snapshot records what it consumes too, and a multi-module build can
-    // consume a package it also provides. Without the `consumer.id <> s.id` guard every
-    // such release would be immortal.
+    // A release snapshot records what it consumes too (ADR 0050), and a multi-module build
+    // can consume a package it also provides. Consumption is read from heads, so no
+    // release keeps itself, or another release, alive.
     val database = TestPostgres.migrated("droppable_self")
     database.withConnection { connection =>
       val rows    = Rows(connection)
@@ -208,6 +208,198 @@ object RetentionViewsSuite extends SimpleIOSuite {
         status = "pending"
       )
       expect.same(0L, connection.count("SELECT count(*) FROM droppable_release_snapshot"))
+    }
+  }
+
+  pureTest("what a release consumes keeps nothing and puts nothing on the queue") {
+    // ADR 0050 decision 5: every snapshot records `package_consumed_by`, and both views
+    // count the consumers that are heads. Otherwise a release would pin its own
+    // dependencies, and every library an indexed library uses would wait to be indexed.
+    val database = TestPostgres.migrated("consumed_by_release")
+    database.withConnection { connection =>
+      val rows       = Rows(connection)
+      val dependency = rows.snapshot(
+        rows.repo("acme", "dependency"),
+        commitSha = Rows.sha(1),
+        kind = "release",
+        ref = "refs/tags/v1"
+      )
+      val consumer = rows.snapshot(
+        rows.repo("acme", "library"),
+        commitSha = Rows.sha(2),
+        kind = "release",
+        ref = "refs/tags/v2"
+      )
+      val provided = rows.pkg("maven/com.example/dependency", "1.0.0")
+      val missing  = rows.pkg("maven/com.example/elsewhere", "3.0.0")
+      rows.provides(provided, dependency)
+      rows.consumes(provided, consumer)
+      rows.consumes(missing, consumer)
+      expect.same(
+        2L,
+        connection.count("SELECT count(*) FROM droppable_release_snapshot")
+      ) and expect.same(0L, connection.count("SELECT count(*) FROM unprovided_package"))
+    }
+  }
+
+  pureTest("a release is kept for a package only when the exact step would read it") {
+    // ADR 0050 decision 6. Three releases of a repository of many packages all provide a
+    // package that did not change, and one consumer uses it. Resolution takes the release
+    // indexed last, so only that one is kept for it; and once the default branch's head
+    // provides it too, none is.
+    val database = TestPostgres.migrated("droppable_shadowed")
+    database.withConnection { connection =>
+      val rows     = Rows(connection)
+      val registry = rows.repo("acme", "registry")
+      val stable   = rows.pkg("maven/com.example/stable", "1.0.0")
+      val tags     = List("refs/tags/r1", "refs/tags/r2", "refs/tags/r3")
+      tags.zipWithIndex.foreach { (tag, index) =>
+        val release =
+          rows.snapshot(registry, commitSha = Rows.sha(10 + index), kind = "release", ref = tag)
+        rows.provides(stable, release)
+      }
+      rows.consumes(stable, rows.snapshot(rows.repo("acme", "consumer"), commitSha = Rows.sha(1)))
+
+      def droppable(): Vector[String] =
+        connection.query("SELECT ref FROM droppable_release_snapshot ORDER BY ref")(_.getString(1))
+
+      val newestKept = expect.same(Vector("refs/tags/r1", "refs/tags/r2"), droppable())
+
+      // A head that carries a release is one resolution reads as a release too.
+      val marked = rows.snapshot(
+        registry,
+        commitSha = Rows.sha(20),
+        ref = "refs/heads/feature",
+        releaseRef = "refs/tags/r4"
+      )
+      rows.provides(stable, marked)
+      val markedShadows = expect.same(tags.toVector, droppable())
+
+      val _ = connection.exec("DELETE FROM snapshot WHERE id = ?", marked)
+      rows.provides(stable, rows.snapshot(registry, commitSha = Rows.sha(21)))
+      newestKept and markedShadows and expect.same(tags.toVector, droppable())
+    }
+  }
+
+  pureTest("a consumer of a bundle keeps the release whose package the bundle carries") {
+    // ADR 0051 decision 9. A registry's consumer names the bundle it generated from; the
+    // registry's release provides the namespace. They meet through the copy the registry
+    // stated, at the versions it stated.
+    val database = TestPostgres.migrated("droppable_copy")
+    database.withConnection { connection =>
+      val rows      = Rows(connection)
+      val registry  = rows.repo("acme", "registry")
+      val namespace = rows.pkg("maven/com.example/greeter", "1.2.0")
+      val older     = rows.pkg("maven/com.example/greeter", "1.1.0")
+      val bundle    = rows.pkg("maven/com.example/bundle", "7.0.0")
+      val current   =
+        rows.snapshot(registry, commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/r2")
+      val previous =
+        rows.snapshot(registry, commitSha = Rows.sha(2), kind = "release", ref = "refs/tags/r1")
+      rows.provides(namespace, current)
+      rows.provides(older, previous)
+      rows.consumes(bundle, rows.snapshot(rows.repo("acme", "service"), commitSha = Rows.sha(3)))
+
+      def droppable(): Vector[String] =
+        connection.query("SELECT ref FROM droppable_release_snapshot ORDER BY ref")(_.getString(1))
+
+      val unjoined = expect.same(Vector("refs/tags/r1", "refs/tags/r2"), droppable())
+      rows.copy(
+        registry,
+        "maven/com.example/bundle"  -> "7.0.0",
+        "maven/com.example/greeter" -> "1.2.0"
+      )
+      unjoined and expect.same(Vector("refs/tags/r1"), droppable())
+    }
+  }
+
+  pureTest("a consumer of one build keeps the release of another build at that version") {
+    // ADR 0051 decision 9: the same version of each package aliased to the one consumed.
+    val database = TestPostgres.migrated("droppable_alias")
+    database.withConnection { connection =>
+      val rows    = Rows(connection)
+      val library = rows.repo("acme", "library")
+      val scala3  = rows.pkg("maven/com.example/foo_3", "2.0.0")
+      val older   = rows.pkg("maven/com.example/foo_3", "1.0.0")
+      val scala2  = rows.pkg("maven/com.example/foo_2.13", "2.0.0")
+      val release =
+        rows.snapshot(library, commitSha = Rows.sha(1), kind = "release", ref = "refs/tags/v2")
+      val previous =
+        rows.snapshot(library, commitSha = Rows.sha(2), kind = "release", ref = "refs/tags/v1")
+      rows.provides(scala3, release)
+      rows.provides(older, previous)
+      rows.consumes(scala2, rows.snapshot(rows.repo("acme", "service"), commitSha = Rows.sha(3)))
+
+      def droppable(): Vector[String] =
+        connection.query("SELECT ref FROM droppable_release_snapshot ORDER BY ref")(_.getString(1))
+
+      val unjoined = expect.same(Vector("refs/tags/v1", "refs/tags/v2"), droppable())
+      rows.alias(release, "maven/com.example/foo_3", "maven/com.example/foo_2.13")
+      unjoined and expect.same(Vector("refs/tags/v1"), droppable())
+    }
+  }
+
+  pureTest("an alias counts while a snapshot resolution reads holds it and provides a name") {
+    // ADR 0051 decision 3. A pull request's snapshot is not one resolution reads, and a
+    // snapshot that provides neither name states nothing about them.
+    val database = TestPostgres.migrated("alias_in_force")
+    database.withConnection { connection =>
+      val rows    = Rows(connection)
+      val library = rows.repo("acme", "library")
+      val jvm     = rows.pkg("maven/com.example/foo_3", "1.0.0")
+
+      def aliases(): Vector[(String, String)] =
+        connection.query("SELECT DISTINCT name, alias FROM package_alias ORDER BY name, alias")(r =>
+          (r.getString(1), r.getString(2))
+        )
+
+      val pullRequest =
+        rows.snapshot(library, commitSha = Rows.sha(1), ref = "refs/pull/7/merge")
+      rows.provides(jvm, pullRequest)
+      rows.alias(pullRequest, "maven/com.example/foo_3", "maven/com.example/foo_sjs1_3")
+      val notRead = expect.same(Vector.empty, aliases())
+
+      val stranger = rows.snapshot(rows.repo("acme", "stranger"), commitSha = Rows.sha(2))
+      rows.alias(stranger, "maven/com.example/foo_3", "maven/com.example/foo_native0.5_3")
+      val notProvided = expect.same(Vector.empty, aliases())
+
+      val head = rows.snapshot(library, commitSha = Rows.sha(3))
+      rows.provides(jvm, head)
+      rows.alias(head, "maven/com.example/foo_3", "maven/com.example/foo_2.13")
+      notRead and notProvided and expect.same(
+        Vector(
+          "maven/com.example/foo_2.13" -> "maven/com.example/foo_3",
+          "maven/com.example/foo_3"    -> "maven/com.example/foo_2.13"
+        ),
+        aliases()
+      )
+    }
+  }
+
+  pureTest("a package some repository states a copy for is not on the onboarding queue") {
+    // ADR 0051 decision 9: a bundle's code is the registry's, and is never indexed from
+    // its jar. A package that only has an alias stays: indexing that build is how it gets
+    // exact answers.
+    val database = TestPostgres.migrated("unprovided_copy")
+    database.withConnection { connection =>
+      val rows     = Rows(connection)
+      val registry = rows.repo("acme", "registry")
+      val head     = rows.snapshot(registry, commitSha = Rows.sha(1))
+      rows.provides(rows.pkg("maven/com.example/greeter", "1.2.0"), head)
+      rows.provides(rows.pkg("maven/com.example/foo_3", "1.0.0"), head)
+      rows.alias(head, "maven/com.example/foo_3", "maven/com.example/foo_2.13")
+      rows.copy(
+        registry,
+        "maven/com.example/bundle"  -> "7.0.0",
+        "maven/com.example/greeter" -> "1.2.0"
+      )
+      val service = rows.snapshot(rows.repo("acme", "service"), commitSha = Rows.sha(2))
+      rows.consumes(rows.pkg("maven/com.example/bundle", "7.0.0"), service)
+      rows.consumes(rows.pkg("maven/com.example/foo_2.13", "1.0.0"), service)
+      expect.same(
+        Vector("maven/com.example/foo_2.13"),
+        connection.query("SELECT name FROM unprovided_package ORDER BY name")(_.getString(1))
+      )
     }
   }
 }

@@ -37,7 +37,10 @@ final case class Query(
       Throwable,
       List[UnindexedArtifact]
     ],
-    approvedArtifacts: ZQuery[ViewerContext, Throwable, List[ApprovedArtifact]]
+    approvedArtifacts: ZQuery[ViewerContext, Throwable, List[ApprovedArtifact]],
+    // An artifact indexer's: the approvals it has still to look for the other builds of
+    // (ADR 0052).
+    unexpandedArtifactApprovals: ZQuery[ViewerContext, Throwable, List[UnexpandedArtifact]]
 )
 
 /** Spec §6's ingest control plane mutations — the only two fields in this schema that
@@ -47,12 +50,15 @@ final case class Query(
 final case class Mutation(
     createIndexUpload: CreateIndexUploadArgs => ZQuery[ViewerContext, Throwable, IndexUpload],
     finalizeIndexUpload: FinalizeIndexUploadArgs => ZQuery[ViewerContext, Throwable, IngestJob],
+    // A tag's job, or the default branch's, without an index (ADR 0050).
+    markRelease: MarkReleaseArgs => ZQuery[ViewerContext, Throwable, Boolean],
     // An admin's (ADR 0037).
     approveArtifact: ArtifactArgs => ZQuery[ViewerContext, Throwable, Boolean],
     revokeArtifactApproval: ArtifactArgs => ZQuery[ViewerContext, Throwable, Boolean],
     retryArtifactIndex: ArtifactVersionArgs => ZQuery[ViewerContext, Throwable, Boolean],
     // An artifact indexer's.
     claimArtifactIndex: ZQuery[ViewerContext, Throwable, Option[ArtifactIndexClaim]],
+    expandArtifactApproval: ExpandArtifactApprovalArgs => ZQuery[ViewerContext, Throwable, Int],
     createArtifactIndexUpload: CreateArtifactIndexUploadArgs => ZQuery[
       ViewerContext,
       Throwable,
@@ -81,17 +87,20 @@ object Roots {
       ingestJob = args => IngestResolver.ingestJob(args, env),
       isIndexed = args => IngestResolver.isIndexed(args, env),
       unindexedArtifacts = args => ArtifactResolver.unindexed(args, env),
-      approvedArtifacts = ArtifactResolver.approved(env)
+      approvedArtifacts = ArtifactResolver.approved(env),
+      unexpandedArtifactApprovals = ArtifactResolver.unexpanded(env)
     )
 
   def mutation(env: Env): Mutation =
     Mutation(
       createIndexUpload = args => IngestResolver.createIndexUpload(args, env),
       finalizeIndexUpload = args => IngestResolver.finalizeIndexUpload(args, env),
+      markRelease = args => IngestResolver.markRelease(args, env),
       approveArtifact = args => ArtifactResolver.approve(args, env),
       revokeArtifactApproval = args => ArtifactResolver.revoke(args, env),
       retryArtifactIndex = args => ArtifactResolver.retry(args, env),
       claimArtifactIndex = ArtifactResolver.claim(env),
+      expandArtifactApproval = args => ArtifactResolver.expand(args, env),
       createArtifactIndexUpload = args => ArtifactResolver.createUpload(args, env),
       finalizeArtifactIndexUpload = args => ArtifactResolver.finalizeUpload(args, env),
       failArtifactIndex = args => ArtifactResolver.fail(args, env)

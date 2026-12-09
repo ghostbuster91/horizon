@@ -10,7 +10,7 @@ import zio.query.{DataSource, Request}
 
 import horizon.api.{Bridge, GqlResolutionPrecision, RepoAccess}
 import horizon.db.*
-import horizon.resolution.VersionOrder
+import horizon.resolution.{ResolvableSnapshots, SymbolNames, VersionOrder}
 import horizon.scip.{Digest128, RepoId}
 
 /** The GraphQL-facing half of spec §2's resolution algorithm — a batched sibling of
@@ -20,9 +20,11 @@ import horizon.scip.{Digest128, RepoId}
   * definition]`... fans out to thousands of lookups," and a document view asking every
   * occurrence's symbol for its definition cannot mean one `resolve` call per occurrence.
   *
-  * Same three steps (local, exact, approximate — sentinel symbols stop at step 2, same as
-  * there), batched per distinct `fromSnapshot` in one request chunk: one `IN (...)` query
-  * per step per snapshot, covering every requested symbol at once, rather than per symbol.
+  * Same steps (local, exact and a stated copy's exact, approximate under every name of the
+  * symbol's package — sentinel symbols stop at step 2, same as there), batched per distinct
+  * `fromSnapshot` in one request chunk: one `IN (...)` query per step per snapshot,
+  * covering every requested symbol at once, rather than per symbol. The names are ADR
+  * 0051's, read through `horizon.resolution.SymbolNames`.
   * Visibility is filtered in SQL by the request's [[RepoAccess]] directly in each step's
   * join, per spec §5's "filtering happens in SQL, not after".
   */
@@ -92,11 +94,14 @@ object DefinitionDataSource {
       exactCandidates = afterLocal.filter(id => !meta.get(id).forall(_.isSentinelPackage))
       exact          <- fetchExact(session, access, exactCandidates)
       afterExact      = exactCandidates.filterNot(exact.contains)
-      approximate    <- fetchApproximate(session, access, afterExact, meta)
+      copied         <- fetchCopied(session, access, afterExact, meta)
+      afterCopied     = afterExact.filterNot(copied.contains)
+      approximate    <- fetchApproximate(session, access, afterCopied, meta)
     } yield symbolIds.map { id =>
       val result = local
         .get(id)
         .orElse(exact.get(id))
+        .orElse(copied.get(id))
         .map(_.toView(GqlResolutionPrecision.EXACT))
         .orElse(approximate.get(id).map(_.toView(GqlResolutionPrecision.APPROXIMATE)))
       DefinitionRequest(id, fromSnapshot, access) -> result
@@ -105,7 +110,9 @@ object DefinitionDataSource {
   private final case class Meta(
       symbolKey: Digest128,
       pkgVersion: String,
-      isSentinelPackage: Boolean
+      isSentinelPackage: Boolean,
+      /** The symbol string, which its other names are computed from (ADR 0051). */
+      text: String
   )
 
   private final case class Found(
@@ -155,11 +162,35 @@ object DefinitionDataSource {
     if ids.isEmpty then IO.pure(Map.empty)
     else session.execute(Statements.exact(ids.size))((ids, access)).map(_.toMap)
 
-  /** Step 4: one query across every still-missing symbol's version-stripped key, then
-    * ranked per symbol in Scala with the same rule `DefinitionResolution` uses — "highest
-    * version ≤ the one requested, else newest" (`VersionOrder`) — because the ranking
-    * target (each symbol's own `pkg_version`) differs per symbol and cannot be pushed into
-    * one shared `ORDER BY`.
+  /** The exact step again, for each still-missing symbol as the packages its own is
+    * stated to carry spell it (a copy, ADR 0051 decision 8). The answer is exact: the
+    * producer says it is the same code at that version.
+    */
+  private def fetchCopied(
+      session: Session[IO],
+      access: RepoAccess,
+      ids: List[SymbolId],
+      meta: Map[SymbolId, Meta]
+  ): IO[Map[SymbolId, Found]] = {
+    val symbols =
+      ids.flatMap(id => meta.get(id).flatMap(m => SymbolNames.global(m.text)).map(id -> _))
+    if symbols.isEmpty then IO.pure(Map.empty)
+    else
+      for {
+        carried <- SymbolNames.sql(session).carried(symbols)
+        found   <- fetchExact(session, access, carried.values.flatten.toList.distinct)
+      } yield carried.flatMap { (id, candidates) =>
+        candidates.sortBy(_.value).collectFirst(Function.unlift(found.get)).map(id -> _)
+      }
+  }
+
+  /** Step 4: one query across every still-missing symbol's version-stripped key, and the
+    * key of the same symbol under each name aliased to its package (ADR 0051 decision 5),
+    * then ranked per symbol in Scala with the same rule `DefinitionResolution` uses —
+    * "highest version ≤ the one requested, else newest" (`VersionOrder`) — because the
+    * ranking target (each symbol's own `pkg_version`) differs per symbol and cannot be
+    * pushed into one shared `ORDER BY`. A symbol's own key is ranked first, so that among
+    * equal versions its own package answers.
     */
   private def fetchApproximate(
       session: Session[IO],
@@ -167,17 +198,21 @@ object DefinitionDataSource {
       ids: List[SymbolId],
       meta: Map[SymbolId, Meta]
   ): IO[Map[SymbolId, Found]] = {
-    val keys = ids.flatMap(meta.get).map(_.symbolKey).distinct
-    if keys.isEmpty then IO.pure(Map.empty)
+    val own = ids.flatMap(meta.get).map(_.symbolKey).distinct
+    if own.isEmpty then IO.pure(Map.empty)
     else
-      session.execute(Statements.approximate(keys.size))((keys, access)).map { candidates =>
-        val byKey = candidates.groupMap(_._1)(_._2)
-        ids.flatMap { id =>
-          meta.get(id).flatMap { m =>
-            rank(byKey.getOrElse(m.symbolKey, Nil), m.pkgVersion).map(id -> _)
-          }
-        }.toMap
-      }
+      for {
+        aliases    <- SymbolNames.sql(session).aliasKeys(own)
+        keys        = (own ++ aliases.values.flatten).distinct
+        candidates <- session.execute(Statements.approximate(keys.size))((keys, access))
+        byKey       = candidates.groupMap(_._1)(_._2)
+      } yield ids.flatMap { id =>
+        meta.get(id).flatMap { m =>
+          val names =
+            m.symbolKey :: aliases.getOrElse(m.symbolKey, Set.empty).toList.sortBy(_.toHex)
+          rank(names.flatMap(byKey.getOrElse(_, Nil)), m.pkgVersion).map(id -> _)
+        }
+      }.toMap
   }
 
   /** `VersionOrder.pickBest` is the same ranking rule `DefinitionResolution.rank` uses —
@@ -194,11 +229,11 @@ object DefinitionDataSource {
       }
 
     def meta(size: Int): skunk.Query[List[SymbolId], (SymbolId, Meta)] =
-      sql"""SELECT id, symbol_key, pkg_version, is_sentinel_package
+      sql"""SELECT id, symbol_key, pkg_version, is_sentinel_package, symbol_text
               FROM symbol
              WHERE id IN (${Codecs.symbolId.list(size)})"""
-        .query(Codecs.symbolId *: Codecs.digest128 *: text *: bool)
-        .map { case (id, key, version, sentinel) => id -> Meta(key, version, sentinel) }
+        .query(Codecs.symbolId *: Codecs.digest128 *: text *: bool *: text)
+        .map { case (id, key, version, sentinel, text) => id -> Meta(key, version, sentinel, text) }
 
     def local(
         size: Int
@@ -224,8 +259,9 @@ object DefinitionDataSource {
               JOIN repo r ON r.id = s.repo_id
              WHERE d.symbol_id IN (${Codecs.symbolId.list(size)})
                AND s.status = 'ready' AND ${RepoAccess.visible("r")}
-               AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-             ORDER BY d.symbol_id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
+               AND #${ResolvableSnapshots.read("s", "r")}
+             ORDER BY d.symbol_id, #${ResolvableSnapshots.headFirst("s", "r")},
+                      s.indexed_at DESC NULLS LAST,
                       d.document_id, d.sl, d.sc"""
         .query(Codecs.symbolId *: foundDecoder)
 
@@ -251,8 +287,9 @@ object DefinitionDataSource {
                      WHERE sym.symbol_key IN (${Codecs.digest128.list(size)})
                        AND NOT sym.is_sentinel_package
                        AND s.status = 'ready' AND ${RepoAccess.visible("r")}
-                       AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-                     ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
+                       AND #${ResolvableSnapshots.read("s", "r")}
+                     ORDER BY sym.id, #${ResolvableSnapshots.headFirst("s", "r")},
+                              s.indexed_at DESC NULLS LAST,
                               d.document_id, d.sl, d.sc) candidate
              ORDER BY indexed_at DESC NULLS LAST, snapshot_id DESC"""
         .query(Codecs.digest128 *: text *: foundDecoder)

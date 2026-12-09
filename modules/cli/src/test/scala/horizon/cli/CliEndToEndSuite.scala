@@ -20,9 +20,9 @@ import zio.{Runtime, Task, Unsafe}
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{ApiHarness, Env}
 import horizon.db.{Sessions, SnapshotKind, Visibility}
-import horizon.ingest.{IngestWorker, ResolvedDependency}
+import horizon.ingest.{IngestWorker, PackageAlias, ReleaseClaim, ResolvedDependency}
 import horizon.objects.InMemoryObjectStore
-import horizon.scip.index.Fixtures
+import horizon.scip.index.{Fixtures, ToolInfo}
 
 /** End-to-end tests exercising the CLI admin SQL layer and the full CI upload flow
   * (`AdminSql` → `UploadClient` → real Caliban `GraphQLRoutes` → streaming presigned PUT
@@ -123,7 +123,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                         commitSha = commitSha,
                                         ref = "refs/heads/main",
                                         kind = SnapshotKind.BranchHead,
-                                        toolName = "scip-java",
+                                        tools = Vector(ToolInfo("scip-java", "0.10.0")),
                                         gheToken = Some("ghp_ci")
                                       )
                                     )
@@ -140,7 +140,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             commitSha = commitSha,
                             ref = "refs/heads/main",
                             kind = SnapshotKind.BranchHead,
-                            toolName = "scip-java",
+                            tools = Vector(ToolInfo("scip-java", "0.10.0")),
                             gheToken = Some("ghp_ci"),
                             dependencies = Some(
                               Vector(
@@ -153,6 +153,14 @@ object CliEndToEndSuite extends SimpleIOSuite {
                                   "maven/org.apache.logging.log4j/log4j-core",
                                   "2.14.1"
                                 )
+                              )
+                            ),
+                            packageAliases = Vector(
+                              PackageAlias("maven/com.acme/common_3", "maven/com.acme/common_2.13"),
+                              PackageAlias(
+                                "maven/com.acme/bundle",
+                                "maven/com.acme/common_3",
+                                Some(("7.0.0", "1.0.0"))
                               )
                             )
                           )
@@ -197,15 +205,68 @@ object CliEndToEndSuite extends SimpleIOSuite {
                       notAToken <- uploader
                                      .isIndexed(indexed(endpoint, "invalid-token", commitSha))
                                      .attempt
+                      // ADR 0049, 0051: what the upload said of itself is the snapshot's.
+                      described <- resources.pool.use { session =>
+                                     for {
+                                       tools <- session.execute(
+                                                  sql"SELECT name, version FROM snapshot_tool"
+                                                    .query(text *: text)
+                                                )
+                                       aliases <-
+                                         session.unique(
+                                           sql"SELECT count(*) FROM snapshot_package_alias"
+                                             .query(int8)
+                                         )
+                                       copies <-
+                                         session.unique(
+                                           sql"SELECT count(*) FROM package_copy".query(int8)
+                                         )
+                                     } yield (tools, aliases, copies)
+                                   }
+                      // ADR 0050: the tag's job asks for the branch's snapshot to be its
+                      // release. The index is a leaf's and provides nothing, so no version
+                      // is backed by it, until it provides the package the release names.
+                      mark = MarkReleaseRequest(
+                               endpoint = endpoint,
+                               bearerToken = bearerToken,
+                               org = "acme",
+                               name = "common",
+                               commitSha = commitSha,
+                               ref = "refs/tags/v1.0.0",
+                               claim = ReleaseClaim.Version("1.0.0"),
+                               gheToken = Some("ghp_ci")
+                             )
+                      unbacked <- uploader.markRelease(mark)
+                      _        <- resources.pool.use { session =>
+                             session.execute(
+                               sql"""WITH published AS (
+                                       INSERT INTO package (name, version)
+                                       VALUES ('maven/com.acme/common', '1.0.0') RETURNING id
+                                     )
+                                     INSERT INTO package_provided_by (package_id, snapshot_id)
+                                     SELECT published.id, s.id FROM published, snapshot s""".command
+                             )
+                           }
+                      marked <- uploader.markRelease(
+                                  mark.copy(claim =
+                                    ReleaseClaim.Packages(List("maven/com.acme/common" -> "1.0.0"))
+                                  )
+                                )
+                      released <- uploader.isIndexed(
+                                    indexed(endpoint, bearerToken, commitSha)
+                                      .copy(ref = "refs/tags/v1.0.0", kind = SnapshotKind.Release)
+                                  )
                     } yield (
                       (rejected, enqueued, claimed, polled, docCount, recorded),
-                      (before, after, tagged, notAToken, dependencies)
+                      (before, after, tagged, notAToken, dependencies),
+                      (described, unbacked, marked, released)
                     )
                   }
       } yield {
         val (
           (rejected, enqueued, claimed, polled, docCount, recorded),
-          (before, after, tagged, notAToken, dependencies)
+          (before, after, tagged, notAToken, dependencies),
+          (described, unbacked, marked, released)
         ) =
           result
         expect.all(
@@ -214,7 +275,9 @@ object CliEndToEndSuite extends SimpleIOSuite {
           // The same commit, tagged: its release is still to be uploaded.
           !tagged,
           notAToken.isLeft,
-          rejected.isLeft,
+          // Over HTTP, as the CLI sees it: the refusal's own words, not Caliban's
+          // "Effect failure".
+          rejected.left.exists(_.getMessage.contains("not authorized to upload for acme/common")),
           enqueued.status == "QUEUED",
           claimed,
           polled.id == enqueued.id,
@@ -225,7 +288,14 @@ object CliEndToEndSuite extends SimpleIOSuite {
           recorded == "internal",
           // ADR 0036: the list the CLI sent is the snapshot's.
           // The scope crosses the wire as the GraphQL enum's value.
-          dependencies == (true, 2L, Some("provided"))
+          dependencies == (true, 2L, Some("provided")),
+          // One tool, as the upload named it; an alias, and a copy that is one too, kept
+          // for the repository since `main` is its default branch.
+          described == (List(("scip-java", "0.10.0")), 2L, 1L),
+          !unbacked,
+          marked,
+          // The same question as `tagged`, now that the head carries the tag's release.
+          released
         )
       }
     }
@@ -270,7 +340,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
                             commitSha = commitSha,
                             ref = "refs/heads/main",
                             kind = SnapshotKind.BranchHead,
-                            toolName = "scip-java"
+                            tools = Vector(ToolInfo("scip-java", "0.10.0"))
                           )
                         )
                         .flatTap(_ =>
@@ -307,7 +377,6 @@ object CliEndToEndSuite extends SimpleIOSuite {
       commitSha = commitSha,
       ref = "refs/heads/main",
       kind = SnapshotKind.BranchHead,
-      toolName = "scip-java",
       gheToken = Some("ghp_ci")
     )
 

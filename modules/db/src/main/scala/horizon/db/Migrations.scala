@@ -6,7 +6,9 @@ import cats.effect.IO
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.FlywayException
 
-/** Applies the SQL migrations in `db/migration` to a Postgres database.
+/** Applies the migrations in `db/migration` to a Postgres database: SQL files, and the one
+  * class there is (`db.migration.V19__Symbol_key_with_scheme`, ADR 0048), which Flyway
+  * finds in the same place.
   *
   * Flyway rather than a hand-rolled runner, for two reasons that are not "it is the
   * default". The first is that `api` and `worker` are the same binary in two roles (spec
@@ -21,7 +23,9 @@ import org.flywaydb.core.api.FlywayException
   */
 object Migrations {
 
-  /** Where the migration scripts live, inside this module's jar. */
+  /** Where the migrations live, inside this module's jar: the SQL files' directory, which
+    * is also the package of a migration written as a class.
+    */
   val Location: String = "classpath:db/migration"
 
   /** What a migration run did, and where the schema stands afterwards.
@@ -53,6 +57,17 @@ object Migrations {
       .instance(config)
       .use(_.next)
       .flatMap(password => IO.blocking(run(config.jdbcUrl, config.user, password.getOrElse(""))))
+
+  /** Migrates only as far as `version`: for a test that needs the schema as it was before
+    * a later migration, to see what that migration does to rows written under it.
+    */
+  private[db] def runUpTo(
+      jdbcUrl: String,
+      user: String,
+      password: String,
+      version: String
+  ): Summary =
+    migrate(Flyway.configure().dataSource(jdbcUrl, user, password).target(version))
 
   private def migrate(
       configuration: org.flywaydb.core.api.configuration.FluentConfiguration

@@ -588,9 +588,7 @@ object SnapshotIngestSuite extends IOSuite {
     )
   }
 
-  test(
-    "a release snapshot writes what a branch head does, except the packages it consumes"
-  ) {
+  test("a release snapshot writes what a branch head does, the packages it consumes included") {
     for {
       harness <- IngestHarness.create("ingest_release")
       summary <- harness.ingest(
@@ -615,9 +613,9 @@ object SnapshotIngestSuite extends IOSuite {
       summary.sources == 26,
       definitions == globalDefinitions.toLong,
       postings == distinctPostings.toLong,
-      // The one thing left out: what it consumes would otherwise be pinned by it for good,
-      // and wait to be indexed in its turn (ADR 0037).
-      consumed == 0L,
+      // ADR 0050: recorded like a head's, so that the snapshot can gain a head without
+      // being ingested again. The retention views count the consumers that are heads.
+      consumed > 0L,
       withBlob == 26L,
       withSource == 26L,
       keys.size == 52
@@ -830,7 +828,7 @@ object SnapshotIngestSuite extends IOSuite {
       second  <- harness.ingest(fromBranch, index.documents)
       rows    <- snapshotRows(harness)
     } yield expect.all(
-      started == SnapshotPlacement.Created(started.id),
+      started == SnapshotPlacement.Created(started.id, SnapshotKind.BranchHead),
       second.kept,
       second.snapshotId == started.id,
       rows == List((started.id.value, "refs/heads/main", "branch_head", "ingesting", true))
@@ -867,20 +865,341 @@ object SnapshotIngestSuite extends IOSuite {
     )
   }
 
-  test("a tag's upload takes the commit main indexed, protected tag or not") {
-    val tag = "refs/tags/v1.0.0"
+  // ADR 0050: a snapshot can be a branch's head and a release.
+
+  private val tag = "refs/tags/v1.0.0"
+
+  private val fromTag: SnapshotRequest =
+    IngestHarness.request(name = "guarded", kind = SnapshotKind.Release, ref = tag)
+
+  /** `(id, ref, kind, release_ref, status, from_protected_ref)`, oldest first. */
+  private def marked(
+      harness: IngestHarness
+  ): IO[List[(Long, String, String, Option[String], String, Boolean)]] =
+    harness.query(
+      sql"""SELECT id, ref, kind, release_ref, status, from_protected_ref
+              FROM snapshot ORDER BY id""".query(int8 *: text *: text *: text.opt *: text *: bool)
+    )
+
+  test("a tag's upload at the commit main indexed replaces the contents and keeps main's head") {
     for {
       harness <- IngestHarness.create("ingest_tag_release")
-      _       <- harness.ingest(fromMain, index.documents)
+      main    <- harness.ingest(fromMain, index.documents)
       // The release of the commit `main` is at. Nobody protected the tag.
-      release <- harness.ingest(
-                   IngestHarness.request(name = "guarded", kind = SnapshotKind.Release, ref = tag),
-                   index.documents
-                 )
-      rows <- snapshotRows(harness)
+      release   <- harness.ingest(fromTag, index.documents.take(3))
+      rows      <- marked(harness)
+      documents <- harness.count("document")
     } yield expect.all(
       !release.kept,
-      rows == List((release.snapshotId.value, tag, "release", "ready", false))
+      // The tag's index is the one that stands: its version is the release's.
+      release.snapshotId != main.snapshotId,
+      documents == 3L,
+      // Still `main`'s head, with `main`'s protection, and the tag's release as well.
+      rows == List(
+        (release.snapshotId.value, "refs/heads/main", "branch_head", Some(tag), "ready", true)
+      )
+    )
+  }
+
+  test("a branch's upload at a release's commit takes the head and leaves the contents") {
+    for {
+      harness   <- IngestHarness.create("ingest_branch_after_tag")
+      release   <- harness.ingest(fromTag, index.documents)
+      branch    <- harness.ingest(fromMain, index.documents.take(1))
+      rows      <- marked(harness)
+      documents <- harness.count("document")
+      search    <- harness.count("source_text_search")
+    } yield expect.all(
+      branch.kept,
+      branch.note.contains(IngestSummary.TookHeadNote),
+      branch.snapshotId == release.snapshotId,
+      // Nothing of the branch's index was written: only a tag's upload replaces a release.
+      documents == 26L,
+      rows == List(
+        (release.snapshotId.value, "refs/heads/main", "branch_head", Some(tag), "ready", true)
+      ),
+      // Its texts were stored at a release's ingest, which adds none to text search.
+      search == 0L
+    )
+  }
+
+  test("a head that carries a release becomes that release when a newer head arrives") {
+    for {
+      harness <- IngestHarness.create("ingest_release_outlives_head")
+      _       <- harness.ingest(fromMain, index.documents)
+      release <- harness.ingest(fromTag, index.documents)
+      // The commit before it on `main`, superseded the usual way.
+      next <- harness.ingest(fromMain.copy(commitSha = "2" * 40), index.documents)
+      rows <- marked(harness)
+    } yield expect.all(
+      rows == List(
+        (release.snapshotId.value, tag, "release", None, "ready", true),
+        (next.snapshotId.value, "refs/heads/main", "branch_head", None, "ready", true)
+      )
+    )
+  }
+
+  test("a tag's upload does not keep the ref of a pull request's snapshot, or a failed one's") {
+    for {
+      harness <- IngestHarness.create("ingest_tag_over_pull")
+      _       <- harness.ingest(fromPullRequest, index.documents)
+      overPr  <- harness.ingest(fromTag, index.documents)
+      afterPr <- marked(harness)
+      // Another commit, whose branch upload failed: nobody's answer, so nothing to keep.
+      other    = "3" * 40
+      started <- place(harness, fromBranch.copy(commitSha = other))
+      _       <- fail(harness, started.id)
+      second  <-
+        harness.ingest(fromTag.copy(commitSha = other, ref = "refs/tags/v2"), index.documents)
+      after <- marked(harness)
+    } yield expect.all(
+      afterPr == List((overPr.snapshotId.value, tag, "release", None, "ready", false)),
+      after.last == ((second.snapshotId.value, "refs/tags/v2", "release", None, "ready", false))
+    )
+  }
+
+  test("a tag's upload that finishes after the branch moved on is the release alone") {
+    // The tag's job may run long after the branch's next commit was indexed. It must not
+    // take the branch back to the tagged commit.
+    for {
+      harness <- IngestHarness.create("ingest_tag_yields")
+      _       <- harness.ingest(fromBranch, index.documents)
+      started <- place(harness, fromTag)
+      newer   <- harness.ingest(fromBranch.copy(commitSha = "2" * 40), index.documents)
+      _       <- Sessions
+             .single(harness.database.config)
+             .use(SnapshotWriter.sql(_, harness.objects).markReady(started.id, 0.0))
+      rows <- marked(harness)
+    } yield expect.all(
+      started == SnapshotPlacement.Created(started.id, SnapshotKind.BranchHead),
+      rows == List(
+        (started.id.value, tag, "release", None, "ready", false),
+        (newer.snapshotId.value, "refs/heads/evil", "branch_head", None, "ready", false)
+      )
+    )
+  }
+
+  /** A job running the release's upload of `guarded`'s commit, as the worker that placed
+    * the snapshot holds it.
+    */
+  private def releaseJobRunning(harness: IngestHarness, commitSha: String = "1" * 40): IO[Unit] =
+    harness
+      .query(
+        sql"""WITH upload AS (
+                INSERT INTO index_upload
+                  (repo_id, commit_sha, ref, kind, size_bytes, object_key, state, expires_at)
+                SELECT id, '#$commitSha', 'refs/tags/v1.0.0', 'release', 1, 'uploads/x', 'finalized',
+                       now() + interval '1 hour'
+                  FROM repo WHERE ghe_name = 'guarded'
+                RETURNING id
+              )
+              INSERT INTO ingest_job (upload_id, status, attempts, claimed_by, claimed_at)
+              SELECT id, 'running', 1, 'other-worker', now() FROM upload
+              RETURNING id""".query(int8)
+      )
+      .void
+
+  test("a branch's upload waits for a release that a running job is still writing") {
+    // Taking its head now would call the commit indexed before anyone can read it, and
+    // replacing it would delete the row under the other job.
+    for {
+      harness  <- IngestHarness.create("ingest_waits_for_release")
+      previous <- harness.ingest(fromBranch.copy(commitSha = "2" * 40), index.documents)
+      started  <- place(harness, fromTag)
+      _        <- releaseJobRunning(harness)
+      waited   <- harness.ingest(fromBranch, index.documents).attempt
+      during   <- marked(harness)
+      // The release lands, and the branch's upload asks again.
+      _ <- Sessions
+             .single(harness.database.config)
+             .use(SnapshotWriter.sql(_, harness.objects).markReady(started.id, 0.0))
+      branch <- harness.ingest(fromBranch, index.documents)
+      after  <- marked(harness)
+    } yield expect.all(
+      waited == Left(ReleaseBeingWritten(started.id)),
+      // Nothing of the release was touched, and its failure is not this upload's to record.
+      during == List(
+        (previous.snapshotId.value, "refs/heads/evil", "branch_head", None, "ready", false),
+        (started.id.value, tag, "release", None, "ingesting", false)
+      ),
+      branch.kept,
+      branch.note.contains(IngestSummary.TookHeadNote),
+      branch.snapshotId == started.id,
+      after == List(
+        (previous.snapshotId.value, "refs/heads/evil", "branch_head", None, "superseded", false),
+        (started.id.value, "refs/heads/evil", "branch_head", Some(tag), "ready", false)
+      )
+    )
+  }
+
+  test("a release that no job is writing any more is replaced like any abandoned ingest") {
+    // Its worker died, or its job waits to be retried: nobody's answer, and nothing to
+    // wait for. The tag's job, when it runs again, keeps the head this upload made.
+    for {
+      harness <- IngestHarness.create("ingest_release_abandoned")
+      started <- place(harness, fromTag)
+      branch  <- harness.ingest(fromBranch, index.documents)
+      rows    <- marked(harness)
+      retried <- harness.ingest(fromTag, index.documents)
+      after   <- marked(harness)
+    } yield expect.all(
+      !branch.kept,
+      branch.snapshotId != started.id,
+      rows == List(
+        (branch.snapshotId.value, "refs/heads/evil", "branch_head", None, "ready", false)
+      ),
+      after == List(
+        (retried.snapshotId.value, "refs/heads/evil", "branch_head", Some(tag), "ready", false)
+      )
+    )
+  }
+
+  test("a tag names one snapshot: put on another commit, it leaves the first") {
+    for {
+      harness <- IngestHarness.create("ingest_tag_moves")
+      _       <- harness.ingest(fromMain, index.documents)
+      first   <- harness.ingest(fromTag, index.documents)
+      // The tag is moved to a commit no branch indexed.
+      second <- harness.ingest(fromTag.copy(commitSha = "2" * 40), index.documents)
+      rows   <- marked(harness)
+    } yield expect.all(
+      rows == List(
+        (first.snapshotId.value, "refs/heads/main", "branch_head", None, "ready", true),
+        (second.snapshotId.value, tag, "release", None, "ready", false)
+      )
+    )
+  }
+
+  // ADR 0051: which package names are one package.
+
+  private def definedAt(line: Int, symbols: String*): Vector[ScipOccurrence] =
+    symbols.toVector.map(symbol =>
+      ScipOccurrence(ScipRange(line, 6, line, 9), symbol, ScipOccurrence.DefinitionRole, None)
+    )
+
+  private def aliasRows(harness: IngestHarness): IO[List[(String, String, Boolean)]] =
+    harness.query(
+      sql"SELECT name_a, name_b, inferred FROM snapshot_package_alias ORDER BY name_a, name_b"
+        .query(text *: text *: bool)
+    )
+
+  test("a document that defines one thing under two package names makes them an alias") {
+    // A library indexed in two of its builds: the sources they share are one document,
+    // and each definition in it has a symbol for each build.
+    def foo(pkg: String, descriptors: String) =
+      s"scip-java maven maven/com.example/$pkg 1.0.0 $descriptors"
+    val shared = ScipDocument(
+      relativePath = "shared/src/Foo.scala",
+      language = Some("scala"),
+      occurrences =
+        definedAt(1, foo("foo_3", "com/example/Foo#"), foo("foo_2.13", "com/example/Foo#")) ++
+          // One range often defines several things: a class and its companion differ in
+          // their descriptors and share a package, and infer nothing.
+          definedAt(1, foo("foo_3", "com/example/Foo.")) ++
+          // The sentinel package is no package, and a local means nothing outside its file.
+          definedAt(4, "scip-java maven . . com/example/Bar#", foo("bar_3", "com/example/Bar#")) ++
+          definedAt(7, "local 3", foo("baz_3", "com/example/Baz#")) ++
+          // Another scheme at the same range is another language's symbol.
+          definedAt(9, foo("qux_3", "com/example/Qux#")) ++
+          definedAt(9, "scip-smithy maven maven/com.example/qux-model 1.0.0 com/example/Qux#"),
+      symbols = Vector.empty,
+      text = None
+    )
+    for {
+      harness <- IngestHarness.create("ingest_alias_inferred")
+      _       <- harness.ingest(IngestHarness.request(name = "cross-built"), Vector(shared))
+      aliases <- aliasRows(harness)
+    } yield expect(
+      aliases == List(("maven/com.example/foo_2.13", "maven/com.example/foo_3", true))
+    )
+  }
+
+  test("a stated alias is recorded as stated, smaller name first, with what the index shows") {
+    val stated = Vector(
+      PackageAlias("maven/com.example/foo_sjs1_3", "maven/com.example/foo_3"),
+      // Said twice, the other way round: one pair.
+      PackageAlias("maven/com.example/foo_3", "maven/com.example/foo_sjs1_3"),
+      // Not an alias at all, and not recorded as one.
+      PackageAlias(".", "maven/com.example/foo_3"),
+      PackageAlias("maven/com.example/foo_3", "maven/com.example/foo_3")
+    )
+    for {
+      harness <- IngestHarness.create("ingest_alias_stated")
+      _       <- harness.ingest(
+             IngestHarness.request(name = "stated").copy(aliases = stated),
+             index.documents.take(1)
+           )
+      aliases <- aliasRows(harness)
+    } yield expect(
+      aliases == List(("maven/com.example/foo_3", "maven/com.example/foo_sjs1_3", false))
+    )
+  }
+
+  test("a copy is kept for the repository, from the default branch or a release only") {
+    def copy(carried: String) =
+      PackageAlias(
+        "maven/com.example/bundle",
+        "maven/com.example/greeter",
+        Some(("7.0.0", carried))
+      )
+    def copies(harness: IngestHarness) =
+      harness.query(
+        sql"SELECT name_a, version_a, name_b, version_b FROM package_copy ORDER BY version_b"
+          .query(text *: text *: text *: text)
+      )
+    for {
+      harness <- IngestHarness.create("ingest_copy")
+      // A branch's upload would outlast the snapshot it came with: an alias, no copy.
+      _ <- harness.ingest(
+             IngestHarness
+               .request(name = "registry", ref = "refs/heads/feature")
+               .copy(aliases = Vector(copy("0.0.1"))),
+             index.documents.take(1)
+           )
+      fromBranch <- copies(harness)
+      aliases    <- aliasRows(harness)
+      _          <- harness.ingest(
+             IngestHarness
+               .request(name = "registry", commitSha = "2" * 40)
+               .copy(aliases = Vector(copy("1.1.0"))),
+             index.documents.take(1)
+           )
+      fromMain <- copies(harness)
+      // A later statement for the same package, version and carried package replaces it.
+      _ <- harness.ingest(
+             IngestHarness
+               .request(
+                 name = "registry",
+                 kind = SnapshotKind.Release,
+                 commitSha = "3" * 40,
+                 ref = "refs/tags/r7"
+               )
+               .copy(aliases = Vector(copy("1.2.0"))),
+             index.documents.take(1)
+           )
+      fromRelease <- copies(harness)
+    } yield expect.all(
+      fromBranch.isEmpty,
+      aliases == List(("maven/com.example/bundle", "maven/com.example/greeter", false)),
+      fromMain == List(
+        ("maven/com.example/bundle", "7.0.0", "maven/com.example/greeter", "1.1.0")
+      ),
+      fromRelease == List(
+        ("maven/com.example/bundle", "7.0.0", "maven/com.example/greeter", "1.2.0")
+      )
+    )
+  }
+
+  test("a pull request's upload replaces nothing of a snapshot that carries a release") {
+    for {
+      harness <- IngestHarness.create("ingest_pull_over_release")
+      release <- harness.ingest(fromTag, index.documents)
+      pull    <- harness.ingest(fromPullRequest, index.documents.take(1))
+      rows    <- marked(harness)
+    } yield expect.all(
+      pull.kept,
+      pull.note.contains(IngestSummary.KeptNote),
+      rows == List((release.snapshotId.value, tag, "release", None, "ready", false))
     )
   }
 

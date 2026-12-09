@@ -19,6 +19,11 @@ enum JobOutcome(val wireName: String) {
   /** Handed back to the queue by a worker shutting down, no attempt spent. */
   case Released extends JobOutcome("released")
 
+  /** Put back to wait for the release of its commit, which another job is ingesting
+    * (ADR 0050); no attempt spent.
+    */
+  case Deferred extends JobOutcome("deferred")
+
   /** Another worker owns the job now; this one stopped. */
   case ClaimLost extends JobOutcome("claim_lost")
 }

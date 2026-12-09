@@ -280,6 +280,7 @@ object ArtifactIndexerEndToEndSuite extends IOSuite {
   /** The Maven repository: stand-in sources and binary jars. */
   private def publishing(sources: Path, binary: Path): ArtifactSource[IO] =
     new ArtifactSource[IO] {
+      def artifactIds(groupId: String, prefix: String): IO[List[String]]                  = IO.pure(Nil)
       def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
         IO.pure(
           Right(

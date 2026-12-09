@@ -91,7 +91,7 @@ object CrossRepoIngest {
                       |    repo: { org: "$Org", name: "${repo.name}",
                       |            defaultBranch: "main" },
                       |    commitSha: "${repo.commitSha}", ref: "${repo.ref}", kind: ${repo.kind},
-                      |    sizeBytes: ${bytes.size}, toolName: "scip-java", gheToken: "ghe-token"
+                      |    sizeBytes: ${bytes.size}, gheToken: "ghe-token"
                       |  }) { uploadId presignedPutUrl }
                       |}""".stripMargin,
                    "createIndexUpload"

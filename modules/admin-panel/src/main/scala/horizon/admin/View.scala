@@ -74,7 +74,7 @@ final class View private (
     tabs.foreach((tab, button) => pressed(button, tab == state.tab))
     tabs.collectFirst { case (Tab.Approvals, button) => button }.foreach { button =>
       button.textContent =
-        state.approvals.toOption.fold("Approved")(all => s"Approved (${all.size})")
+        state.approvals.toOption.fold("Approved")(_ => s"Approved (${state.approvalLines.size})")
     }
     hidden(librariesSection, state.tab != Tab.Libraries)
     hidden(approvalsSection, state.tab != Tab.Approvals)
@@ -95,7 +95,7 @@ final class View private (
     }
 
     shows.foreach((show, button) => pressed(button, show == state.show))
-    val chosen = state.selected.size
+    val chosen = state.selectedLibraries
     approveSelected.textContent =
       if chosen == 0 then "Approve selected"
       else s"Approve ${Loop.plural(chosen, "library", "libraries")}"
@@ -110,8 +110,8 @@ final class View private (
       case Remote.Loading         => el("p", "quiet")("Loading…")
       case Remote.Failed(message) => el("p", "problem")(message)
       case Remote.Loaded(_)       =>
-        val shown = state.shown
-        if shown.isEmpty then
+        val lines = state.lines
+        if lines.isEmpty then
           el("p", "quiet")(
             if state.query.trim.nonEmpty then s"No library matching “${state.query.trim}”."
             else if state.show == Show.All then "Every library indexed code uses is indexed."
@@ -132,7 +132,7 @@ final class View private (
                 el("th")()
               )
             ),
-            el("tbody")(shown.map(library => row(state, library))*)
+            el("tbody")(lines.map(line => row(state, line))*)
           )
     }
 
@@ -147,33 +147,47 @@ final class View private (
     header
   }
 
-  private def row(state: State, library: Library): dom.Node = {
-    val coordinates = library.coordinates
-    val pending     = state.pending.contains(coordinates)
+  /** One library: its builds in use, each with its versions. The tick and the button are
+    * the library's, and act on every build the line holds.
+    */
+  private def row(state: State, line: LibraryBuilds): dom.Node = {
+    val pending    = line.coordinates.exists(state.pending.contains)
+    val pickable   = line.coordinates.filter(state.selectable.contains)
+    val unapproved = line.unapproved
     el("tr", if pending then "pending" else "")(
       el("td", "pick")(
         checkbox(
-          state.selected.contains(coordinates),
-          state.selectable.contains(coordinates),
-          s"Select ${coordinates.render}"
-        )(_ => dispatch(Action.Toggle(coordinates)))
+          pickable.nonEmpty && pickable.forall(state.selected.contains),
+          pickable.nonEmpty,
+          s"Select ${line.library.render}"
+        )(ticked => dispatch(Action.Select(line.coordinates, ticked)))
       ),
       el("td", "library")(
-        el("span", "group")(s"${coordinates.groupId}:"),
-        el("span", "artifact")(coordinates.artifactId),
-        library.approvedBy.fold[Html.Child]("")(by => el("span", "approved")(s"approved by $by"))
+        el("span", "group")(s"${line.library.groupId}:"),
+        el("span", "artifact")(line.library.name)
       ),
-      el("td", "count")(Loop.plural(library.consumerRepos, "repo", "repos")),
-      el("td")(el("div", "versions")(library.versions.map(version(state, library, _))*)),
+      el("td", "count")(Loop.plural(line.consumerRepos, "repo", "repos")),
+      el("td")(el("div", "builds")(line.builds.map(build(state, line.library, _))*)),
       el("td", "act")(
-        if library.approved then
-          button("Revoke", "", enabled = !pending)(dispatch(Action.Revoke(coordinates)))
+        // Approving what is left of a library comes before revoking the rest of it.
+        if unapproved.nonEmpty then
+          button("Approve", "primary", enabled = !pending)(dispatch(Action.Approve(unapproved)))
         else
-          button("Approve", "primary", enabled = !pending)(
-            dispatch(Action.Approve(List(coordinates)))
+          button("Revoke", "", enabled = !pending)(
+            dispatch(Action.Revoke(state.approvalsOf(line)))
           )
       )
     )
+  }
+
+  /** One build of a library: what tells it from the others, who approved it, its versions. */
+  private def build(state: State, library: LibraryName, build: Library): dom.Node = {
+    val suffix = LibraryName.suffix(library, build.coordinates)
+    val line   = el("div", "build")()
+    if suffix.nonEmpty then line.append(el("span", "suffix")(suffix))
+    line.append(el("div", "versions")(build.versions.map(version(state, build, _))*))
+    build.approvedBy.foreach(by => line.append(el("span", "approved")(s"approved by $by")))
+    line
   }
 
   private def version(state: State, library: Library, version: Version): dom.Node = {
@@ -195,32 +209,53 @@ final class View private (
 
   private def approvalsContent(state: State): dom.Node =
     state.approvals match {
-      case Remote.Loading           => el("p", "quiet")("Loading…")
-      case Remote.Failed(message)   => el("p", "problem")(message)
-      case Remote.Loaded(Nil)       => el("p", "quiet")("No library is approved yet.")
-      case Remote.Loaded(approvals) =>
+      case Remote.Loading         => el("p", "quiet")("Loading…")
+      case Remote.Failed(message) => el("p", "problem")(message)
+      case Remote.Loaded(Nil)     => el("p", "quiet")("No library is approved yet.")
+      case Remote.Loaded(_)       =>
         el("table")(
           el("thead")(
-            el("tr")(el("th")("Library"), el("th")("Approved by"), el("th")("Since"), el("th")())
-          ),
-          el("tbody")(approvals.sortBy(_.coordinates.render).map { approval =>
-            val coordinates = approval.coordinates
-            el("tr", if state.pending.contains(coordinates) then "pending" else "")(
-              el("td", "library")(
-                el("span", "group")(s"${coordinates.groupId}:"),
-                el("span", "artifact")(coordinates.artifactId)
-              ),
-              el("td")(approval.approvedBy),
-              el("td", "when")(View.day(approval.approvedAt)),
-              el("td", "act")(
-                button("Revoke", "", enabled = !state.pending.contains(coordinates))(
-                  dispatch(Action.Revoke(coordinates))
-                )
-              )
+            el("tr")(
+              el("th")("Library"),
+              el("th")("Builds"),
+              el("th")("Approved by"),
+              el("th")("Since"),
+              el("th")()
             )
-          }*)
+          ),
+          el("tbody")(state.approvalLines.map(approvalRow(state, _))*)
         )
     }
+
+  /** One library's approvals: an approval of one build is expanded to the others (ADR
+    * 0052), so they are shown, and revoked, together. A build can still go on its own.
+    */
+  private def approvalRow(state: State, line: LibraryApprovals): dom.Node = {
+    val pending = line.coordinates.exists(state.pending.contains)
+    val builds  = line.approvals.flatMap { approval =>
+      val suffix = LibraryName.suffix(line.library, approval.coordinates)
+      Option.when(suffix.nonEmpty) {
+        val revoke = button("×", "small", enabled = !state.pending.contains(approval.coordinates))(
+          dispatch(Action.Revoke(List(approval.coordinates)))
+        )
+        revoke.setAttribute("aria-label", s"Revoke ${approval.coordinates.render}")
+        revoke.title = s"Revoke ${approval.coordinates.render} alone"
+        el("span", "build")(el("span", "suffix")(suffix), revoke)
+      }
+    }
+    el("tr", if pending then "pending" else "")(
+      el("td", "library")(
+        el("span", "group")(s"${line.library.groupId}:"),
+        el("span", "artifact")(line.library.name)
+      ),
+      el("td")(el("div", "approved-builds")(builds*)),
+      el("td")(line.approvedBy.mkString(", ")),
+      el("td", "when")(View.day(line.since)),
+      el("td", "act")(
+        button("Revoke", "", enabled = !pending)(dispatch(Action.Revoke(line.coordinates)))
+      )
+    )
+  }
 }
 
 object View {
@@ -256,7 +291,8 @@ object View {
     val librariesSection = el("section")(
       el("p", "lede")(
         "Libraries that indexed code uses and that no index provides, most used first. ",
-        "Approving one has every version in use indexed from its sources, now and later."
+        "Approving one has every version in use indexed from its sources, now and later, ",
+        "for each Scala version and platform it is built for."
       ),
       el("div", "toolbar")(
         search,
@@ -269,8 +305,9 @@ object View {
     val approvals        = el("div", "list")()
     val approvalsSection = el("section")(
       el("p", "lede")(
-        "Standing approvals. Revoking one stops new versions from being indexed; ",
-        "what is already indexed stays."
+        "Standing approvals, a library's builds together: approving one build approves the ",
+        "others the indexer finds. Revoking stops new versions from being indexed; what is ",
+        "already indexed stays."
       ),
       approvals
     )

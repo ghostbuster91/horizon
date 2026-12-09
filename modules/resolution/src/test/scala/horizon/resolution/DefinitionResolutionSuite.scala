@@ -269,8 +269,7 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
                    library,
                    commitSha = Rows.sha(101),
                    kind = "release",
-                   ref = "refs/tags/v1.1.0",
-                   toolName = "scip-go"
+                   ref = "refs/tags/v1.1.0"
                  )
                  val releaseDoc = rows.document(release, "flag.go")
                  rows.definition(
@@ -278,7 +277,7 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
                    release,
                    releaseDoc
                  )
-                 val head    = rows.snapshot(library, commitSha = Rows.sha(102), toolName = "scip-go")
+                 val head    = rows.snapshot(library, commitSha = Rows.sha(102))
                  val headDoc = rows.document(head, "flag.go")
                  rows.definition(
                    rows
@@ -288,7 +287,7 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
                  )
                  val consumer     = rows.repo("acme", "golib-consumer")
                  val consumerHead =
-                   rows.snapshot(consumer, commitSha = Rows.sha(103), toolName = "scip-go")
+                   rows.snapshot(consumer, commitSha = Rows.sha(103))
                  val requested =
                    rows.symbol(s"scip-go gomod example.com/golib v1.0.9 $descriptor", consumer)
                  (requested, consumerHead, release)
@@ -314,8 +313,7 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
                    library,
                    commitSha = Rows.sha(104),
                    kind = "release",
-                   ref = "refs/tags/v1.2.0",
-                   toolName = "scip-go"
+                   ref = "refs/tags/v1.2.0"
                  )
                  val releaseDoc = rows.document(release, "run.go")
                  rows.definition(
@@ -326,12 +324,12 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
                  )
                  val unversioned = s"scip-go gomod example.com/unversioned . $descriptor"
                  val fork        = rows.repo("other", "unversioned-fork")
-                 val forkHead    = rows.snapshot(fork, commitSha = Rows.sha(105), toolName = "scip-go")
+                 val forkHead    = rows.snapshot(fork, commitSha = Rows.sha(105))
                  val forkDoc     = rows.document(forkHead, "run.go")
                  rows.definition(rows.symbol(unversioned, fork), forkHead, forkDoc)
                  val consumer     = rows.repo("acme", "unversioned-consumer")
                  val consumerHead =
-                   rows.snapshot(consumer, commitSha = Rows.sha(106), toolName = "scip-go")
+                   rows.snapshot(consumer, commitSha = Rows.sha(106))
                  (rows.symbol(unversioned, consumer), consumerHead, release)
                }
       (requested, consumerHead, release) = found
@@ -408,5 +406,214 @@ object DefinitionResolutionSuite extends SimpleIOSuite {
       (symbol, elsewhere) = found
       result             <- resolve(symbol, elsewhere)
     } yield expect(result.isEmpty)
+  }
+
+  // ADR 0050: a head that carries a release is one resolution reads.
+
+  test("a branch's head that carries a release is read like a release, a plain branch is not") {
+    for {
+      found <- withRows { rows =>
+                 val library = rows.repo("acme", "marked-lib")
+                 val symbol  = rows.symbol(
+                   "scip-java maven maven/com.example/marked 2.0.0 com/example/Foo#bar().",
+                   library
+                 )
+                 val feature =
+                   rows.snapshot(library, commitSha = Rows.sha(301), ref = "refs/heads/1.x")
+                 rows.definition(symbol, feature, rows.document(feature, "Foo.java"))
+                 val consumer =
+                   rows.snapshot(rows.repo("acme", "marked-consumer"), commitSha = Rows.sha(302))
+                 (symbol, feature, consumer)
+               }
+      (symbol, feature, consumer) = found
+      plain                      <- resolve(symbol, consumer)
+      _                          <- IO.blocking(database.withConnection { connection =>
+             import Jdbc.*
+             connection.exec(
+               "UPDATE snapshot SET release_ref = 'refs/tags/v2.0.0' WHERE id = ?",
+               feature
+             )
+           })
+      marked <- resolve(symbol, consumer)
+    } yield expect.all(
+      plain.isEmpty,
+      marked.map(_.snapshotId.value).contains(feature),
+      marked.map(_.precision).contains(ResolutionPrecision.Exact)
+    )
+  }
+
+  // ADR 0051: a symbol's names.
+
+  test("a consumer of another build resolves through the alias, approximately") {
+    // The library is indexed for Scala 3. A consumer on 2.13 points at a name nothing
+    // defines, and gets the same symbol in the build that is indexed, labelled as such.
+    for {
+      found <- withRows { rows =>
+                 val library = rows.repo("acme", "cross-built")
+                 val release = rows.snapshot(
+                   library,
+                   commitSha = Rows.sha(311),
+                   kind = "release",
+                   ref = "refs/tags/v1.0.0"
+                 )
+                 val document = rows.document(release, "Foo.scala")
+                 val scala3   = rows.symbol(
+                   "scip-java maven maven/com.example/cross_3 1.0.0 com/example/Foo#bar().",
+                   library
+                 )
+                 rows.definition(scala3, release, document)
+                 rows.provides(rows.pkg("maven/com.example/cross_3", "1.0.0"), release)
+                 val consumer  = rows.repo("acme", "cross-consumer")
+                 val head      = rows.snapshot(consumer, commitSha = Rows.sha(312))
+                 val requested = rows.symbol(
+                   "scip-java maven maven/com.example/cross_2.13 1.0.0 com/example/Foo#bar().",
+                   consumer
+                 )
+                 (requested, head, release, document)
+               }
+      (requested, head, release, document) = found
+      unjoined                            <- resolve(requested, head)
+      _                                   <- withRows(
+             _.alias(release, "maven/com.example/cross_3", "maven/com.example/cross_2.13")
+           )
+      joined <- resolve(requested, head)
+    } yield expect.all(
+      unjoined.isEmpty,
+      joined.map(_.documentId.value).contains(document),
+      // Nothing reached through an alias without versions is exact.
+      joined.map(_.precision).contains(ResolutionPrecision.Approximate)
+    )
+  }
+
+  test("among equal versions under two names, the symbol's own package answers") {
+    for {
+      found <- withRows { rows =>
+                 val library = rows.repo("acme", "both-builds")
+                 val release = rows.snapshot(
+                   library,
+                   commitSha = Rows.sha(321),
+                   kind = "release",
+                   ref = "refs/tags/v1.0.0"
+                 )
+                 val jvm    = rows.document(release, "jvm/Foo.scala")
+                 val js     = rows.document(release, "js/Foo.scala")
+                 val forJvm = rows.symbol(
+                   "scip-java maven maven/com.example/both_3 1.0.0 com/example/Foo#",
+                   library
+                 )
+                 val forJs = rows.symbol(
+                   "scip-java maven maven/com.example/both_sjs1_3 1.0.0 com/example/Foo#",
+                   library
+                 )
+                 rows.definition(forJvm, release, jvm)
+                 rows.definition(forJs, release, js)
+                 rows.provides(rows.pkg("maven/com.example/both_3", "1.0.0"), release)
+                 rows.alias(release, "maven/com.example/both_3", "maven/com.example/both_sjs1_3")
+                 val consumer = rows.repo("acme", "both-consumer")
+                 val head     = rows.snapshot(consumer, commitSha = Rows.sha(322))
+                 // A patch release nobody indexed, of the Scala.js build.
+                 val requested = rows.symbol(
+                   "scip-java maven maven/com.example/both_sjs1_3 1.0.1 com/example/Foo#",
+                   consumer
+                 )
+                 (requested, head, js)
+               }
+      (requested, head, js) = found
+      result               <- resolve(requested, head)
+    } yield expect.all(
+      result.map(_.documentId.value).contains(js),
+      result.map(_.precision).contains(ResolutionPrecision.Approximate)
+    )
+  }
+
+  test("a consumer of a bundle lands exactly on the namespace version the bundle carries") {
+    // A registry publishes a namespace's shapes in its own jar and copies them into a
+    // bundle. The consumer names the bundle; the registry stated what the bundle carries.
+    val descriptors = "com/example/greeter/Input#"
+    for {
+      found <- withRows { rows =>
+                 val registry                                                         = rows.repo("acme", "model-registry")
+                 def release(commit: Int, tag: String, version: String): (Long, Long) = {
+                   val snapshot =
+                     rows.snapshot(
+                       registry,
+                       commitSha = Rows.sha(commit),
+                       kind = "release",
+                       ref = tag
+                     )
+                   val document = rows.document(snapshot, "model/greeter.smithy")
+                   rows.definition(
+                     rows.symbol(
+                       s"scip-smithy maven maven/com.example/greeter $version $descriptors",
+                       registry
+                     ),
+                     snapshot,
+                     document
+                   )
+                   rows.provides(rows.pkg("maven/com.example/greeter", version), snapshot)
+                   (snapshot, document)
+                 }
+                 val (_, carried) = release(331, "refs/tags/r1", "1.1.0")
+                 val (_, newer)   = release(332, "refs/tags/r2", "1.2.0")
+                 val consumer     = rows.repo("acme", "bundle-consumer")
+                 val head         = rows.snapshot(consumer, commitSha = Rows.sha(333))
+                 val requested    = rows.symbol(
+                   s"scip-smithy maven maven/com.example/bundle 7.0.0 $descriptors",
+                   consumer
+                 )
+                 (registry, requested, head, carried, newer)
+               }
+      (registry, requested, head, carried, newer) = found
+      unstated                                   <- resolve(requested, head)
+      _                                          <- withRows(
+             _.copy(
+               registry,
+               "maven/com.example/bundle"  -> "7.0.0",
+               "maven/com.example/greeter" -> "1.1.0"
+             )
+           )
+      stated <- resolve(requested, head)
+      // The same symbol from a bundle version whose copy was never stated: through the
+      // alias the copy also is, approximately, at the newest version at or below its own.
+      older <- withRows(
+                 _.symbol(
+                   s"scip-smithy maven maven/com.example/bundle 1.1.5 $descriptors",
+                   registry
+                 )
+               )
+      viaAlias <- resolve(older, head)
+    } yield expect.all(
+      unstated.isEmpty,
+      stated.map(_.documentId.value).contains(carried),
+      stated.map(_.precision).contains(ResolutionPrecision.Exact),
+      viaAlias.map(_.documentId.value).contains(carried),
+      viaAlias.map(_.precision).contains(ResolutionPrecision.Approximate),
+      newer != carried
+    )
+  }
+
+  test("a shape and the class generated for it are two symbols, whatever aliases there are") {
+    // ADR 0048: the scheme is in the key. The class's reference does not resolve to the
+    // shape of the same package and descriptors.
+    for {
+      found <- withRows { rows =>
+                 val model    = rows.repo("acme", "schemes")
+                 val snapshot = rows.snapshot(model, commitSha = Rows.sha(341))
+                 val shape    = rows.symbol(
+                   "scip-smithy maven maven/com.example/schemes 1.0.0 com/example/Input#",
+                   model
+                 )
+                 rows.definition(shape, snapshot, rows.document(snapshot, "model.smithy"))
+                 val consumer = rows.repo("acme", "schemes-consumer")
+                 val head     = rows.snapshot(consumer, commitSha = Rows.sha(342))
+                 val clazz    = rows.symbol(
+                   "scip-java maven maven/com.example/schemes 1.0.1 com/example/Input#",
+                   consumer
+                 )
+                 (clazz, head, rows.symbolKeyOf(shape).toVector, rows.symbolKeyOf(clazz).toVector)
+               }
+      (clazz, head, shapeKey, classKey) = found
+      result                           <- resolve(clazz, head)
+    } yield expect.all(result.isEmpty, shapeKey != classKey)
   }
 }

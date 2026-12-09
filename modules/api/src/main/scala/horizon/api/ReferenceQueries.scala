@@ -42,7 +42,7 @@ object ReferencesResolver {
                     args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name))
                   )
                 )
-                .map(result => toConnection(env, meta.symbolKey, args, result))
+                .map(result => toConnection(env, args, result))
           }
     }
 
@@ -70,7 +70,6 @@ object ReferencesResolver {
 
   private def toConnection(
       env: Env,
-      key: Digest128,
       args: SymbolReferencesArgs,
       result: SymbolReferencesPage
   ): ReferenceConnection =
@@ -80,7 +79,7 @@ object ReferencesResolver {
         result.page.map(row => FileReferenceGroup(row.org, row.name, row.path, row.refCount)),
       // Lazy ZQuery: querying `{ totalCount groups { ... } }` never touches object storage.
       nodes = ZQuery.fromZIO(
-        Bridge.task(decodeNodes(env, key, result.page))(using env.resources.runner)
+        Bridge.task(decodeNodes(env, result.names, result.page))(using env.resources.runner)
       ),
       pageInfo = Pagination.pageInfo(result.page, result.hasMore, args.after)(_.documentId.value)
     )
@@ -91,11 +90,14 @@ object ReferencesResolver {
     * A posting is keyed by the version-stripped `symbol_key`, so the blob's raw occurrence
     * text may name any version sharing it; matching therefore re-derives each occurrence's
     * own key (parse + hash, scoped to *its* document's repo, per `SymbolKeys`) rather than
-    * comparing raw strings.
+    * comparing raw strings. `names` is every key the postings were read under (ADR 0051):
+    * an occurrence of the same symbol under another name of its package is one of these
+    * references too. Where two builds share a source, both of their symbols sit on one
+    * range, which is one location.
     */
   private def decodeNodes(
       env: Env,
-      key: Digest128,
+      names: Set[Digest128],
       page: List[ReferencePostingRow]
   ): IO[List[Location]] =
     page
@@ -117,15 +119,18 @@ object ReferencesResolver {
                              .left
                              .map(e => IllegalStateException(e.toString))
                          )
-            } yield decoded.occurrences.toList.flatMap { occurrence =>
+            } yield decoded.occurrences.toList
               // The defining occurrence is not a reference to the symbol, so it is no more a
               // part of `nodes` than it is of the posting's `ref_count` (§3): `groups` and
               // `nodes` are the same postings seen through the two storage tiers, and they
               // would contradict each other in a file that defines the symbol otherwise.
               // `Symbol.definition` is the field that returns it.
-              Option.when(
-                !occurrence.isDefinition && occurrenceKey(occurrence.symbol, row.repoId) == key
-              ) {
+              .filter(occurrence =>
+                !occurrence.isDefinition &&
+                  names.contains(occurrenceKey(occurrence.symbol, row.repoId))
+              )
+              .distinctBy(_.range)
+              .map { occurrence =>
                 env.resources.links.location(
                   row.org,
                   row.name,
@@ -141,7 +146,6 @@ object ReferencesResolver {
                   row.tracked
                 )
               }
-            }
         }
       }
       .map(_.flatten)

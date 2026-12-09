@@ -28,7 +28,7 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     }
   }
 
-  pureTest("one commit of one repo indexed by one tool is one snapshot") {
+  pureTest("one commit of one repo is one snapshot") {
     // §4 item 5: CI retries, and a re-upload must replace rather than accumulate.
     withRows { rows =>
       val repo = rows.repo("acme", "idempotent")
@@ -40,14 +40,41 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     }
   }
 
-  pureTest("the same commit indexed by a different tool is a different snapshot") {
-    // The uniqueness key includes tool_name because scip-java and a future scip-go would
-    // each produce a legitimate index of the same commit.
+  pureTest("a snapshot has as many tools as its upload merged indexes, and they key nothing") {
+    // ADR 0049: scip-java and scip-go each produce a legitimate index of the same commit,
+    // and `horizon upload` merges them into the commit's one snapshot.
+    database.withConnection { connection =>
+      val rows     = Rows(connection)
+      val repo     = rows.repo("acme", "two-tools")
+      val snapshot = rows.snapshot(repo, commitSha = Rows.sha(12))
+      val tool     = "INSERT INTO snapshot_tool (snapshot_id, name, version) VALUES (?, ?, ?)"
+      val _        = connection.exec(tool, snapshot, "scip-java", "0.12.3")
+      val _        = connection.exec(tool, snapshot, "scip-go", "0.1.26")
+      expect.same(
+        2L,
+        connection.count("SELECT count(*) FROM snapshot_tool WHERE snapshot_id = ?", snapshot)
+      )
+    }
+  }
+
+  pureTest("only a branch head carries a release mark") {
+    // ADR 0050: `release_ref` is the tag a branch's head is also the release of. A plain
+    // release's tag is its `ref`.
     withRows { rows =>
-      val repo  = rows.repo("acme", "two-tools")
-      val _     = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-java")
-      val other = rows.snapshot(repo, commitSha = Rows.sha(12), toolName = "scip-go")
-      expect(other > 0)
+      val repo = rows.repo("acme", "marks")
+      val head = rows.snapshot(repo, commitSha = Rows.sha(13), releaseRef = "refs/tags/v1")
+      expect(head > 0) and expect.same(
+        SqlState.CheckViolation,
+        SqlState.violationOf(
+          rows.snapshot(
+            repo,
+            commitSha = Rows.sha(14),
+            kind = "release",
+            ref = "refs/tags/v2",
+            releaseRef = "refs/tags/v2"
+          )
+        )
+      )
     }
   }
 
@@ -95,8 +122,9 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
         SqlState.CheckViolation,
         SqlState.violationOf(
           connection.exec(
-            """INSERT INTO symbol (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package) VALUES (?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""",
+            """INSERT INTO symbol (symbol_hash, symbol_key, name_key, symbol_text, pkg_name, pkg_version, descriptors, is_sentinel_package) VALUES (?, ?, ?, 'x', 'jdk', '21', 'java/lang/String#', false)""",
             Array[Byte](1, 2, 3, 4, 5, 6, 7, 8),
+            Array.fill[Byte](16)(0),
             Array.fill[Byte](16)(0)
           )
         )

@@ -15,11 +15,14 @@ import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri
 /** Retention policy for [[SnapshotGc]] (spec §3).
   *
   *   - `defaultBranchRetainCount`: how many `branch_head` snapshots (including the current
-  *     `ready` one) to retain on each repository's `default_branch` per tool. Non-default
+  *     `ready` one) to retain on each repository's `default_branch`. Non-default
   *     branches keep only their current `ready` snapshot; superseded ones are dropped.
-  *   - `releaseGracePeriod`: minimum age past `indexed_at` before a release snapshot
-  *     reported by `droppable_release_snapshot` is eligible for deletion, giving newly
-  *     published releases a buffer before their first consumer lands.
+  *   - `releaseGracePeriod`: how long a release is kept at a time (ADR 0050 decision 7).
+  *     A version is published before it is used, so a release has to outlive the wait for
+  *     its first consumer. `snapshot.kept_until` is set one period ahead when a snapshot
+  *     becomes a release; when that time has passed, `droppable_release_snapshot` is asked
+  *     once, and the release is either retired or kept another period. One setting for the
+  *     deployment.
   *   - `failedRetention`: how long to keep `failed` snapshots before removing their
   *     partial rows and any occurrence blobs written before the failure.
   *   - `sessionExpiredRetention`: how long to keep expired rows in `session` before
@@ -36,7 +39,7 @@ import horizon.objects.{ObjectKeys, ObjectStore, ObjectStoreException, ObjectUri
   */
 final case class GcPolicy(
     defaultBranchRetainCount: Int = 3,
-    releaseGracePeriod: FiniteDuration = 1.hour,
+    releaseGracePeriod: FiniteDuration = 14.days,
     failedRetention: FiniteDuration = 24.hours,
     sessionExpiredRetention: FiniteDuration = 7.days,
     branchIdleRetention: FiniteDuration = 30.days,
@@ -67,6 +70,8 @@ final case class GcReport(
     dependencyListsDropped: Int,
     /** Staged lists of untracked paths cleared (ADR 0046), one per upload. */
     untrackedListsDropped: Int = 0,
+    /** Staged package aliases dropped (ADR 0051), one per alias. */
+    stagedAliasesDropped: Int = 0,
     oauthAttemptsDeleted: Int,
     sessionsDeleted: Int
 ) {
@@ -81,13 +86,15 @@ final case class GcReport(
   *   1. Drops superseded `branch_head` snapshots beyond the retention window, deleting
   *      their `snapshots/<id>/` occurrence-blob prefix from object storage first.
   *   2. Drops old `failed` snapshots and any partial blobs they wrote.
-  *   3. Drops unconsumed `release` snapshots reported by `droppable_release_snapshot` once
-  *      past `releaseGracePeriod` (leaving permanent raw uploads intact).
+  *   3. Gives a release its first `kept_until`, and asks of each release whose date has
+  *      passed whether `droppable_release_snapshot` would drop it: if so it is dropped
+  *      (leaving permanent raw uploads intact), if not it is kept one more
+  *      `releaseGracePeriod` (ADR 0050).
   *   4. Deletes the stored source texts that no document names any more, now that steps
   *      1–3 have dropped theirs (ADR 0033).
   *   5. Marks expired `awaiting_upload` rows in `index_upload` as `abandoned`, then drops
-  *      the dependency lists staged for uploads that are abandoned or whose job is
-  *      finished (ADR 0036).
+  *      the dependency lists, untracked paths and package aliases staged for uploads that
+  *      are abandoned or whose job is finished (ADR 0036, 0046, 0051).
   *   6. Prunes expired `oauth_attempt` and old expired `session` rows.
   */
 trait SnapshotGc[F[_]] {
@@ -120,6 +127,7 @@ object SnapshotGc {
         uploadsAbandoned  <- abandonExpiredUploads
         listsDropped      <- dropFinishedDependencyLists
         untrackedDropped  <- dropFinishedUntrackedLists
+        aliasesDropped    <- dropFinishedAliases
         oauthDeleted      <- pruneExpiredOAuthAttempts
         sessionsDeleted   <- pruneExpiredSessions
       } yield GcReport(
@@ -133,6 +141,7 @@ object SnapshotGc {
         uploadsAbandoned = uploadsAbandoned,
         dependencyListsDropped = listsDropped,
         untrackedListsDropped = untrackedDropped,
+        stagedAliasesDropped = aliasesDropped,
         oauthAttemptsDeleted = oauthDeleted,
         sessionsDeleted = sessionsDeleted
       )
@@ -171,25 +180,36 @@ object SnapshotGc {
       } yield res
     }
 
-    /** Retires eligible unconsumed releases to `superseded` before deleting their S3 source
-      * objects (ADR 0014): once `superseded`, no read sees the snapshot, and if S3 deletion
-      * fails mid-pass, the next GC run picks up the `superseded` row and finishes cleaning
-      * it up. Conversely, if a consumer flips to `ready` before `retireDroppableRelease`,
-      * the `UPDATE` affects 0 rows and S3 is never touched for the live release.
+    /** A release is kept a period at a time (ADR 0050 decision 7). In one transaction:
+      *
+      *   1. a release without a date gets its first: one it was ingested as, one a head
+      *      became, one that was there before there were dates;
+      *   2. a release whose date has passed, and which `droppable_release_snapshot` would
+      *      drop, is retired;
+      *   3. a release whose date has passed and which was not retired is kept one period
+      *      more.
+      *
+      * Nothing is asked in between: a release whose last consumer left stays until its
+      * date, and one that was consumed only between two checks is not kept by that.
+      *
+      * Retiring marks it `superseded` before its objects are deleted (ADR 0014): once
+      * `superseded`, no read sees the snapshot, and if S3 deletion fails mid-pass, the next
+      * GC run picks up the `superseded` row and finishes cleaning it up.
       */
-    private def sweepDroppableReleases: IO[(Int, Int)] =
+    private def sweepDroppableReleases: IO[(Int, Int)] = {
+      val period = secondsOf(policy.releaseGracePeriod)
       for {
-        candidates <- sessions.use(
-                        _.execute(SnapshotGcStatements.droppableReleases)(
-                          secondsOf(policy.releaseGracePeriod)
-                        )
-                      )
-        _ <- candidates.traverse_(id =>
-               sessions.use(_.execute(SnapshotGcStatements.retireDroppableRelease)(id)).void
-             )
+        _ <- sessions.use { session =>
+               session.transaction.use { _ =>
+                 session.execute(SnapshotGcStatements.startReleaseLeases)(period) *>
+                   session.execute(SnapshotGcStatements.retireDroppableReleases) *>
+                   session.execute(SnapshotGcStatements.renewReleaseLeases)(period)
+               }
+             }
         superseded <- sessions.use(_.execute(SnapshotGcStatements.supersededReleases))
         result     <- deleteWithBlobs(superseded)
       } yield result
+    }
 
     /** Deletes occurrence blobs before removing the `snapshot` row so a transient object
       * store error leaves the row intact for the next GC pass instead of orphaning blobs.
@@ -278,6 +298,10 @@ object SnapshotGc {
         }
       }
 
+    /** And for the aliases an upload staged (ADR 0051). */
+    private def dropFinishedAliases: IO[Int] =
+      sessions.use(_.execute(SnapshotGcStatements.dropFinishedAliases).map(deletedCount))
+
     private def pruneExpiredOAuthAttempts: IO[Int] =
       sessions.use { session =>
         session.execute(SnapshotGcStatements.pruneExpiredOAuthAttempts).map(deletedCount)
@@ -310,7 +334,9 @@ private object SnapshotGcStatements {
     *
     *   - the default branch's head, which is what the repository is to every other one
     *     (ADR 0027), and of a quiet library is rightly months old;
-    *   - a `release`, which goes when nothing depends on it any more (ADR 0005);
+    *   - a `release`, which goes when nothing depends on it any more (ADR 0005). A head
+    *     that carries one is idle like any other head, and stays as that release
+    *     ([[HeadEnding]], ADR 0050);
     *   - one uploaded from a ref GHE protects (ADR 0026): a maintenance branch such as
     *     `release/1.x` is quiet for long stretches and still somebody's checkout.
     *
@@ -318,7 +344,7 @@ private object SnapshotGcStatements {
     */
   val retireIdleBranchHeads: Command[Double] =
     sql"""UPDATE snapshot s
-             SET status = 'superseded'
+             SET #${HeadEnding.set("s")}
             FROM repo r
            WHERE r.id = s.repo_id
              AND s.kind = 'branch_head'
@@ -329,7 +355,7 @@ private object SnapshotGcStatements {
              AND COALESCE(s.indexed_at, s.created_at) < now() - make_interval(secs => $float8)""".command
 
   /** Keeps every `ready` branch-head snapshot and the newest `K` snapshots (by
-    * `indexed_at DESC NULLS LAST, id DESC`) per `(repo_id, ref, tool_name)` on each
+    * `indexed_at DESC NULLS LAST, id DESC`) per `(repo_id, ref)` on each
     * repo's `default_branch`; everything else in `superseded` is droppable.
     */
   val droppableBranchHeads: Query[Int, SnapshotId] =
@@ -338,7 +364,7 @@ private object SnapshotGcStatements {
                    s.status,
                    (s.ref = 'refs/heads/' || r.default_branch OR s.ref = r.default_branch) AS is_default_branch,
                    row_number() OVER (
-                     PARTITION BY s.repo_id, s.ref, s.tool_name
+                     PARTITION BY s.repo_id, s.ref
                      ORDER BY s.indexed_at DESC NULLS LAST, s.id DESC
                    ) AS rn
               FROM snapshot s
@@ -364,7 +390,6 @@ private object SnapshotGcStatements {
                 WHERE j.status = 'running'
                   AND u.repo_id = s.repo_id
                   AND u.commit_sha = s.commit_sha
-                  AND u.tool_name = s.tool_name
              )""".command
 
   val expiredFailedSnapshots: Query[Double, SnapshotId] =
@@ -374,13 +399,33 @@ private object SnapshotGcStatements {
              AND created_at < now() - make_interval(secs => $float8)
            ORDER BY id""".query(Codecs.snapshotId)
 
-  val droppableReleases: Query[Double, SnapshotId] =
-    sql"""SELECT d.snapshot_id
-            FROM droppable_release_snapshot d
-            JOIN snapshot s ON s.id = d.snapshot_id
-           WHERE s.indexed_at IS NOT NULL
-             AND s.indexed_at < now() - make_interval(secs => $float8)
-           ORDER BY d.snapshot_id""".query(Codecs.snapshotId)
+  /** A release `SnapshotGc` has not seen yet is kept one period from now. */
+  val startReleaseLeases: Command[Double] =
+    sql"""UPDATE snapshot
+             SET kept_until = now() + make_interval(secs => $float8)
+           WHERE kind = 'release'
+             AND status = 'ready'
+             AND kept_until IS NULL""".command
+
+  /** The releases whose date has passed and which the view would drop. Checked inside the
+    * `UPDATE`, so a consumer flipping to `ready` just before it cannot have its release
+    * retired out from under it.
+    */
+  val retireDroppableReleases: Command[Void] =
+    sql"""UPDATE snapshot
+             SET status = 'superseded'
+           WHERE kind = 'release'
+             AND status = 'ready'
+             AND kept_until < now()
+             AND id IN (SELECT snapshot_id FROM droppable_release_snapshot)""".command
+
+  /** What [[retireDroppableReleases]] left `ready` is read for something: one period more. */
+  val renewReleaseLeases: Command[Double] =
+    sql"""UPDATE snapshot
+             SET kept_until = now() + make_interval(secs => $float8)
+           WHERE kind = 'release'
+             AND status = 'ready'
+             AND kept_until < now()""".command
 
   val supersededReleases: Query[Void, SnapshotId] =
     sql"""SELECT id
@@ -393,16 +438,6 @@ private object SnapshotGcStatements {
     sql"""DELETE FROM snapshot
            WHERE id = ${Codecs.snapshotId}
              AND status IN ('superseded', 'failed')""".command
-
-  /** Re-checks `droppable_release_snapshot` inside the `UPDATE` so a consumer flipping to
-    * `ready` between candidate selection and retirement cannot have its release retired out
-    * from under it.
-    */
-  val retireDroppableRelease: Command[SnapshotId] =
-    sql"""UPDATE snapshot
-             SET status = 'superseded'
-           WHERE id = ${Codecs.snapshotId}
-             AND id IN (SELECT snapshot_id FROM droppable_release_snapshot)""".command
 
   /** Rows per [[deleteUnusedSourceTexts]], so that one pass after a large drop does not
     * hold every URI it deleted at once.
@@ -490,6 +525,14 @@ private object SnapshotGcStatements {
     sql"""UPDATE index_upload iu
              SET untracked_paths = NULL
            WHERE iu.untracked_paths IS NOT NULL
+             AND (iu.state = 'abandoned'
+                  OR EXISTS (SELECT 1 FROM ingest_job j
+                              WHERE j.upload_id = iu.id AND j.status IN ('ready', 'failed')))""".command
+
+  val dropFinishedAliases: Command[Void] =
+    sql"""DELETE FROM index_upload_alias a
+           USING index_upload iu
+           WHERE iu.id = a.upload_id
              AND (iu.state = 'abandoned'
                   OR EXISTS (SELECT 1 FROM ingest_job j
                               WHERE j.upload_id = iu.id AND j.status IN ('ready', 'failed')))""".command

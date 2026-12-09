@@ -286,13 +286,20 @@ final case class RepoInput(
     defaultBranch: String
 )
 
+/** An indexer, as `createIndexUpload` names it: `scip-java` and its version. */
+final case class ToolInput(name: String, version: String)
+
 final case class CreateIndexUploadInput(
     repo: RepoInput,
     commitSha: String,
     ref: String,
     kind: GqlSnapshotKind,
     sizeBytes: Long,
-    toolName: String,
+    /** What made the index, one entry per index `horizon upload` merged into it (ADR
+      * 0049). They describe the snapshot and choose nothing. Omitted by an upload that
+      * bypassed the CLI, whose snapshot is described by its index's own metadata.
+      */
+    tools: Option[List[ToolInput]] = None,
     /** A GHE token that can read the repository, for an upload-token upload: GHE is asked
       * with it how visible the repository is, and it is neither stored nor used for
       * anything else. OIDC and human uploads carry their own answer and ignore it.
@@ -306,7 +313,23 @@ final case class CreateIndexUploadInput(
       * build wrote them, so no code host has a page for them (ADR 0046). Omitted, which
       * files are tracked is not known; an empty list says every one is.
       */
-    untrackedPaths: Option[List[String]] = None
+    untrackedPaths: Option[List[String]] = None,
+    /** Which package names are one package (ADR 0051), as whatever indexed the repository
+      * says: a library's builds, a registry's bundle and what it carries. Ingest adds the
+      * ones the index itself shows.
+      */
+    packageAliases: Option[List[PackageAliasInput]] = None
+)
+
+/** Two package names that are builds or copies of one package (ADR 0051). With both
+  * versions it is a copy: `name` at `version` carries `alias` at `aliasVersion`,
+  * unchanged. Without, the two have no direction.
+  */
+final case class PackageAliasInput(
+    name: String,
+    alias: String,
+    version: Option[String] = None,
+    aliasVersion: Option[String] = None
 )
 
 /** A package as `Package` names it: `maven/<group>/<artifact>` and a version. */
@@ -327,7 +350,6 @@ final case class IsIndexedInput(
     commitSha: String,
     ref: String,
     kind: GqlSnapshotKind,
-    toolName: String,
     /** As for `createIndexUpload`: an upload token's way for GHE to say which repository
       * this is.
       */
@@ -335,6 +357,32 @@ final case class IsIndexedInput(
 )
 
 final case class IsIndexedArgs(input: IsIndexedInput)
+
+/** A package at a version, as a release publishes it: `maven/<group>/<artifact>` and the
+  * version its symbols carry.
+  */
+final case class PublishedPackageInput(name: String, version: String)
+
+/** `markRelease` (ADR 0050): a job's word that the snapshot a branch uploaded for a commit
+  * is also a tag's release, so the tag's job has no index to build. `ref` is the tag.
+  *
+  * What the release publishes is given one of two ways, and the snapshot has to provide
+  * it: `packages`, each at its own version, or `version`, the one version of every package
+  * the snapshot provides.
+  */
+final case class MarkReleaseInput(
+    repo: RepositoryRefInput,
+    commitSha: String,
+    ref: String,
+    packages: Option[List[PublishedPackageInput]] = None,
+    version: Option[String] = None,
+    /** As for `createIndexUpload`: an upload token's way for GHE to say which repository
+      * this is.
+      */
+    gheToken: Option[String] = None
+)
+
+final case class MarkReleaseArgs(input: MarkReleaseInput)
 final case class FinalizeIndexUploadArgs(uploadId: String)
 
 final case class IndexUpload(uploadId: String, presignedPutUrl: String, expiresAt: Instant)
@@ -351,19 +399,26 @@ final case class UnindexedArtifactVersion(
     detail: Option[String]
 )
 
-/** A library with at least one such version. `consumerRepos` is its most used version's. */
+/** A library with at least one such version. `consumerRepos` is its most used version's.
+  * `baseArtifactId` is the name the artifact shares with the library's other builds, for
+  * other Scala versions and platforms (ADR 0052): `cats-core` for `cats-core_sjs1_3`. Null
+  * for an artifact that is nobody's build. It is how a list shows a library once.
+  */
 final case class UnindexedArtifact(
     groupId: String,
     artifactId: String,
+    baseArtifactId: Option[String],
     approved: Boolean,
     approvedBy: Option[String],
     consumerRepos: Int,
     versions: List[UnindexedArtifactVersion]
 )
 
+/** `baseArtifactId` as [[UnindexedArtifact]]'s. */
 final case class ApprovedArtifact(
     groupId: String,
     artifactId: String,
+    baseArtifactId: Option[String],
     approvedBy: String,
     approvedAt: Instant
 )
@@ -371,6 +426,24 @@ final case class ApprovedArtifact(
 final case class UnindexedArtifactsArgs(query: Option[String], first: Option[Int])
 final case class ArtifactArgs(groupId: String, artifactId: String)
 final case class ArtifactVersionArgs(groupId: String, artifactId: String, version: String)
+
+/** An approved artifact an indexer is asked to look for the other builds of (ADR 0052). */
+final case class UnexpandedArtifact(groupId: String, artifactId: String)
+
+/** What an indexer's Maven repositories said of an approved artifact (ADR 0052).
+  * `baseArtifactId` is the name its builds share, the artifact id without the suffix of
+  * its Scala version and platform (`cats-core` for `cats-core_sjs1_3`); omitted for an
+  * artifact that is nobody's build, a Java library. `builds` are the artifacts of that
+  * name the repositories have, which are approved with it.
+  */
+final case class ExpandArtifactApprovalInput(
+    groupId: String,
+    artifactId: String,
+    baseArtifactId: Option[String] = None,
+    builds: List[String] = Nil
+)
+
+final case class ExpandArtifactApprovalArgs(input: ExpandArtifactApprovalInput)
 
 /** A job an indexer holds until `leaseExpiresAt`. `claimId` is what it uploads and reports
   * under.
@@ -392,8 +465,7 @@ final case class ArtifactIndexClaim(
 final case class CreateArtifactIndexUploadInput(
     claimId: String,
     commitSha: String,
-    sizeBytes: Long,
-    toolName: String
+    sizeBytes: Long
 )
 
 final case class CreateArtifactIndexUploadArgs(input: CreateArtifactIndexUploadInput)

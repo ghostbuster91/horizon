@@ -8,9 +8,11 @@ enum Tab {
   case Approvals
 }
 
-/** Which libraries the list shows, of those the API answered with. Apart from `All`, the
-  * filters split the list: a version fails only once its library is approved, so an
-  * "approved" filter would hold every failed library too.
+/** Which artifacts the list shows, of those the API answered with. Apart from `All`, the
+  * filters split the list: a version fails only once its artifact is approved, so an
+  * "approved" filter would hold every failed one too. A filter is asked of each build, so
+  * a library whose builds stand differently shows under each filter with the builds it
+  * admits.
   */
 enum Show(val label: String) {
   case All         extends Show("All")
@@ -38,7 +40,12 @@ enum Notice {
 
 /** Everything the page shows. `search` numbers the newest search asked for, so the answer
   * to an older one, arriving late, is dropped instead of overwriting a newer list.
-  * `pending` is the libraries a change is being sent for, whose buttons wait for it.
+  * `pending` is the artifacts a change is being sent for, whose buttons wait for it.
+  *
+  * The API lists artifacts, and so do `libraries`, `approvals`, `selected` and `pending`:
+  * an approval is an artifact's. What is drawn is a line per library ([[lines]],
+  * [[approvalLines]]), the builds of one together (ADR 0052), and what a line's tick or
+  * button does, it does to each of its builds.
   */
 final case class State(
     login: Remote[String],
@@ -54,21 +61,47 @@ final case class State(
     notice: Option[Notice]
 ) {
 
-  /** The libraries in the list, filtered and in order. */
-  def shown: List[Library] = {
-    val admitted = libraries.toOption.getOrElse(Nil).filter(show.admits)
+  /** The artifacts in the list, filtered and in order. */
+  def shown: List[Library] = lines.flatMap(_.builds)
+
+  /** The list as it is drawn: a line per library, with the builds the filter admits. */
+  def lines: List[LibraryBuilds] = {
+    val admitted = LibraryBuilds.of(libraries.toOption.getOrElse(Nil).filter(show.admits))
     order match {
-      // The API's own order: the most used first.
+      // The API's own order: the most used first, a library where its first build is.
       case Order.MostUsed => admitted
-      case Order.Name     => admitted.sortBy(_.coordinates.render)
+      case Order.Name     => admitted.sortBy(_.library.render)
     }
   }
 
-  /** What a tick can select: a shown library that is not approved yet. */
+  /** The standing approvals as they are drawn: a line per library. */
+  def approvalLines: List[LibraryApprovals] =
+    LibraryApprovals.of(approvals.toOption.getOrElse(Nil))
+
+  /** What a tick can select: a shown artifact that is not approved yet. */
   def selectable: List[Coordinates] =
     shown.filterNot(_.approved).map(_.coordinates).filterNot(pending.contains)
 
   def allSelected: Boolean = selectable.nonEmpty && selectable.forall(selected.contains)
+
+  /** How many libraries have a ticked build, shown under the current filter or not. */
+  def selectedLibraries: Int =
+    libraries.toOption
+      .getOrElse(Nil)
+      .filter(library => selected.contains(library.coordinates))
+      .map(_.library)
+      .distinct
+      .size
+
+  /** Every approval a library has, for revoking it whole: the ones the approvals list
+    * holds, which are all of them once it has loaded, and the approved builds of `line`,
+    * which are the ones in use.
+    */
+  def approvalsOf(line: LibraryBuilds): List[Coordinates] =
+    (approvals.toOption
+      .getOrElse(Nil)
+      .filter(_.library == line.library)
+      .map(_.coordinates) ++ line.builds.filter(_.approved).map(_.coordinates)).distinct
 }
 
 /** What happened: something the person did, or an answer from the API. */
@@ -81,13 +114,15 @@ enum Action {
   case ApprovalsLoaded(answer: Either[String, List[Approval]])
   case ShowOnly(show: Show)
   case SortBy(order: Order)
-  case Toggle(library: Coordinates)
+
+  /** A line's tick: the builds of one library, ticked or not together. */
+  case Select(libraries: List[Coordinates], selected: Boolean)
   case SelectAll(selected: Boolean)
   case Approve(libraries: List[Coordinates])
 
   /** Every ticked library, shown under the current filter or not: the button counts them all. */
   case ApproveSelected
-  case Revoke(library: Coordinates)
+  case Revoke(libraries: List[Coordinates])
   case Retry(library: Coordinates, version: String)
 
   /** A change was sent: `failures` are the ones the API refused, each with its reason. */
@@ -102,7 +137,7 @@ enum Effect {
   case LoadLibraries(query: String, search: Int)
   case LoadApprovals
   case ApproveEach(libraries: List[Coordinates])
-  case RevokeOne(library: Coordinates)
+  case RevokeEach(libraries: List[Coordinates])
   case RetryOne(library: Coordinates, version: String)
 }
 
@@ -182,12 +217,11 @@ object Panel {
       case Action.SortBy(order) =>
         (state.copy(order = order), Nil)
 
-      case Action.Toggle(library) =>
-        val selected =
-          if state.selected.contains(library) then state.selected - library
-          else if state.selectable.contains(library) then state.selected + library
-          else state.selected
-        (state.copy(selected = selected), Nil)
+      case Action.Select(libraries, true) =>
+        (state.copy(selected = state.selected ++ libraries.filter(state.selectable.contains)), Nil)
+
+      case Action.Select(libraries, false) =>
+        (state.copy(selected = state.selected -- libraries), Nil)
 
       case Action.SelectAll(true) =>
         (state.copy(selected = state.selected ++ state.selectable), Nil)
@@ -211,12 +245,13 @@ object Panel {
           .filter(state.selected.contains)
         update(state, Action.Approve(ticked))
 
-      case Action.Revoke(library) =>
-        if state.pending.contains(library) then (state, Nil)
+      case Action.Revoke(libraries) =>
+        val sending = libraries.distinct.filterNot(state.pending.contains)
+        if sending.isEmpty then (state, Nil)
         else
           (
-            state.copy(pending = state.pending + library, notice = None),
-            List(Effect.RevokeOne(library))
+            state.copy(pending = state.pending ++ sending, notice = None),
+            List(Effect.RevokeEach(sending))
           )
 
       case Action.Retry(library, version) =>

@@ -5,6 +5,7 @@ import java.time.Instant
 
 import caliban.GraphQLRequest
 import cats.effect.IO
+import cats.syntax.all.*
 import io.circe.{ACursor, Decoder, Json}
 import scodec.bits.ByteVector
 import weaver.SimpleIOSuite
@@ -57,7 +58,7 @@ object ArtifactApiSuite extends SimpleIOSuite {
   }
 
   private val Unindexed: String =
-    """{ unindexedArtifacts { groupId artifactId approved approvedBy consumerRepos
+    """{ unindexedArtifacts { groupId artifactId baseArtifactId approved approvedBy consumerRepos
       |    versions { version state detail } } }""".stripMargin
 
   private def approve(group: String, artifact: String): String =
@@ -68,7 +69,7 @@ object ArtifactApiSuite extends SimpleIOSuite {
 
   private def createUpload(claimId: String, sizeBytes: Int): String =
     s"""mutation { createArtifactIndexUpload(input: {
-       |  claimId: "$claimId", commitSha: "$Sha", sizeBytes: $sizeBytes, toolName: "scip-java"
+       |  claimId: "$claimId", commitSha: "$Sha", sizeBytes: $sizeBytes
        |}) { uploadId presignedPutUrl } }""".stripMargin
 
   private def finalizeUpload(claimId: String): String =
@@ -133,10 +134,10 @@ object ArtifactApiSuite extends SimpleIOSuite {
         listed   <- persisted(
                     env,
                     admin,
-                    AdminQueries.UnindexedArtifacts,
+                    AdminQueries.UnindexedLibraries,
                     Map("query" -> StringValue("guava"))
                   )
-        standing <- persisted(env, admin, AdminQueries.ApprovedArtifacts, Map.empty)
+        standing <- persisted(env, admin, AdminQueries.ApprovedLibraries, Map.empty)
         revoked  <- persisted(env, admin, AdminQueries.RevokeArtifactApproval, guava)
       } yield expect.all(
         refused.left.exists(_.contains("admin")),
@@ -228,6 +229,97 @@ object ArtifactApiSuite extends SimpleIOSuite {
           after.map(statesOf("guava")) == Right(List("INGESTING")),
           // junit was never approved.
           rest.isEmpty
+        )
+      }
+    }
+  }
+
+  // ADR 0052: approving an artifact approves its other builds.
+
+  private val Unexpanded: String = "{ unexpandedArtifactApprovals { groupId artifactId } }"
+
+  private def expand(artifact: String, base: String, builds: String*): String =
+    s"""mutation { expandArtifactApproval(input: {
+       |  groupId: "org.typelevel", artifactId: "$artifact", baseArtifactId: "$base",
+       |  builds: [${builds.map(b => s"\"$b\"").mkString(", ")}]
+       |}) }""".stripMargin
+
+  test(
+    "an indexer finds an approved artifact's other builds: they are approved with it, and its upload says they are one package"
+  ) {
+    val api = harness("artifact_api_builds")
+    api.database.withConnection { connection =>
+      val rows     = Rows(connection)
+      val snapshot = rows.snapshot(rows.repo("acme", "front-and-back"), commitSha = Rows.sha(2))
+      rows.consumes(rows.pkg("maven/org.typelevel/cats-core_3", "2.13.0"), snapshot)
+      rows.consumes(rows.pkg("maven/org.typelevel/cats-core_sjs1_3", "2.13.0"), snapshot)
+    }
+    val bytes = ByteVector.encodeUtf8("an index").getOrElse(ByteVector.empty)
+    api.withEnv { env =>
+      for {
+        token   <- indexerToken(env)
+        indexer  = bearer(token)
+        _       <- run(env, admin, approve("org.typelevel", "cats-core_3"))
+        pending <- run(env, indexer, Unexpanded)
+        // What an admin approved is the indexer's to look up, and nobody else's.
+        byAdmin  <- run(env, admin, Unexpanded)
+        asAdmin  <- run(env, admin, expand("cats-core_3", "cats-core", "cats-core_2.13"))
+        expanded <- one[Int](
+                      env,
+                      indexer,
+                      // The repository lists the artifact itself, two other builds, and a
+                      // library whose name only starts the same way.
+                      expand(
+                        "cats-core_3",
+                        "cats-core",
+                        "cats-core_3",
+                        "cats-core_sjs1_3",
+                        "cats-core_2.13",
+                        "cats-effect_3"
+                      ),
+                      "expandArtifactApproval"
+                    )
+        after   <- run(env, indexer, Unexpanded)
+        listed  <- run(env, admin, Unindexed)
+        claimed <- List
+                     .fill(2)(one[Option[Claimed]](env, indexer, Claim, "claimArtifactIndex"))
+                     .sequence
+        jvm      = claimed.flatten.find(_.artifactId == "cats-core_3")
+        created <- jvm.traverse(claim =>
+                     one[Created](
+                       env,
+                       indexer,
+                       createUpload(claim.claimId, bytes.size.toInt),
+                       "createArtifactIndexUpload"
+                     )
+                   )
+      } yield {
+        val staged = api.database.withConnection(
+          _.query("SELECT name_a, name_b FROM index_upload_alias ORDER BY name_b")(row =>
+            (row.getString(1), row.getString(2))
+          )
+        )
+        expect.all(
+          pending.map(_.noSpaces).exists(_.contains("cats-core_3")),
+          byAdmin.isLeft,
+          asAdmin.isLeft,
+          expanded == 2,
+          after.map(at(_, "unexpandedArtifactApprovals").values.toList.flatten) == Right(Nil),
+          // The Scala.js build shows as approved, by the admin who approved the JVM one.
+          listed.exists(data =>
+            at(data, "unindexedArtifacts").values.toList.flatten.exists(artifact =>
+              artifact.hcursor.get[String]("artifactId").contains("cats-core_sjs1_3") &&
+                artifact.hcursor.get[Option[String]]("approvedBy").contains(Some("Octocat")) &&
+                // And as a build of the library the JVM one is a build of, for the panel.
+                artifact.hcursor.get[Option[String]]("baseArtifactId").contains(Some("cats-core"))
+            )
+          ),
+          claimed.flatten.map(_.artifactId).toSet == Set("cats-core_3", "cats-core_sjs1_3"),
+          created.isDefined,
+          staged == Vector(
+            ("maven/org.typelevel/cats-core_3", "maven/org.typelevel/cats-core_2.13"),
+            ("maven/org.typelevel/cats-core_3", "maven/org.typelevel/cats-core_sjs1_3")
+          )
         )
       }
     }
@@ -391,7 +483,7 @@ object ArtifactApiSuite extends SimpleIOSuite {
     s"""mutation { createIndexUpload(input: {
        |  repo: { org: "$org", name: "$name", defaultBranch: "main" },
        |  commitSha: "$Sha", ref: "refs/heads/main", kind: BRANCH_HEAD,
-       |  sizeBytes: 8, toolName: "scip-java", gheToken: "ghe-token"
+       |  sizeBytes: 8, gheToken: "ghe-token"
        |}) { uploadId } }""".stripMargin
 
   private def at(json: Json, field: String): ACursor = json.hcursor.downField(field)

@@ -5,6 +5,7 @@ import java.time.Instant
 import scala.concurrent.duration.*
 
 import cats.effect.{IO, Resource}
+import fs2.io.file.Path
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
 import org.http4s.{AuthScheme, Credentials, Response, Status, Uri}
@@ -151,7 +152,6 @@ object CliCommandsSuite extends SimpleIOSuite {
           opts.repo == RepoSlug("acme", "widgets") &&
           opts.kind == SnapshotKind.BranchHead &&
           opts.gheToken.isEmpty &&
-          opts.toolName.isEmpty &&
           !opts.waitForReady
         case _ => false
       },
@@ -164,6 +164,47 @@ object CliCommandsSuite extends SimpleIOSuite {
         case _ => false
       }
     )
+  }
+
+  pureTest("upload takes --index once for each index of the job, with where it is rooted") {
+    def parse(indexes: String*) =
+      CliCommands.command.parse(
+        List("upload", "--url", "https://horizon.example.com", "--repo", "acme/widgets") ++
+          List("--ref", "refs/heads/main") ++ indexes.flatMap(List("--index", _))
+      ) match {
+        case Right(CliCommand.Upload(options)) => Right(options.indexes.toList)
+        case Right(other)                      => Left(s"not an upload: $other")
+        case Left(help)                        => Left(help.errors.mkString("; "))
+      }
+    expect.same(
+      Right(List(IndexArgument(Path("index.scip"), None))),
+      parse("index.scip")
+    ) and
+      expect.same(
+        Right(
+          List(
+            IndexArgument(Path("index.scip"), None),
+            IndexArgument(Path("native/index.scip"), Some(Path("native"))),
+            IndexArgument(Path("/tmp/js.scip"), Some(Path("/work/repo/js")))
+          )
+        ),
+        parse("index.scip", "native/index.scip=native", "/tmp/js.scip=/work/repo/js")
+      ) and
+      // An index is required, and an index is a file.
+      expect(parse().isLeft) and
+      expect(parse("=native").isLeft)
+  }
+
+  pureTest("an --index is split at its last `=`, and nothing after it is no directory") {
+    expect.same(
+      Right(IndexArgument(Path("build/date=1/index.scip"), None)),
+      IndexArgument.parse("build/date=1/index.scip=")
+    ) and
+      expect.same(
+        Right(IndexArgument(Path("build/date=1/index.scip"), Some(Path("module")))),
+        IndexArgument.parse("build/date=1/index.scip=module")
+      ) and
+      expect(IndexArgument.parse("").isLeft)
   }
 
   pureTest("upload fills in source text by default, from --source-root when given") {
@@ -336,13 +377,12 @@ object CliCommandsSuite extends SimpleIOSuite {
             Some("a" * 40)
           )
         ),
-      own.map(o => (o.repo, o.ref, o.kind, o.toolName, o.commitSource.commit)) ==
+      own.map(o => (o.repo, o.ref, o.kind, o.commitSource.commit)) ==
         Some(
           (
             RepoSlug("acme", "widgets"),
             "refs/heads/main",
             SnapshotKind.BranchHead,
-            "scip-java",
             None
           )
         ),
@@ -493,6 +533,53 @@ object CliCommandsSuite extends SimpleIOSuite {
   }
 
   private def mcp(words: String*) = CliCommands.command.parse("mcp" +: words, env = Map.empty)
+
+  pureTest("indexed asks for a release mark with --packages or --release-version, not both") {
+    val env = Map(
+      "HORIZON_URL"       -> "https://horizon.example.com",
+      "GITHUB_REPOSITORY" -> "acme/widgets",
+      "GITHUB_REF"        -> "refs/heads/main"
+    )
+    def release(args: String*): Either[com.monovore.decline.Help, Option[ReleaseOption]] =
+      CliCommands.command.parse("indexed" :: args.toList, env).map {
+        case CliCommand.Indexed(options) => options.release
+        case _                           => None
+      }
+    expect.all(
+      release() == Right(None),
+      // The default branch's job names the tag with --ref, its own ref being the branch.
+      release("--ref", "refs/tags/v2.0.0", "--packages", "published.txt") ==
+        Right(Some(ReleaseOption.Packages(fs2.io.file.Path("published.txt")))),
+      release("--ref", "refs/tags/v2.0.0", "--release-version", "2.0.0") ==
+        Right(Some(ReleaseOption.Version("2.0.0"))),
+      release("--packages", "published.txt", "--release-version", "2.0.0").isLeft
+    )
+  }
+
+  pureTest("upload takes --aliases more than once, and none by default") {
+    def aliases(args: String*): Option[List[fs2.io.file.Path]] =
+      CliCommands.command
+        .parse(
+          List(
+            "upload",
+            "--url",
+            "https://horizon.example.com",
+            "--index",
+            "index.scip",
+            "--repo",
+            "acme/widgets",
+            "--ref",
+            "refs/heads/main"
+          ) ++ args
+        )
+        .toOption
+        .collect { case CliCommand.Upload(options) => options.aliasPaths }
+    expect.all(
+      aliases() == Some(Nil),
+      aliases("--aliases", "a.txt", "--aliases", "b.txt") ==
+        Some(List(fs2.io.file.Path("a.txt"), fs2.io.file.Path("b.txt")))
+    )
+  }
 
   pureTest("mcp with no tool is the server") {
     expect.same(Right(CliCommand.Mcp(None)), mcp())

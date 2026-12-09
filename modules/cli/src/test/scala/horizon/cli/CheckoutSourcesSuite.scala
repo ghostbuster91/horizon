@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 
 import scala.jdk.CollectionConverters.*
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
@@ -20,7 +21,15 @@ import org.eclipse.jgit.lib.{
 import org.scip_code.scip as wire
 import weaver.SimpleIOSuite
 
-import horizon.scip.index.{FillSummary, ScipMetadata, SourceLookup, ToolInfo, UnindexedFile}
+import horizon.scip.index.{
+  FillSummary,
+  MergeRefusal,
+  ScipIndexMergeException,
+  ScipMetadata,
+  SourceLookup,
+  ToolInfo,
+  UnindexedFile
+}
 
 /** ADR 0014: the checkout as the source of `Document.text`, and the confinement that keeps
   * an index from making `horizon upload` ship files from outside the repository.
@@ -98,30 +107,91 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
-  test("a project root outside the source root reads nothing") {
+  test("a project root on this machine that is not under the source root is refused") {
     checkout.use { case (repo, outside) =>
-      lookup(repo, outside, "secret.txt").map(refused)
+      for {
+        sibling <- refusal(lookup(repo, outside, "secret.txt").map(_.toString))
+        // The source root is a subdirectory of the directory the index was built in.
+        above <- refusal(lookup(repo / "src", repo, "src/A.java").map(_.toString))
+      } yield expect(sibling.contains("is not the source root")) and
+        expect(sibling.contains("--source-root")) and
+        expect(above.contains("is not the source root"))
     }
   }
 
-  test("a project root that is not on this machine falls back to the source root") {
+  test("a project root that is not on this machine: alone it is the source root's") {
     // The index was built in a container that mounted the checkout at /src.
     checkout.use { case (repo, _) =>
-      CheckoutSources
-        .instance(repo, noCommit)
-        .flatMap(_(metadata("file:///no/such/container/mount/")))
-        .flatMap(_.read("src/A.java"))
-        .map(found => expect.same(SourceLookup.Found("class A {}\n"), found))
+      for {
+        sources <- CheckoutSources.instance(repo, noCommit)
+        placed  <- sources.place(anIndex, alone = true)(metadata("file:///no/such/container/mount/"))
+        found   <- placed.texts.read("src/A.java")
+        // A project root that is no file URI names no directory either.
+        other <- sources.place(anIndex, alone = true)(metadata("https://example.com/repo/"))
+        again <- other.texts.read("src/A.java")
+      } yield expect.same("", placed.prefix) and
+        expect.same(SourceLookup.Found("class A {}\n"), found) and
+        expect.same("", other.prefix) and
+        expect.same(SourceLookup.Found("class A {}\n"), again)
     }
   }
 
-  test("a project root that is not a file URI refuses everything") {
+  test("a project root that is not on this machine: among several it is refused") {
     checkout.use { case (repo, _) =>
-      CheckoutSources
-        .instance(repo, noCommit)
-        .flatMap(_(metadata("https://example.com/repo/")))
-        .flatMap(_.read("src/A.java"))
-        .map(refused)
+      CheckoutSources.instance(repo, noCommit).flatMap { sources =>
+        for {
+          container <- refusal(
+                         sources
+                           .place(anIndex, alone = false)(metadata("file:///no/such/mount/"))
+                           .map(_.prefix)
+                       )
+          notAFile <- refusal(
+                        sources
+                          .place(anIndex, alone = false)(metadata("https://example.com/repo/"))
+                          .map(_.prefix)
+                      )
+        } yield expect(container.contains("cannot tell where index.scip is rooted")) and
+          expect(container.contains("--index index.scip=<directory>")) and
+          expect(notAFile.contains("cannot tell where index.scip is rooted"))
+      }
+    }
+  }
+
+  test("an index is rooted where its project root is, under the source root") {
+    checkout.use { case (repo, _) =>
+      for {
+        real    <- Files[IO].realPath(repo)
+        sources <- CheckoutSources.instance(repo, noCommit)
+        atRoot  <- sources.place(anIndex, alone = false)(metadata(real.toNioPath.toUri.toString))
+        below   <- sources.place(anIndex, alone = false)(
+                   metadata((real / "src").toNioPath.toUri.toString)
+                 )
+        found <- below.texts.read("A.java")
+      } yield expect.same("", atRoot.prefix) and
+        expect.same("src", below.prefix) and
+        expect.same(SourceLookup.Found("class A {}\n"), found)
+    }
+  }
+
+  test("--index <file>=<directory> says where an index is rooted, whatever its project root") {
+    checkout.use { case (repo, outside) =>
+      CheckoutSources.instance(repo, noCommit).flatMap { sources =>
+        def placed(directory: Path) =
+          sources.place(IndexArgument(Path("index.scip"), Some(directory)), alone = false)(
+            metadata("file:///no/such/container/mount/")
+          )
+        for {
+          below   <- placed(repo / "src")
+          found   <- below.texts.read("A.java")
+          away    <- refusal(placed(outside).map(_.prefix))
+          missing <- refusal(placed(repo / "no-such-module").map(_.prefix))
+          file    <- refusal(placed(repo / "src" / "A.java").map(_.prefix))
+        } yield expect.same("src", below.prefix) and
+          expect.same(SourceLookup.Found("class A {}\n"), found) and
+          expect(away.contains("is not the source root")) and
+          expect(missing.contains("does not exist")) and
+          expect(file.contains("is not a directory"))
+      }
     }
   }
 
@@ -182,12 +252,13 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
                  .compile
                  .drain
           sources <- CheckoutSources.instance(repo, noCommit)
-          result  <- IndexFill.filled(indexFile, sources).use { (filled, summary) =>
-                      Files[IO].readAll(filled).compile.to(Array).map(bytes => (bytes, summary))
+          result  <- IndexFill.merged(only(indexFile), sources).use { merged =>
+                      Files[IO].readAll(merged.path).compile.to(Array).map(bytes => (bytes, merged))
                     }
         } yield {
-          val (bytes, summary) = result
-          val texts            = wire.Index
+          val (bytes, merged) = result
+          val summary         = merged.summary
+          val texts           = wire.Index
             .parseFrom(ByteArrayInputStream(bytes))
             .getDocumentsList
             .asScala
@@ -198,6 +269,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
             expect.same(1, summary.refused.size) and
             expect.same("class A {}\n", texts("src/A.java")) and
             expect.same("", texts(s"../${outside.fileName}/secret.txt")) and
+            expect.same(Vector("scip-java" -> "1"), merged.tools) and
             expect(IndexFill.describe(summary).exists(_.contains("missing: src/Gone.java")))
         }
       }
@@ -221,7 +293,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
             .compile
             .drain >>
             CheckoutSources.instance(repo, noCommit).flatMap { sources =>
-              IndexFill.filled(indexFile, sources).use((filled, _) => IO.pure(filled))
+              IndexFill.merged(only(indexFile), sources).use(merged => IO.pure(merged.path))
             }
         }
         .flatMap(Files[IO].exists)
@@ -232,7 +304,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
   test("a missing index file is reported as such") {
     checkout.use { case (repo, _) =>
       CheckoutSources.instance(repo, noCommit).flatMap { sources =>
-        IndexFill.filled(repo / "no-index.scip", sources).use(_ => IO.unit).attempt.map {
+        IndexFill.merged(only(repo / "no-index.scip"), sources).use(_ => IO.unit).attempt.map {
           case Left(CliException(message)) => expect(message.contains("does not exist"))
           case other                       => failure(s"expected a CliException, got $other")
         }
@@ -244,10 +316,11 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     checkout.use { case (repo, _) =>
       for {
         _      <- write(repo / "src" / "Big.java", "x" * 100)
-        lookup <- CheckoutSources
-                    .instance(repo, noCommit, maxFileBytes = 50)
-                    .flatMap(_(metadata(repo.toNioPath.toUri.toString)))
-                    .flatMap(_.read("src/Big.java"))
+        lookup <-
+          CheckoutSources
+            .instance(repo, noCommit, maxFileBytes = 50)
+            .flatMap(_.place(anIndex, alone = true)(metadata(repo.toNioPath.toUri.toString)))
+            .flatMap(_.texts.read("src/Big.java"))
       } yield refused(lookup)
     }
   }
@@ -497,8 +570,12 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
                       .compile
                       .drain >>
                       CheckoutSources.instance(root, commit).flatMap { sources =>
-                        IndexFill.filled(indexFile, sources).use { (filled, summary) =>
-                          Files[IO].readAll(filled).compile.to(Array).map(bytes => (bytes, summary))
+                        IndexFill.merged(only(indexFile), sources).use { merged =>
+                          Files[IO]
+                            .readAll(merged.path)
+                            .compile
+                            .to(Array)
+                            .map(bytes => (bytes, merged.summary))
                         }
                       }
                   }
@@ -522,6 +599,318 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
       }
     }
   }
+
+  // ADR 0049: a job's indexes are uploaded as one, each rebased onto the source root.
+
+  test("an index built in a subdirectory is rebased, and the other tracked files are added once") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes),
+                      (
+                        "native/go.mod",
+                        FileMode.REGULAR_FILE,
+                        "module example.com/native\n".getBytes
+                      ),
+                      ("native/main.go", FileMode.REGULAR_FILE, "package main\n".getBytes),
+                      ("src/A.java", FileMode.REGULAR_FILE, "class A {}\n".getBytes)
+                    )
+                  )
+        _ <- Files[IO].createDirectories(root / "src")
+        _ <- Files[IO].createDirectories(root / "native" / "gen")
+        _ <- write(root / "src" / "A.java", "class A {}\n")
+        _ <- write(root / "native" / "main.go", "package main\n")
+        // Generated by the module's build: on disk, untracked, and indexed.
+        _  <- write(root / "native" / "gen" / "gen.go", "package gen\n")
+        jvm = index("scip-java", root.toNioPath.toUri.toString)(document("src/A.java"))
+        // scip-go ran in `native/`, and names its files from there.
+        go = index("scip-go", (root / "native").toNioPath.toUri.toString)(
+               document("main.go", "go"),
+               document("gen/gen.go", "go")
+             )
+        result <- indexFiles(jvm, go).use { files =>
+                    CheckoutSources.instance(root, commit).flatMap { sources =>
+                      IndexFill.merged(files.map(IndexArgument(_, None)), sources).use { merged =>
+                        read(merged.path).map(_ -> merged)
+                      }
+                    }
+                  }
+      } yield {
+        val (uploaded, merged) = result
+        expect.same(
+          List(
+            "src/A.java"        -> "class A {}\n",
+            "native/main.go"    -> "package main\n",
+            "native/gen/gen.go" -> "package gen\n",
+            // What no index names, from git, once, and named from the source root too.
+            "README.md"     -> "# widgets\n",
+            "native/go.mod" -> "module example.com/native\n"
+          ),
+          uploaded.getDocumentsList.asScala.toList.map(d => d.getRelativePath -> d.getText)
+        ) and
+          expect.same(root.toNioPath.toUri.toString, uploaded.getMetadata.getProjectRoot) and
+          expect.same("scip-java", uploaded.getMetadata.getToolInfo.getName) and
+          expect.same(Vector("scip-java" -> "1", "scip-go" -> "1"), merged.tools) and
+          expect.same(3, merged.summary.filled) and
+          expect.same(2, merged.summary.unindexed) and
+          expect.same(Some(Vector("native/gen/gen.go")), merged.summary.untracked)
+      }
+    }
+  }
+
+  test("one index built in a subdirectory is rebased as well") {
+    checkout.use { case (repo, _) =>
+      for {
+        root     <- Files[IO].realPath(repo)
+        only      = index("scip-java", (root / "src").toNioPath.toUri.toString)(document("A.java"))
+        uploaded <- indexFiles(only).use { files =>
+                      CheckoutSources.instance(root, noCommit).flatMap { sources =>
+                        IndexFill
+                          .merged(files.map(IndexArgument(_, None)), sources)
+                          .use(merged => read(merged.path))
+                      }
+                    }
+      } yield expect.same(
+        List("src/A.java" -> "class A {}\n"),
+        uploaded.getDocumentsList.asScala.toList.map(d => d.getRelativePath -> d.getText)
+      ) and expect.same(root.toNioPath.toUri.toString, uploaded.getMetadata.getProjectRoot)
+    }
+  }
+
+  test("several indexes, one built elsewhere: refused without its directory, never guessed") {
+    // `abc/def/` is at the root and in the module. Taking the module's index as rooted at
+    // the source root would not fail: it would fill the module's file from the root's.
+    checkout.use { case (repo, _) =>
+      for {
+        root   <- Files[IO].realPath(repo)
+        _      <- Files[IO].createDirectories(root / "abc" / "def")
+        _      <- Files[IO].createDirectories(root / "native" / "abc" / "def")
+        _      <- write(root / "abc" / "def" / "X.go", "package root\n")
+        _      <- write(root / "native" / "abc" / "def" / "X.go", "package module\n")
+        jvm     = index("scip-java", root.toNioPath.toUri.toString)(document("src/A.java"))
+        go      = index("scip-go", "file:///container/build/native")(document("abc/def/X.go", "go"))
+        result <- indexFiles(jvm, go).use { files =>
+                    CheckoutSources.instance(root, noCommit).flatMap { sources =>
+                      val module = files.toList.last
+                      for {
+                        guessed <- refusal(
+                                     IndexFill
+                                       .merged(files.map(IndexArgument(_, None)), sources)
+                                       .use(_ => IO.pure("merged"))
+                                   )
+                        told <- IndexFill
+                                  .merged(
+                                    NonEmptyList.of(
+                                      IndexArgument(files.head, None),
+                                      IndexArgument(module, Some(root / "native"))
+                                    ),
+                                    sources
+                                  )
+                                  .use(merged => read(merged.path))
+                      } yield (guessed, told, module)
+                    }
+                  }
+      } yield {
+        val (guessed, told, module) = result
+        expect(guessed.contains(s"cannot tell where $module is rooted")) and
+          expect(guessed.contains(s"--index $module=<directory>")) and
+          expect.same(
+            List("src/A.java" -> "class A {}\n", "native/abc/def/X.go" -> "package module\n"),
+            told.getDocumentsList.asScala.toList.map(d => d.getRelativePath -> d.getText)
+          )
+      }
+    }
+  }
+
+  test("a file two builds' indexes name is one document; two tools' is a wrong root") {
+    checkout.use { case (repo, _) =>
+      for {
+        root   <- Files[IO].realPath(repo)
+        project = root.toNioPath.toUri.toString
+        shared  =
+          (symbol: String, local: String) =>
+            document("src/A.java").toBuilder
+              .addOccurrences(occurrence(0, 6, 7, symbol, definition = true))
+              .addOccurrences(occurrence(0, 9, 10, "scip-java maven jdk 17 java/lang/Object#"))
+              .addOccurrences(occurrence(1, 0, 1, local))
+              .build
+        first =
+          index("scip-java", project)(shared("scip-java maven maven/acme/a_3 1.0 A#", "local 0"))
+        second =
+          index("scip-java", project)(shared("scip-java maven maven/acme/a_2.13 1.0 A#", "local 0"))
+        other   = index("scip-go", project)(document("src/A.java"))
+        result <- CheckoutSources.instance(root, noCommit).flatMap { sources =>
+                    for {
+                      builds <- indexFiles(first, second).use { files =>
+                                  IndexFill.merged(files.map(IndexArgument(_, None)), sources).use {
+                                    merged => read(merged.path).map(_ -> merged.summary)
+                                  }
+                                }
+                      tools <- indexFiles(first, other).use { files =>
+                                 IndexFill
+                                   .merged(files.map(IndexArgument(_, None)), sources)
+                                   .use(_ => IO.unit)
+                                   .attempt
+                               }
+                    } yield (builds, tools)
+                  }
+      } yield {
+        val ((uploaded, summary), tools) = result
+        val documents                    = uploaded.getDocumentsList.asScala.toList
+        expect.same(
+          List("src/A.java" -> "class A {}\n"),
+          documents.map(d => d.getRelativePath -> d.getText)
+        ) and
+          expect.same(
+            List(
+              "scip-java maven maven/acme/a_3 1.0 A#",
+              "scip-java maven jdk 17 java/lang/Object#",
+              "local 0",
+              "scip-java maven maven/acme/a_2.13 1.0 A#",
+              "local 1"
+            ),
+            documents.flatMap(_.getOccurrencesList.asScala.map(_.getSymbol))
+          ) and
+          expect.same(1, summary.merged) and
+          expect.same(1, summary.documents) and
+          expect(
+            IndexFill
+              .describe(summary)
+              .contains("Files more than one index names, each written as one document: 1.")
+          ) and
+          (tools match {
+            case Left(ScipIndexMergeException(refused: MergeRefusal.DifferentTools)) =>
+              expect.same("src/A.java", refused.path) and
+                expect.same("scip-java" -> "scip-go", refused.firstTool -> refused.otherTool)
+            case other => failure(s"expected two tools to be refused, got $other")
+          })
+      }
+    }
+  }
+
+  test("all of a job's indexes, or nothing: a missing or unreadable one fails the upload") {
+    checkout.use { case (repo, _) =>
+      for {
+        root   <- Files[IO].realPath(repo)
+        good    = index("scip-java", root.toNioPath.toUri.toString)(document("src/A.java"))
+        shard   = wire.Index.newBuilder.addDocuments(document("src/B.java")).build.toByteArray
+        result <- CheckoutSources.instance(root, noCommit).flatMap { sources =>
+                    indexFiles(good, shard).use { files =>
+                      for {
+                        missing <- refusal(
+                                     IndexFill
+                                       .merged(
+                                         NonEmptyList.of(
+                                           IndexArgument(files.head, None),
+                                           IndexArgument(root / "no-such.scip", None)
+                                         ),
+                                         sources
+                                       )
+                                       .use(_ => IO.pure("merged"))
+                                   )
+                        unreadable <- IndexFill
+                                        .merged(files.map(IndexArgument(_, None)), sources)
+                                        .use(_ => IO.unit)
+                                        .attempt
+                      } yield (missing, unreadable, files.toList.last)
+                    }
+                  }
+      } yield {
+        val (missing, unreadable, shardFile) = result
+        expect(missing.contains("does not exist")) and
+          expect(missing.contains("no-such.scip")) and
+          (unreadable match {
+            case Left(failure: ScipIndexMergeException) =>
+              expect(failure.getMessage.startsWith(s"$shardFile: ")) and
+                expect(failure.getMessage.contains("no Metadata"))
+            case other => failure(s"expected the shard to be refused, got $other")
+          })
+      }
+    }
+  }
+
+  test("--no-fill-text still merges several indexes, and reads nothing from the checkout") {
+    gitCheckout.use { case (dir, git) =>
+      for {
+        root   <- Files[IO].realPath(dir)
+        commit <- commitFiles(
+                    git,
+                    List(
+                      ("README.md", FileMode.REGULAR_FILE, "# widgets\n".getBytes),
+                      ("native/main.go", FileMode.REGULAR_FILE, "package main\n".getBytes)
+                    )
+                  )
+        _      <- Files[IO].createDirectories(root / "native")
+        _      <- write(root / "native" / "main.go", "package main\n")
+        jvm     = index("scip-java", root.toNioPath.toUri.toString)(document("src/A.java"))
+        go      = index("scip-go", (root / "native").toNioPath.toUri.toString)(document("main.go", "go"))
+        result <- indexFiles(jvm, go).use { files =>
+                    val indexes = files.map(IndexArgument(_, None))
+                    for {
+                      sources <- CheckoutSources.instance(root, commit)
+                      merged  <- IndexFill.merged(indexes, sources.withoutText).use { merged =>
+                                  read(merged.path).map(_ -> merged)
+                                }
+                      tools <- IndexFill.tools(indexes)
+                    } yield (merged, tools)
+                  }
+      } yield {
+        val ((uploaded, merged), tools) = result
+        expect.same(
+          List("src/A.java" -> "", "native/main.go" -> ""),
+          uploaded.getDocumentsList.asScala.toList.map(d => d.getRelativePath -> d.getText)
+        ) and
+          expect.same(None, merged.summary.untracked) and
+          expect.same(0, merged.summary.unindexed) and
+          expect.same(Vector("scip-java" -> "1", "scip-go" -> "1"), merged.tools) and
+          // What one index uploaded as it is gets read off its metadata alone.
+          expect.same(merged.tools, tools)
+      }
+    }
+  }
+
+  private def index(tool: String, projectRoot: String)(documents: wire.Document*): Array[Byte] =
+    wire.Index.newBuilder
+      .setMetadata(
+        wire.Metadata.newBuilder
+          .setProjectRoot(projectRoot)
+          .setToolInfo(wire.ToolInfo.newBuilder.setName(tool).setVersion("1"))
+      )
+      .addAllDocuments(documents.asJava)
+      .build
+      .toByteArray
+
+  private def document(path: String, language: String): wire.Document =
+    wire.Document.newBuilder.setRelativePath(path).setLanguage(language).build
+
+  private def occurrence(
+      line: Int,
+      start: Int,
+      end: Int,
+      symbol: String,
+      definition: Boolean = false
+  ): wire.Occurrence =
+    wire.Occurrence.newBuilder
+      .setSymbol(symbol)
+      .setSymbolRoles(if definition then 1 else 0)
+      .setSingleLineRange(
+        wire.SingleLineRange.newBuilder.setLine(line).setStartCharacter(start).setEndCharacter(end)
+      )
+      .build
+
+  /** Each index in a file of its own, in the order given. */
+  private def indexFiles(first: Array[Byte], rest: Array[Byte]*): Resource[IO, NonEmptyList[Path]] =
+    NonEmptyList(first, rest.toList).traverse { bytes =>
+      Files[IO].tempFile.evalTap { file =>
+        fs2.Stream.emits(bytes.toSeq).through(Files[IO].writeAll(file)).compile.drain
+      }
+    }
+
+  private def read(index: Path): IO[wire.Index] =
+    Files[IO].readAll(index).compile.to(Array).map(bytes => wire.Index.parseFrom(bytes))
 
   /** Not a commit of any repository a test makes. */
   private val noCommit: String = "0" * 40
@@ -797,11 +1186,17 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
       .compile
       .drain
 
+  /** The text of `relativePath`, as the only index of an upload names it. */
   private def lookup(root: Path, projectRoot: Path, relativePath: String): IO[SourceLookup] =
     CheckoutSources
       .instance(root, noCommit)
-      .flatMap(_(metadata(projectRoot.toNioPath.toUri.toString)))
-      .flatMap(_.read(relativePath))
+      .flatMap(_.place(anIndex, alone = true)(metadata(projectRoot.toNioPath.toUri.toString)))
+      .flatMap(_.texts.read(relativePath))
+
+  private val anIndex: IndexArgument = IndexArgument(Path("index.scip"), None)
+
+  private def only(index: Path): NonEmptyList[IndexArgument] =
+    NonEmptyList.one(IndexArgument(index, None))
 
   private def metadata(projectRoot: String): ScipMetadata =
     ScipMetadata(projectRoot, ToolInfo("scip-java", "1"))

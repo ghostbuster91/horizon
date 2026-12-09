@@ -27,6 +27,26 @@ object RepoSlug {
     }
 }
 
+/** One `--index` of `horizon upload` (ADR 0049): the index, and where it is rooted when
+  * its own `project_root` cannot say (`--index <file>=<directory>`).
+  */
+final case class IndexArgument(path: Path, root: Option[Path])
+
+object IndexArgument {
+
+  /** `<file>` or `<file>=<directory>`, split at the last `=`. Nothing after it is no
+    * directory, which is how a file whose own name has an `=` in it is given: `<file>=`.
+    */
+  def parse(raw: String): Either[String, IndexArgument] = {
+    val (file, directory) = raw.lastIndexOf('=') match {
+      case -1 => (raw, "")
+      case at => (raw.take(at), raw.drop(at + 1))
+    }
+    if file.trim.isEmpty then Left(s"--index needs the index's path, got: '$raw'")
+    else Right(IndexArgument(Path(file), Option.when(directory.trim.nonEmpty)(Path(directory))))
+  }
+}
+
 enum CliCommand {
   case Api
   case Worker
@@ -57,7 +77,8 @@ enum CliCommand {
 
 final case class UploadOptions(
     url: Uri,
-    indexPath: Path,
+    /** `--index`, once for each index of the job (ADR 0049). */
+    indexes: NonEmptyList[IndexArgument],
     repo: RepoSlug,
     defaultBranch: String,
     /** `--commit`: the commit to upload, when it is not the one checked out
@@ -66,10 +87,6 @@ final case class UploadOptions(
     commit: Option[String],
     ref: String,
     kind: SnapshotKind,
-    /** `--tool`: what the index's own metadata must name. Without it, the upload declares
-      * whatever the index names, read off the index before anything is sent.
-      */
-    toolName: Option[String],
     token: Option[String],
     /** A GHE token that can read the repository, for an upload-token upload: Horizon asks
       * GHE with it how visible the repository is (ADR 0018).
@@ -98,7 +115,11 @@ final case class UploadOptions(
     /** `--dependencies`: scip-java's `*dependencies.txt` files, or targetroots holding them
       * (ADR 0036). Empty means scip-java's default targetroots under the source root.
       */
-    dependencyPaths: List[Path] = Nil
+    dependencyPaths: List[Path] = Nil,
+    /** `--aliases`: files stating which package names are one package (ADR 0051), beside
+      * the `*.aliases.txt` found where the dependency lists are.
+      */
+    aliasPaths: List[Path] = Nil
 ) {
 
   /** Which commit to upload: `--commit`, or what the checkout and the job say. */
@@ -116,13 +137,18 @@ final case class CommitSource(
     eventPath: Option[Path]
 )
 
-/** `horizon indexed`: the upload `horizon upload` would make, less the index (ADR 0030). */
+/** `horizon indexed`: the upload `horizon upload` would make, less the index (ADR 0030).
+  *
+  * With `release`, it asks for more than a yes or no: that the commit's snapshot, which a
+  * branch uploaded, be marked as the release `ref` names (ADR 0050), so that the job has
+  * no index to build.
+  */
 final case class IndexedOptions(
     url: Uri,
     repo: RepoSlug,
     ref: String,
     kind: SnapshotKind,
-    toolName: String,
+    release: Option[ReleaseOption],
     token: Option[String],
     gheToken: Option[String],
     oidcAudience: String,
@@ -169,6 +195,13 @@ object CliCommands {
       else Validated.validNel(Path(string))
 
     override def defaultMetavar: String = "path"
+  }
+
+  private given Argument[IndexArgument] = new Argument[IndexArgument] {
+    override def read(string: String): ValidatedNel[String, IndexArgument] =
+      IndexArgument.parse(string).toValidatedNel
+
+    override def defaultMetavar: String = "file[=directory]"
   }
 
   private given Argument[RepoSlug] = new Argument[RepoSlug] {
@@ -271,26 +304,6 @@ object CliCommands {
       )
       .orNone
 
-  /** The snapshot an upload makes is named by the tool its index's metadata names, so the
-    * upload declares that one: a `--tool` that disagrees is refused before anything is sent.
-    */
-  private val uploadToolName: Opts[Option[String]] =
-    Opts
-      .option[String](
-        "tool",
-        help = "Indexer tool name. Defaults to the one the index names; if given, it must match."
-      )
-      .orNone
-
-  /** `indexed` asks before the index exists, so it cannot read the name off it. */
-  private val indexedToolName: Opts[String] =
-    Opts
-      .option[String](
-        "tool",
-        help = "Indexer tool name, as the index will name it (scip-java, scip-go)."
-      )
-      .withDefault("scip-java")
-
   private val uploadToken: Opts[Option[String]] =
     Opts
       .option[String](
@@ -335,10 +348,28 @@ object CliCommands {
       )
       .orEmpty
 
+  private val uploadAliases: Opts[List[Path]] =
+    Opts
+      .options[Path](
+        "aliases",
+        help = "A file stating which package names are one package; repeatable. Two " +
+          "package names to a line for two builds of one package (foo_3, foo_2.13), four " +
+          "fields for a copy: a package, its version, the package it carries and that " +
+          "one's version. Read beside every *.aliases.txt in the targetroots."
+      )
+      .orEmpty
+
   private val uploadCmd: Opts[CliCommand] =
-    Opts.subcommand("upload", "Upload an aggregated SCIP index to Horizon.") {
-      val indexPath =
-        Opts.option[Path]("index", short = "i", help = "Path to the aggregated index.scip file.")
+    Opts.subcommand("upload", "Upload a commit's SCIP indexes to Horizon, as one index.") {
+      val indexes =
+        Opts.options[IndexArgument](
+          "index",
+          short = "i",
+          help = "Path to an index.scip of the commit; repeatable, one for each indexer or " +
+            "build, and all of them are uploaded as one index. `<file>=<directory>` says " +
+            "where the index is rooted (the directory its indexer ran in), for one whose own " +
+            "project root is not a directory of this machine."
+        )
       val defaultBranch =
         Opts
           .option[String](
@@ -365,20 +396,19 @@ object CliCommands {
           .flag(
             "no-fill-text",
             help =
-              "Upload the index as the indexer wrote it, without filling in source text or adding the commit's other tracked files."
+              "Upload without filling in source text or adding the commit's other tracked files: one index as its indexer wrote it, several still merged into one."
           )
           .orFalse
 
       val core =
         (
           uploadUrl,
-          indexPath,
+          indexes,
           uploadRepo,
           defaultBranch,
           uploadCommit,
           uploadRef,
-          uploadKind,
-          uploadToolName
+          uploadKind
         ).tupled
       val authAndWait =
         (
@@ -396,26 +426,26 @@ object CliCommands {
           uploadJobCommit,
           uploadPullRequest,
           uploadEventPath,
-          uploadDependencies
+          uploadDependencies,
+          uploadAliases
         ).tupled
 
       (core, authAndWait, sources).mapN {
         case (
-              (u, idx, rp, branch, sha, rf, maybeKind, tool),
+              (u, idx, rp, branch, sha, rf, maybeKind),
               (tok, ghe, aud, waitFlag, poll, timeout),
-              (root, noFill, jobSha, pull, payload, deps)
+              (root, noFill, jobSha, pull, payload, deps, aliases)
             ) =>
           val resolvedKind = kindOf(maybeKind, rf)
           CliCommand.Upload(
             UploadOptions(
               url = u,
-              indexPath = idx,
+              indexes = idx,
               repo = rp,
               defaultBranch = branch,
               commit = sha,
               ref = rf,
               kind = resolvedKind,
-              toolName = tool,
               token = tok,
               gheToken = ghe,
               oidcAudience = aud,
@@ -427,7 +457,8 @@ object CliCommands {
               jobCommit = jobSha,
               pullRequest = pull,
               eventPath = payload,
-              dependencyPaths = deps
+              dependencyPaths = deps,
+              aliasPaths = aliases
             )
           )
       }
@@ -443,16 +474,43 @@ object CliCommands {
     Opts.subcommand(
       "indexed",
       "Exit 0 if Horizon already has the snapshot this upload would make (same repository, " +
-        "commit, tool, ref and kind), so it can be skipped; 1 otherwise, an error included. " +
-        "Takes upload's options, without the index."
+        "commit, ref and kind), so it can be skipped; 1 otherwise, an error included. " +
+        "Takes upload's options, without the index. With --packages or --release-version, " +
+        "asks instead that the commit's branch snapshot be marked as the release --ref " +
+        "names, and exits 0 if it is that release."
     ) {
+      val packages =
+        Opts
+          .option[Path](
+            "packages",
+            help = "What the release publishes: a file with a package and its version on " +
+              "each line (maven/<group>/<artifact> 1.2.3). The commit's snapshot is marked " +
+              "as the release if it provides every one of them."
+          )
+          .orNone
+      val releaseVersion =
+        Opts
+          .option[String](
+            "release-version",
+            help = "The short form of --packages for a repository of one version: every " +
+              "package the commit's snapshot provides, at this version."
+          )
+          .orNone
+      val release: Opts[Option[ReleaseOption]] =
+        (packages, releaseVersion).tupled.mapValidated {
+          case (Some(file), None)    => Validated.validNel(Some(ReleaseOption.Packages(file)))
+          case (None, Some(version)) => Validated.validNel(Some(ReleaseOption.Version(version)))
+          case (None, None)          => Validated.validNel(None)
+          case (Some(_), Some(_))    =>
+            Validated.invalidNel("--packages and --release-version do not go together.")
+        }
       (
-        (uploadUrl, uploadRepo, uploadCommit, uploadRef, uploadKind, indexedToolName).tupled,
+        (uploadUrl, uploadRepo, uploadCommit, uploadRef, uploadKind, release).tupled,
         (uploadToken, uploadGheToken, uploadOidcAudience).tupled,
         (uploadSourceRoot, uploadJobCommit, uploadPullRequest, uploadEventPath).tupled
       ).mapN {
         case (
-              (url, repo, commit, ref, kind, tool),
+              (url, repo, commit, ref, kind, release),
               (token, gheToken, audience),
               (root, jobCommit, pullRequest, eventPath)
             ) =>
@@ -462,7 +520,7 @@ object CliCommands {
               repo = repo,
               ref = ref,
               kind = kindOf(kind, ref),
-              toolName = tool,
+              release = release,
               token = token,
               gheToken = gheToken,
               oidcAudience = audience,

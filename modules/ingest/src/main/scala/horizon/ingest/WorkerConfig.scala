@@ -68,7 +68,9 @@ object WorkerConfig {
   private def gcPolicy: ConfigValue[Effect, GcPolicy] =
     (
       positiveInt("HORIZON_GC_DEFAULT_BRANCH_RETAIN", 3),
-      nonNegativeDuration("HORIZON_GC_RELEASE_GRACE_PERIOD", 1.hour),
+      // How long a release is kept at a time (ADR 0050): long enough for a version just
+      // published to find its first consumer.
+      nonNegativeDuration("HORIZON_GC_RELEASE_GRACE_PERIOD", 14.days),
       nonNegativeDuration("HORIZON_GC_FAILED_RETENTION", 24.hours),
       nonNegativeDuration("HORIZON_GC_SESSION_EXPIRED_RETENTION", 7.days),
       // Never zero: that would retire every branch and pull-request snapshot on each pass.

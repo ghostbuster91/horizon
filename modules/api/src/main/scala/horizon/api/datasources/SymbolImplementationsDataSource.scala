@@ -4,12 +4,14 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import skunk.Session
 import skunk.codec.all.*
+import skunk.data.Arr
 import skunk.implicits.*
 import zio.Chunk
 import zio.query.{DataSource, Request}
 
 import horizon.api.{Bridge, ImplementationsArgs, Pagination, RepoAccess}
 import horizon.db.{Codecs, SnapshotId, SymbolId}
+import horizon.resolution.{ResolvableSnapshots, SymbolNames}
 import horizon.scip.Digest128
 
 /** One implementor returned by [[SymbolImplementationsDataSource]].
@@ -29,11 +31,17 @@ final case class SymbolImplementationsRequest(
     access: RepoAccess
 ) extends Request[Throwable, ImplementorsPage]
 
-/** `Symbol.implementations` (spec §3, §6): transitive type-hierarchy walk over
-  * `symbol_relationship` (`is_implementation` bit) via a Postgres recursive CTE joined on
-  * `symbol_key` so implementations across library versions and multi-level hierarchies
-  * (`Interface ← AbstractImpl ← ConcreteImpl`) are all discovered, while sentinel symbols
-  * remain repo-isolated because their `symbol_key` is repo-scoped.
+/** `Symbol.implementations` (spec §3, §6): a transitive walk over `symbol_relationship`
+  * (the `is_implementation` bit) joined on `symbol_key`, so that implementations across
+  * library versions and multi-level hierarchies (`Interface ← AbstractImpl ← ConcreteImpl`)
+  * are all found, while sentinel symbols stay repo-isolated because their `symbol_key` is
+  * repo-scoped.
+  *
+  * The walk takes each key under every name of its package (ADR 0051 decision 6): an
+  * implementor compiled against `foo_2.13` implements the trait `foo_3` defines. It is one
+  * recursive statement, and the names are a join inside it: `symbol_twin` pairs the rows
+  * of one `name_key` whose packages are aliased, so no key is computed on the way and
+  * nothing of the hierarchy leaves the database but the page asked for.
   */
 object SymbolImplementationsDataSource {
 
@@ -72,85 +80,97 @@ object SymbolImplementationsDataSource {
     val after    = args.after.flatMap(Pagination.decodeCursor).getOrElse(-1L)
     if keys.isEmpty then IO.pure(Nil)
     else
-      session
-        .execute(Statements.implementors(keys.size))(
-          (
-            keys,
-            access,
-            access,
-            access,
-            after,
-            args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name)),
-            pageSize + 1
-          )
-        )
-        .map { rows =>
-          val byRootKey = rows.groupMap(_._1)(_._2)
-          keys.map { key =>
-            val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
-            SymbolImplementationsRequest(key, args, access) -> ImplementorsPage(page, hasMore)
-          }
-        }
+      for {
+        rows <- session.execute(Statements.implementors)(
+                  (
+                    (SymbolNames.hex(keys), access),
+                    access,
+                    after,
+                    args.excludeRepository.flatMap(r => ExcludedRepository.of(r.owner, r.name)),
+                    pageSize + 1
+                  )
+                )
+        byRootKey = rows.groupMap(_._1)(_._2)
+      } yield keys.map { key =>
+        val (page, hasMore) = Pagination.splitOverfetch(byRootKey.getOrElse(key, Nil), pageSize)
+        SymbolImplementationsRequest(key, args, access) -> ImplementorsPage(page, hasMore)
+      }
   }
 
   private object Statements {
-    // Recursive CTE walking `is_implementation` edges backwards across `symbol_key`
-    // (spec §3). Uses `UNION` (not `UNION ALL`) over `(root_key, current_key)` so every
-    // reachable symbol key is expanded at most once across snapshots, library versions,
-    // diamonds, and cycles — preventing exponential row blowup. The walk itself passes
-    // through every visible repository so `excludeRepository` never cuts a hierarchy
-    // passing through the excluded repo; exclusions and sentinel-snapshot selection happen
-    // once in `eligible`.
-    def implementors(size: Int): skunk.Query[
-      (List[Digest128], RepoAccess, RepoAccess, RepoAccess, Long, ExcludedRepository, Int),
+
+    /** Every key an edge may point at to count, for each root: the root and each of its
+      * implementors, under all their names. `hop` is how a row's key was come by: 0 is a
+      * symbol itself (the root, or what implements a key already here), 1 the same symbol
+      * under a name aliased to its package, and 2 under a name aliased to one of those,
+      * which is passed on only by a name that defines the symbol (decision 6: how a
+      * consumer of one bundle sees the consumers of another, through the namespace's
+      * package). So the implementors are the rows at hop 0 that are not the root.
+      *
+      * A root's own key is never an implementor of itself, whichever version the edge was
+      * declared in. The walk passes through every visible repository, so that
+      * `excludeRepository` never cuts a hierarchy passing through the excluded one;
+      * exclusions happen once, in `eligible`.
+      *
+      * The two steps are one `LATERAL` subquery because a recursive term may name its own
+      * table once. `UNION` drops a key reached twice the same way, which is also what ends
+      * the walk in a hierarchy that loops.
+      */
+    private val walk: skunk.Fragment[(Arr[String], RepoAccess)] =
+      sql"""target(root_key, key, hop) AS (
+              SELECT roots.key, roots.key, 0 FROM ${SymbolNames.decoded} roots
+              UNION
+              SELECT t.root_key, step.key, step.hop
+                FROM target t
+               CROSS JOIN LATERAL (
+                     SELECT from_sym.symbol_key AS key, 0 AS hop
+                       FROM symbol to_sym
+                       JOIN symbol_relationship sr
+                         ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
+                       JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
+                       JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
+                       JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
+                      WHERE to_sym.symbol_key = t.key
+                        AND from_sym.symbol_key <> t.root_key
+                     UNION ALL
+                     SELECT twin.twin_key, t.hop + 1
+                       FROM symbol_twin twin
+                      WHERE twin.key = t.key
+                        AND (t.hop = 0 OR (t.hop = 1 AND ${SymbolNames.defined("t.key")}))
+                   ) step
+            )"""
+
+    /** The implementors the walk reached, one row per symbol, paged. An implementor counts
+      * through an edge of its own that points at one of its root's targets, in a snapshot
+      * the viewer can read and outside the excluded repository; a sentinel one also has to
+      * be defined in that snapshot, which is then where it resolves.
+      */
+    val implementors: skunk.Query[
+      ((Arr[String], RepoAccess), RepoAccess, Long, ExcludedRepository, Int),
       (Digest128, Implementor)
     ] =
-      sql"""WITH RECURSIVE seed(root_key) AS (
-              SELECT DISTINCT symbol_key
-                FROM symbol
-               WHERE symbol_key IN (${Codecs.digest128.list(size)})
-            ),
-            reachable(root_key, current_key) AS (
-              SELECT seed.root_key, from_sym.symbol_key
-                FROM seed
-                JOIN symbol to_sym ON to_sym.symbol_key = seed.root_key
-                JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
-                JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
-                JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
-                JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
-               WHERE from_sym.symbol_key <> seed.root_key
-              UNION
-              SELECT reach.root_key, from_sym.symbol_key
-                FROM reachable reach
-                JOIN symbol to_sym ON to_sym.symbol_key = reach.current_key
-                JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
-                JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
-                JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
-                JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
-               WHERE from_sym.symbol_key <> reach.root_key
-            ),
+      sql"""WITH RECURSIVE $walk,
             eligible AS (
-              SELECT DISTINCT ON (reach.root_key, from_sym.id)
-                     reach.root_key,
+              SELECT DISTINCT ON (impl.root_key, from_sym.id)
+                     impl.root_key,
                      from_sym.id AS impl_id,
                      CASE WHEN from_sym.is_sentinel_package THEN s.id ELSE NULL END AS impl_snapshot_id
-                FROM reachable reach
-                JOIN symbol from_sym ON from_sym.symbol_key = reach.current_key
+                FROM target impl
+                JOIN symbol from_sym ON from_sym.symbol_key = impl.key
                 JOIN symbol_relationship sr ON sr.from_symbol_id = from_sym.id AND (sr.flags & 2) <> 0
                 JOIN symbol to_sym ON to_sym.id = sr.to_symbol_id
                 JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
                 JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
-               WHERE from_sym.id > $int8
+               WHERE impl.hop = 0
+                 AND impl.key <> impl.root_key
+                 AND from_sym.id > $int8
                  AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
-                 AND (
-                   to_sym.symbol_key = reach.root_key
-                   OR EXISTS (
-                     SELECT 1
-                       FROM reachable prev
-                      WHERE prev.root_key = reach.root_key
-                        AND prev.current_key = to_sym.symbol_key
-                   )
-                 )
+                 AND EXISTS (
+                       SELECT 1
+                         FROM target t
+                        WHERE t.root_key = impl.root_key
+                          AND t.key = to_sym.symbol_key
+                     )
                  AND (
                    NOT from_sym.is_sentinel_package
                    OR EXISTS (
@@ -160,9 +180,9 @@ object SymbolImplementationsDataSource {
                         AND d.symbol_id = from_sym.id
                    )
                  )
-               ORDER BY reach.root_key,
+               ORDER BY impl.root_key,
                         from_sym.id,
-                        (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch) DESC,
+                        #${ResolvableSnapshots.read("s", "r")} DESC,
                         s.indexed_at DESC NULLS LAST,
                         s.id DESC
             )

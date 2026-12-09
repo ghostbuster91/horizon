@@ -146,7 +146,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
            |  createIndexUpload(input: {
            |    repo: { org: "$org", name: "$name", defaultBranch: "$declaredDefaultBranch" },
            |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind,
-           |    sizeBytes: 100, toolName: "scip-java"$ghe
+           |    sizeBytes: 100$ghe
            |  }) { uploadId }
            |}""".stripMargin
       harness.resources
@@ -1134,7 +1134,6 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       commit: Int,
       ref: String = "refs/heads/main",
       kind: String = "BRANCH_HEAD",
-      tool: String = "scip-java",
       answers: Map[(String, String), GheRepository] = Map.empty,
       gheToken: Option[String] = None,
       sync: SyncRepositories[IO] = SyncRepositories.disabled
@@ -1151,8 +1150,7 @@ object UploadVisibilitySuite extends SimpleIOSuite {
       s"""query {
          |  isIndexed(input: {
          |    repo: { owner: "$org", name: "$name" },
-         |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind,
-         |    toolName: "$tool"$ghe
+         |    commitSha: "${Rows.sha(commit)}", ref: "$ref", kind: $kind$ghe
          |  })
          |}""".stripMargin
     harness.resources
@@ -1205,15 +1203,13 @@ object UploadVisibilitySuite extends SimpleIOSuite {
            )
       ready <- isIndexed(token(90), "acme", "indexed", 90)
       // The same commit, tagged: its release has still to be uploaded.
-      tagged    <- isIndexed(token(90, tag), "acme", "indexed", 90, ref = tag, kind = "RELEASE")
-      otherTool <- isIndexed(token(90), "acme", "indexed", 90, tool = "scip-python")
-      failed    <- isIndexed(token(91), "acme", "indexed", 91)
-      inFlight  <- isIndexed(token(92), "acme", "indexed", 92)
-      never     <- isIndexed(token(93), "acme", "indexed", 93)
+      tagged   <- isIndexed(token(90, tag), "acme", "indexed", 90, ref = tag, kind = "RELEASE")
+      failed   <- isIndexed(token(91), "acme", "indexed", 91)
+      inFlight <- isIndexed(token(92), "acme", "indexed", 92)
+      never    <- isIndexed(token(93), "acme", "indexed", 93)
     } yield expect.all(
       ready == Right(true),
       tagged == Right(false),
-      otherTool == Right(false),
       failed == Right(false),
       inFlight == Right(false),
       never == Right(false)
@@ -1307,5 +1303,157 @@ object UploadVisibilitySuite extends SimpleIOSuite {
                   sync = Sync(asked, Map("acme/token-checked" -> answer))
                 )
     } yield expect.all(byToken == Right(true), bySync == Right(true))
+  }
+
+  // ADR 0050: a job marks a branch's snapshot as a release, without an index.
+
+  /** Runs `markRelease` for `acme/<name>` as `viewer`; returns the answer, or the errors. */
+  private def markRelease(
+      viewer: ViewerContext,
+      name: String,
+      commit: Int,
+      ref: String,
+      claim: String = """version: "2.0.0""""
+  ): IO[Either[String, Boolean]] = {
+    val harness = new ApiHarness(database, objects)
+    val query   =
+      s"""mutation {
+         |  markRelease(input: {
+         |    repo: { owner: "acme", name: "$name" },
+         |    commitSha: "${Rows.sha(commit)}", ref: "$ref", $claim
+         |  })
+         |}""".stripMargin
+    harness.resources
+      .map(_.copy(gheActionsOidc = oidc))
+      .use { resources =>
+        runZio(
+          GraphQLApi.build(Env.live(resources)).flatMap { api =>
+            ZIO.fromEither(api.interpreterEither).flatMap { interpreter =>
+              interpreter
+                .provideEnvironment(ZEnvironment(viewer))
+                .executeRequest(GraphQLRequest(query = Some(query)))
+            }
+          }
+        )
+      }
+      .map(response =>
+        if response.errors.nonEmpty then Left(errorsOf(response))
+        else Right(response.data.toString.contains("\"markRelease\":true"))
+      )
+  }
+
+  /** A repository GHE's `id` is, with `ready` heads that each provide `core` at 2.0.0:
+    * `(commit, ref)`.
+    */
+  private def releasable(name: String, id: Long, heads: (Int, String)*): IO[Unit] =
+    IO(database.withConnection { connection =>
+      val rows   = Rows(connection)
+      val repoId = rows.repo("acme", name)
+      val _      = connection.exec("UPDATE repo SET ghe_repo_id = ? WHERE id = ?", id, repoId)
+      val core   = rows.pkg(s"maven/com.acme/$name-core", "2.0.0")
+      heads.foreach { (commit, ref) =>
+        rows.provides(core, rows.snapshot(repoId, Rows.sha(commit), ref = ref))
+      }
+    })
+
+  private def releaseRefs(name: String): IO[List[(String, Option[String])]] =
+    IO(database.withConnection { connection =>
+      connection
+        .query(
+          """SELECT s.ref, s.release_ref FROM snapshot s JOIN repo r ON r.id = s.repo_id
+              WHERE r.ghe_name = ? ORDER BY s.id""",
+          name
+        )(r => (r.getString(1), Option(r.getString(2))))
+        .toList
+    })
+
+  test(
+    "a tag's job marks the commit's branch snapshot as its release, and isIndexed then says so"
+  ) {
+    val tag                             = "refs/tags/v2.0.0"
+    def token(ref: String, commit: Int) =
+      bearer(actionsToken("acme/marked", "internal", 1201L, commit, ref))
+    for {
+      _ <- releasable("marked", 1201L, (120, "refs/heads/main"), (121, "refs/heads/feature"))
+      // The index has to back the mark: another version is not what this commit carries.
+      wrongVersion <- markRelease(token(tag, 120), "marked", 120, tag, """version: "9.9.9"""")
+      before       <- isIndexed(token(tag, 120), "acme", "marked", 120, ref = tag, kind = "RELEASE")
+      marked       <- markRelease(
+                  token(tag, 120),
+                  "marked",
+                  120,
+                  tag,
+                  """packages: [{ name: "maven/com.acme/marked-core", version: "2.0.0" }]"""
+                )
+      after <- isIndexed(token(tag, 120), "acme", "marked", 120, ref = tag, kind = "RELEASE")
+      // The tag's job may mark any branch's head, not only the default branch's.
+      other      = "refs/tags/v2.0.0-rc1"
+      onFeature <- markRelease(token(other, 121), "marked", 121, other)
+      // A claim says what the release publishes one way, and says something.
+      neither <- markRelease(token(tag, 120), "marked", 120, tag, "gheToken: null")
+      empty   <- markRelease(token(tag, 120), "marked", 120, tag, "packages: []")
+      refs    <- releaseRefs("marked")
+    } yield expect.all(
+      wrongVersion == Right(false),
+      before == Right(false),
+      marked == Right(true),
+      after == Right(true),
+      onFeature == Right(true),
+      neither.left.exists(_.contains("its one version")),
+      empty.left.exists(_.contains("packages is empty")),
+      refs == List(("refs/heads/main", Some(tag)), ("refs/heads/feature", Some(other)))
+    )
+  }
+
+  test(
+    "the default branch's job marks its own head under a tag it names, and no other branch does"
+  ) {
+    val tag                                                     = "refs/tags/v2.0.0"
+    def token(ref: String, commit: Int, event: String = "push") =
+      bearer(actionsToken("acme/marked-default", "internal", 1202L, commit, ref, event = event))
+    for {
+      _ <- releasable(
+             "marked-default",
+             1202L,
+             (130, "refs/heads/main"),
+             (131, "refs/heads/feature")
+           )
+      // Its token names the branch and nothing of a tag, so the tag is the job's word.
+      fromMain <- markRelease(token("refs/heads/main", 130), "marked-default", 130, tag)
+      // Another branch's head is not read across repositories, and a mark would make it so.
+      fromFeature <-
+        markRelease(token("refs/heads/feature", 131), "marked-default", 131, "refs/tags/v2.1.0")
+      // Nor may the default branch's job mark a commit it did not run for.
+      otherCommit <-
+        markRelease(token("refs/heads/main", 130), "marked-default", 131, "refs/tags/v2.1.0")
+      // A branch that names itself is not naming a tag.
+      asBranch <- markRelease(
+                    token("refs/heads/feature", 131),
+                    "marked-default",
+                    131,
+                    "refs/heads/feature"
+                  )
+      pullRequest <- markRelease(
+                       token("refs/pull/7/merge", 131, event = "pull_request"),
+                       "marked-default",
+                       131,
+                       "refs/tags/v2.1.0"
+                     )
+      anonymous <- markRelease(
+                     ViewerContext(RequestIdentity.Anonymous, RepoAccess.publicOnly),
+                     "marked-default",
+                     130,
+                     tag
+                   )
+      refs <- releaseRefs("marked-default")
+    } yield expect.all(
+      fromMain == Right(true),
+      fromFeature.left.exists(_.contains("not authorized")),
+      otherCommit.left.exists(_.contains("not authorized")),
+      asBranch.left.exists(_.contains("names the release's tag")),
+      pullRequest.isLeft,
+      anonymous.isLeft,
+      refs == List(("refs/heads/main", Some(tag)), ("refs/heads/feature", None))
+    )
   }
 }

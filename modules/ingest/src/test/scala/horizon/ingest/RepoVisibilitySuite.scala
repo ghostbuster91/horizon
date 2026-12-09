@@ -148,7 +148,6 @@ object RepoVisibilitySuite extends SimpleIOSuite {
             sha.toString * 40,
             "refs/heads/main",
             SnapshotKind.BranchHead,
-            "scip-java",
             10,
             15.minutes
           )

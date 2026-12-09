@@ -17,7 +17,8 @@ final case class ScipMetadata(
     tool: ToolInfo
 )
 
-/** `scip-java` and its version — spec §3 stores both, and `(repo, commit_sha, tool_name)`
-  * is the idempotency key of spec §4, so the name is load-bearing rather than decorative.
+/** `scip-java` and its version. A snapshot lists the tools of the indexes merged into
+  * it (`snapshot_tool`, ADR 0049), and two indexes of one path are merged only when they
+  * are one tool's. Nothing is keyed by a tool any more.
   */
 final case class ToolInfo(name: String, version: String)

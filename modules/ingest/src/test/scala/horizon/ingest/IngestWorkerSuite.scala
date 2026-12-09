@@ -4,6 +4,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 import cats.effect.{Deferred, IO, Ref, Resource}
+import cats.syntax.all.*
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.{Logger, LoggerContext}
 import ch.qos.logback.core.read.ListAppender
@@ -16,7 +17,7 @@ import weaver.SimpleIOSuite
 
 import horizon.db.*
 import horizon.objects.{ObjectKeys, ObjectStore, RawUploadRetention}
-import horizon.scip.index.{Fixtures, ScipIndexReader}
+import horizon.scip.index.{Fixtures, ScipIndexReader, ToolInfo}
 import horizon.telemetry.LogContext
 
 /** End to end: a worker claiming a real job, over a real database, with the real
@@ -186,25 +187,138 @@ object IngestWorkerSuite extends SimpleIOSuite {
     )
   }
 
-  test("an index made by another tool than its upload declared fails for good") {
-    // The upload declares scip-java; the bytes are scip-go's. Ingesting would name the
-    // snapshot scip-go and leave the upload's scip-java looking for it.
+  test("a snapshot's tools are the ones its upload named, whatever the index's metadata says") {
+    // The CLI merges a job's indexes into one and says what made each (ADR 0049). The
+    // list describes the snapshot; nothing compares it with the index any more.
     for {
-      harness <- IngestHarness.create("worker_tool_mismatch")
-      _       <- enqueue(harness, "7" * 40, ByteVector.view(Fixtures.bytes(Fixtures.GoUnicode)))
+      harness <- IngestHarness.create("worker_declared_tools")
+      _       <- enqueue(
+             harness,
+             "7" * 40,
+             ByteVector.view(Fixtures.bytes(Fixtures.GoUnicode)),
+             tools = Vector(ToolInfo("scip-java", "0.12.3"), ToolInfo("scip-go", "0.1.26"))
+           )
       claimed <- run(harness)
-      row     <- harness.one(
-               sql"SELECT status, attempts, last_error FROM ingest_job"
-                 .query(text *: int4 *: text.opt)
-             )
-      snapshots <- harness.count("snapshot")
+      status  <- harness.one(sql"SELECT status FROM ingest_job".query(text))
+      tools   <- harness.query(
+                 sql"SELECT name, version FROM snapshot_tool ORDER BY name".query(text *: text)
+               )
     } yield expect.all(
       claimed,
-      row._1 == "failed",
-      row._2 == 1,
-      row._3.exists(e => e.contains("scip-java") && e.contains("scip-go")),
-      snapshots == 0L
+      status == "ready",
+      tools == List(("scip-go", "0.1.26"), ("scip-java", "0.12.3"))
     )
+  }
+
+  test("the aliases an upload staged become its snapshot's, and are then dropped from staging") {
+    // ADR 0051: they travel with the upload, as the dependency list does.
+    val stated = Vector(
+      PackageAlias("maven/com.example/foo_3", "maven/com.example/foo_2.13"),
+      PackageAlias(
+        "maven/com.example/bundle",
+        "maven/com.example/greeter",
+        Some(("7.0.0", "1.1.0"))
+      )
+    )
+    for {
+      harness <- IngestHarness.create("worker_aliases")
+      _       <- enqueue(harness, "7" * 40, aliases = stated)
+      staged  <- harness.count("index_upload_alias")
+      _       <- run(harness)
+      aliases <- harness.query(
+                   sql"SELECT name_a, name_b FROM snapshot_package_alias ORDER BY name_a"
+                     .query(text *: text)
+                 )
+      copies <- harness.count("package_copy")
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc.instance(sessions, harness.objects).runOnce
+                }
+      left <- harness.count("index_upload_alias")
+    } yield expect.all(
+      staged == 2L,
+      aliases == List(
+        ("maven/com.example/bundle", "maven/com.example/greeter"),
+        ("maven/com.example/foo_2.13", "maven/com.example/foo_3")
+      ),
+      // `main` is the default branch of the upload's repository.
+      copies == 1L,
+      report.stagedAliasesDropped == 2,
+      left == 0L
+    )
+  }
+
+  test(
+    "a branch's job waits for its commit's release to be ingested, without spending an attempt"
+  ) {
+    // ADR 0050: the tag's job is running. The branch's job neither deletes its snapshot
+    // nor reports a commit nobody can read yet as indexed. It goes back to the queue, and
+    // takes the head once the release is ready.
+    val commit = "9" * 40
+    val tag    = "refs/tags/v9.0.0"
+    for {
+      harness <- IngestHarness.create("worker_waits_for_release")
+      _       <- enqueue(harness, commit, ref = tag, kind = SnapshotKind.Release)
+      // Another worker has the release's job, and has placed its snapshot.
+      held <- Sessions.single(harness.database.config).use { session =>
+                for {
+                  claimed <- IngestJobs.sql(session).claim("other-worker")
+                  writer   = SnapshotWriter.sql(session, harness.objects)
+                  repoId  <- writer.resolveRepo(repo)
+                  placed  <- writer.replaceSnapshot(
+                              repoId,
+                              SnapshotRequest(
+                                repo,
+                                commit,
+                                tag,
+                                SnapshotKind.Release,
+                                IngestHarness.metadata()
+                              )
+                            )
+                } yield (claimed, placed.id)
+              }
+      (release, snapshot) = held
+      _                  <- enqueue(harness, commit)
+      claimed            <- run(harness)
+      waiting            <- harness.one(
+                   sql"""SELECT status, attempts, next_attempt_at > now(), last_error
+                           FROM ingest_job ORDER BY id DESC LIMIT 1"""
+                     .query(text *: int4 *: bool *: text.opt)
+                 )
+      during <- harness.one(sql"SELECT ref, kind, status FROM snapshot".query(text *: text *: text))
+      // The release lands.
+      _ <- Sessions.single(harness.database.config).use { session =>
+             SnapshotWriter.sql(session, harness.objects).markReady(snapshot, 0.0) *>
+               release.traverse_(IngestJobs.sql(session).markReady(_, snapshot, 0))
+           }
+      _ <-
+        harness.query(sql"UPDATE ingest_job SET next_attempt_at = now() RETURNING id".query(int8))
+      _      <- run(harness)
+      landed <-
+        harness.one(
+          sql"""SELECT status, attempts, last_error FROM ingest_job ORDER BY id DESC LIMIT 1"""
+            .query(text *: int4 *: text.opt)
+        )
+      after <- harness.one(
+                 sql"SELECT ref, kind, release_ref, status FROM snapshot"
+                   .query(text *: text *: text.opt *: text)
+               )
+    } yield expect.all(
+      release.isDefined,
+      claimed,
+      waiting == (("queued", 0, true, None)),
+      during == ((tag, "release", "ingesting")),
+      landed == (("ready", 1, Some(IngestSummary.TookHeadNote))),
+      after == (("refs/heads/main", "branch_head", Some(tag), "ready"))
+    )
+  }
+
+  test("an upload that named no tool gets the one its index's metadata names") {
+    for {
+      harness <- IngestHarness.create("worker_metadata_tool")
+      _       <- enqueue(harness, "7" * 40, ByteVector.view(Fixtures.bytes(Fixtures.GoUnicode)))
+      _       <- run(harness)
+      tools   <- harness.query(sql"SELECT name FROM snapshot_tool".query(text))
+    } yield expect(tools == List("scip-go"))
   }
 
   test("the worker writes the relationships of the index's external symbols") {
@@ -215,8 +329,7 @@ object IngestWorkerSuite extends SimpleIOSuite {
       _       <- enqueue(
              harness,
              "8" * 40,
-             ByteVector.view(Fixtures.bytes(Fixtures.GoWriters)),
-             tool = "scip-go"
+             ByteVector.view(Fixtures.bytes(Fixtures.GoWriters))
            )
       claimed <- run(harness)
       status  <- harness.one(sql"SELECT status FROM ingest_job".query(text))
@@ -440,8 +553,11 @@ object IngestWorkerSuite extends SimpleIOSuite {
       bytes: ByteVector = rawIndex,
       fromProtectedRef: Boolean = false,
       dependencies: Option[Vector[ResolvedDependency]] = None,
-      tool: String = "scip-java",
-      untrackedPaths: Option[Vector[String]] = None
+      tools: Vector[ToolInfo] = Vector.empty,
+      untrackedPaths: Option[Vector[String]] = None,
+      aliases: Vector[PackageAlias] = Vector.empty,
+      ref: String = "refs/heads/main",
+      kind: SnapshotKind = SnapshotKind.BranchHead
   ): IO[Unit] =
     Sessions.single(harness.database.config).use { session =>
       val uploads = IndexUploads.sql(session, harness.objects)
@@ -449,18 +565,22 @@ object IngestWorkerSuite extends SimpleIOSuite {
         created <- uploads.create(
                      repo,
                      commitSha,
-                     "refs/heads/main",
-                     SnapshotKind.BranchHead,
-                     tool,
+                     ref,
+                     kind,
                      bytes.size,
                      15.minutes,
                      fromProtectedRef,
                      dependencies,
-                     untrackedPaths
+                     untrackedPaths,
+                     tools,
+                     aliases
                    )
-        key = ObjectKeys.rawUpload(RawUploadRetention.Expiring, created.id.value)
-        _  <- harness.objects.put(key, bytes)
-        _  <- uploads.finalize(created.id)
+        // A release's raw upload is kept for good, under a prefix of its own (spec §3).
+        retention =
+          if kind == SnapshotKind.Release then RawUploadRetention.Permanent
+          else RawUploadRetention.Expiring
+        _ <- harness.objects.put(ObjectKeys.rawUpload(retention, created.id.value), bytes)
+        _ <- uploads.finalize(created.id)
       } yield ()
     }
 }

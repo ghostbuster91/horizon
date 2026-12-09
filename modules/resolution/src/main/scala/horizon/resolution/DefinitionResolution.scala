@@ -1,6 +1,7 @@
 package horizon.resolution
 
 import cats.effect.IO
+import cats.syntax.all.*
 import skunk.*
 import skunk.codec.all.*
 import skunk.implicits.*
@@ -8,15 +9,19 @@ import skunk.implicits.*
 import horizon.db.*
 import horizon.scip.{Digest128, RepoId}
 
-/** Spec §2, "where is this defined?", as the five-step algorithm the section spells out:
+/** Spec §2, "where is this defined?", as the algorithm the section spells out:
   *
   *   1. local — a definition inside the referencing snapshot wins outright.
   *   2. stop on the sentinel — a `. .` symbol is repo-local and must never be joined on
   *      beyond the snapshot that referenced it (notes §8, spec §7 requirement 1).
   *   3. exact — `symbol_hash`, across every `ready` snapshot. Precise by construction,
-  *      because the hash includes the version a reference names.
-  *   4. approximate — `symbol_key` (version-stripped) when step 3 misses, ranked by
-  *      "highest version ≤ the one requested, else newest" ([[VersionOrder]]).
+  *      because the hash includes the version a reference names. Then the same lookup
+  *      under each package and version the symbol's own is stated to carry (a copy, ADR
+  *      0051 decision 8), which is exact too: the producer says it is the same code.
+  *   4. approximate — `symbol_key` (version-stripped) when step 3 misses, under the
+  *      symbol's own package and every package aliased to it (ADR 0051 decision 5),
+  *      ranked by "highest version ≤ the one requested, else newest" ([[VersionOrder]]);
+  *      among equal versions the symbol's own package comes first.
   *   5. ACL — the caller's `visible` predicate, applied to whatever step 1/3/4 found.
   *      Nothing found and nothing visible look identical on purpose (spec §5): a denied
   *      candidate does not fall through to the next-best one, it resolves to nothing.
@@ -28,6 +33,8 @@ import horizon.scip.{Digest128, RepoId}
   * instead (ADR 0013).
   */
 final class DefinitionResolution private (session: Session[IO]) {
+
+  private val names: SymbolNames = SymbolNames.sql(session)
 
   /** `symbolId` is already-interned — the id of the row `symbol` holds for whatever was
     * referenced, keyed by its exact `symbol_hash`. Turning raw occurrence text into that
@@ -56,14 +63,41 @@ final class DefinitionResolution private (session: Session[IO]) {
         else
           session.option(Statements.exact)(meta.id).flatMap {
             case Some(found) => IO.pure(Some(found.withPrecision(ResolutionPrecision.Exact)))
-            case None        => approximate(meta)
+            case None        =>
+              copied(meta).flatMap {
+                case Some(found) => IO.pure(Some(found.withPrecision(ResolutionPrecision.Exact)))
+                case None        => approximate(meta)
+              }
           }
     }
 
+  /** The exact step again, for the symbol as each package its own is stated to carry
+    * spells it (ADR 0051 decision 8).
+    */
+  private def copied(meta: SymbolMeta): IO[Option[FoundDefinition]] =
+    SymbolNames.global(meta.text).fold(IO.pure(Option.empty[FoundDefinition])) { symbol =>
+      names
+        .carried(List(meta.id -> symbol))
+        .flatMap(
+          _.getOrElse(meta.id, Nil)
+            .sortBy(_.value)
+            .collectFirstSomeM(session.option(Statements.exact))
+        )
+    }
+
+  /** The symbol's own key first, then the same descriptors under each aliased name, so
+    * that among equal versions [[VersionOrder.pickBest]] keeps the symbol's own package.
+    */
   private def approximate(meta: SymbolMeta): IO[Option[ResolvedDefinition]] =
-    session
-      .execute(Statements.approximateCandidates)(meta.symbolKey)
-      .map(rank(_, meta.pkgVersion))
+    for {
+      aliases <- names.aliasKeys(List(meta.symbolKey))
+      own     <- session.execute(Statements.approximateCandidates)(meta.symbolKey)
+      aliased <- aliases
+                   .getOrElse(meta.symbolKey, Set.empty)
+                   .toList
+                   .sortBy(_.toHex)
+                   .flatTraverse(session.execute(Statements.approximateCandidates))
+    } yield rank(own ++ aliased, meta.pkgVersion)
 
   private def rank(
       candidates: List[ApproximateCandidate],
@@ -92,7 +126,9 @@ private final case class SymbolMeta(
     id: SymbolId,
     symbolKey: Digest128,
     pkgVersion: String,
-    isSentinelPackage: Boolean
+    isSentinelPackage: Boolean,
+    /** The symbol string, which the names of ADR 0051 are computed from. */
+    text: String
 )
 
 /** One `definition` row, with the `repo_id` its owning snapshot joins to — the only
@@ -149,11 +185,11 @@ private object Statements {
       .map(FoundDefinition.apply)
 
   val symbolMeta: Query[SymbolId, SymbolMeta] =
-    sql"""SELECT id, symbol_key, pkg_version, is_sentinel_package
+    sql"""SELECT id, symbol_key, pkg_version, is_sentinel_package, symbol_text
             FROM symbol
            WHERE id = ${Codecs.symbolId}"""
-      .query(Codecs.symbolId *: Codecs.digest128 *: text *: bool)
-      .map { case (id, key, version, sentinel) => SymbolMeta(id, key, version, sentinel) }
+      .query(Codecs.symbolId *: Codecs.digest128 *: text *: bool *: text)
+      .to[SymbolMeta]
 
   /** Step 1. Scoped to one snapshot, so no `status` filter is needed beyond it being the
     * one the caller is already reading from — and deterministic, per the schema's own
@@ -172,10 +208,9 @@ private object Statements {
 
   /** Step 3. "across release snapshots and default-branch heads alike" (spec §2) — a
     * feature-branch head must not win here, or two unrelated PRs touching the same symbol
-    * would resolve into each other. `(s.kind = 'release')` sorts `branch_head` first: both
-    * are equally exact, but a `release` snapshot carries no occurrences (spec §3's "known
-    * cliff" — the file is reachable but not itself navigable), so prefer whichever match
-    * lets the caller keep going.
+    * would resolve into each other ([[ResolvableSnapshots]]). All of them are equally
+    * exact; a default branch's head comes first, then the release indexed last, which is
+    * the order releases are kept by (ADR 0050 decision 6).
     */
   val exact: Query[SymbolId, FoundDefinition] =
     sql"""SELECT s.repo_id, d.snapshot_id, d.document_id, d.sl, d.sc, d.el, d.ec
@@ -183,8 +218,9 @@ private object Statements {
             JOIN snapshot s ON s.id = d.snapshot_id
             JOIN repo r ON r.id = s.repo_id
            WHERE d.symbol_id = ${Codecs.symbolId} AND s.status = 'ready'
-             AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-           ORDER BY (s.kind = 'release'), s.indexed_at DESC NULLS LAST, d.document_id, d.sl, d.sc
+             AND #${ResolvableSnapshots.read("s", "r")}
+           ORDER BY #${ResolvableSnapshots.headFirst("s", "r")}, s.indexed_at DESC NULLS LAST,
+                    d.document_id, d.sl, d.sc
            LIMIT 1""".query(foundDefinition)
 
   /** Step 4's candidate pool: one row per distinct symbol sharing the requested
@@ -208,8 +244,9 @@ private object Statements {
                     JOIN repo r ON r.id = s.repo_id
                    WHERE sym.symbol_key = ${Codecs.digest128} AND NOT sym.is_sentinel_package
                      AND s.status = 'ready'
-                     AND (s.kind = 'release' OR s.ref = 'refs/heads/' || r.default_branch)
-                   ORDER BY sym.id, (s.kind = 'release'), s.indexed_at DESC NULLS LAST,
+                     AND #${ResolvableSnapshots.read("s", "r")}
+                   ORDER BY sym.id, #${ResolvableSnapshots.headFirst("s", "r")},
+                            s.indexed_at DESC NULLS LAST,
                             d.document_id, d.sl, d.sc) candidate
            ORDER BY indexed_at DESC NULLS LAST, snapshot_id DESC"""
       .query(text *: foundDefinition)

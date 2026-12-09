@@ -22,7 +22,16 @@ import horizon.auth.{
   UploadTokens
 }
 import horizon.db.*
-import horizon.ingest.{IndexUploads, MavenArtifact, RepoCoordinates, ResolvedDependency, UploadRow}
+import horizon.ingest.{
+  IndexUploads,
+  MavenArtifact,
+  PackageAlias,
+  ReleaseClaim,
+  ReleaseMarks,
+  RepoCoordinates,
+  ResolvedDependency,
+  UploadRow
+}
 import horizon.scip.RepoId
 
 final case class IngestJob(
@@ -94,6 +103,17 @@ object IngestResolver {
       ZQuery.fromZIO(Bridge.task(indexed(viewer, args.input, env))(using env.resources.runner))
     }
 
+  /** Marks the commit's snapshot as a tag's release (ADR 0050 decision 4), for a job that
+    * could have uploaded that release, or the default branch's job for its own commit.
+    */
+  def markRelease(
+      args: MarkReleaseArgs,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Boolean] =
+    ZQuery.fromZIO(ZIO.service[ViewerContext]).flatMap { viewer =>
+      ZQuery.fromZIO(Bridge.task(mark(viewer, args.input, env))(using env.resources.runner))
+    }
+
   def ingestJob(
       args: IngestJobArgs,
       env: Env
@@ -127,7 +147,6 @@ object IngestResolver {
                    input.commitSha,
                    input.ref,
                    Mappings.snapshotKind(input.kind),
-                   input.toolName,
                    input.sizeBytes,
                    PresignTtl,
                    fromProtectedRef = described.fromProtectedRef,
@@ -136,7 +155,11 @@ object IngestResolver {
                        ResolvedDependency(d.name, d.version, d.scope.map(Mappings.dependencyScope))
                      ).toVector
                    ),
-                   untrackedPaths = input.untrackedPaths.map(_.toVector)
+                   untrackedPaths = input.untrackedPaths.map(_.toVector),
+                   tools = input.tools.toList.flatten
+                     .map(tool => horizon.scip.index.ToolInfo(tool.name, tool.version))
+                     .toVector,
+                   aliases = input.packageAliases.toList.flatten.map(aliasOf).toVector
                  )
     } yield IndexUpload(
       created.id.value.toString,
@@ -145,12 +168,21 @@ object IngestResolver {
     )
   }
 
+  private def aliasOf(input: PackageAliasInput): PackageAlias =
+    PackageAlias(input.name, input.alias, (input.version, input.aliasVersion).tupled)
+
   val MaxUploadBytes: Long = 2L * 1024 * 1024 * 1024
+
+  /** A registry's namespaces times the bundles that carry them, with room to spare. */
+  val MaxPackageAliases: Int = 200_000
 
   /** A large monorepo's builds resolve a few thousand packages; this is far past that, and
     * keeps one request from staging an unbounded list.
     */
   val MaxDependencies: Int = 50_000
+
+  /** One per index a job merged (ADR 0049): a handful, and a bound on one request's list. */
+  val MaxTools: Int = 64
 
   /** Far past the generated sources of any one build, and a bound on one request's list. */
   val MaxUntrackedPaths: Int = 200_000
@@ -168,6 +200,17 @@ object IngestResolver {
              GraphQLError(s"sizeBytes exceeds maximum upload size ($MaxUploadBytes bytes)")
            )
       _ <- validateSubject(UploadSubject.of(input))
+      _ <- input.tools.traverse_ { tools =>
+             IO.raiseWhen(tools.size > MaxTools)(
+               GraphQLError(s"tools lists more than $MaxTools indexers")
+             ) *>
+               tools
+                 .find(t =>
+                   invalidCoordinate(t.name, 128) || t.version.length > 128 ||
+                     t.version.exists(_.isControl)
+                 )
+                 .traverse_(t => IO.raiseError(GraphQLError(s"invalid tool: ${t.name.take(80)}")))
+           }
       _ <- input.dependencies.traverse_ { list =>
              IO.raiseWhen(list.size > MaxDependencies)(
                GraphQLError(s"dependencies lists more than $MaxDependencies packages")
@@ -177,6 +220,26 @@ object IngestResolver {
                  .traverse_(d =>
                    IO.raiseError(
                      GraphQLError(s"invalid dependency: ${d.name.take(80)} ${d.version.take(40)}")
+                   )
+                 )
+           }
+      _ <- input.packageAliases.traverse_ { aliases =>
+             IO.raiseWhen(aliases.size > MaxPackageAliases)(
+               GraphQLError(s"packageAliases lists more than $MaxPackageAliases aliases")
+             ) *>
+               aliases
+                 .find(a =>
+                   invalidCoordinate(a.name, 512) || invalidCoordinate(a.alias, 512) ||
+                     a.name == a.alias || a.version.isDefined != a.aliasVersion.isDefined ||
+                     a.version.exists(invalidCoordinate(_, 256)) ||
+                     a.aliasVersion.exists(invalidCoordinate(_, 256))
+                 )
+                 .traverse_(a =>
+                   IO.raiseError(
+                     GraphQLError(
+                       s"invalid package alias: ${a.name.take(80)} ${a.alias.take(80)}. It " +
+                         "names two different packages, and a copy gives both versions"
+                     )
                    )
                  )
            }
@@ -214,7 +277,6 @@ object IngestResolver {
       commitSha: String,
       ref: String,
       kind: SnapshotKind,
-      toolName: String,
       gheToken: Option[String]
   )
 
@@ -226,7 +288,6 @@ object IngestResolver {
         input.commitSha,
         input.ref,
         Mappings.snapshotKind(input.kind),
-        input.toolName,
         input.gheToken
       )
 
@@ -237,7 +298,6 @@ object IngestResolver {
         input.commitSha,
         input.ref,
         Mappings.snapshotKind(input.kind),
-        input.toolName,
         input.gheToken
       )
   }
@@ -259,13 +319,111 @@ object IngestResolver {
                      subject.org,
                      subject.name,
                      subject.commitSha,
-                     subject.toolName,
                      subject.ref,
-                     subject.kind
+                     subject.kind,
+                     subject.kind,
+                     subject.ref
                    )
                  )
                )
     } yield found
+  }
+
+  /** A release publishes a handful of packages, a registry a few thousand. */
+  val MaxPublishedPackages: Int = 50_000
+
+  /** What the release publishes: `packages` or `version`, one of them and not both. An
+    * empty list is refused, since nothing would have been checked.
+    */
+  private def releaseClaim(input: MarkReleaseInput): IO[ReleaseClaim] =
+    (input.packages, input.version) match {
+      case (Some(packages), None) =>
+        IO.raiseWhen(packages.isEmpty)(
+          GraphQLError("packages is empty: a release is marked by what it publishes")
+        ) *>
+          IO.raiseWhen(packages.size > MaxPublishedPackages)(
+            GraphQLError(s"packages lists more than $MaxPublishedPackages packages")
+          ) *>
+          packages
+            .find(p => invalidCoordinate(p.name, 512) || invalidCoordinate(p.version, 256))
+            .traverse_(p =>
+              IO.raiseError(
+                GraphQLError(s"invalid package: ${p.name.take(80)} ${p.version.take(40)}")
+              )
+            )
+            .as(ReleaseClaim.Packages(packages.map(p => (p.name, p.version))))
+      case (None, Some(version)) =>
+        IO.raiseWhen(invalidCoordinate(version, 256))(GraphQLError("invalid version"))
+          .as(ReleaseClaim.Version(version))
+      case _ =>
+        IO.raiseError(GraphQLError("give the release's packages, or its one version, not both"))
+    }
+
+  /** ADR 0050 decision 4. Two callers may ask, and each is authorized as an upload it
+    * could make, before the database is read:
+    *
+    *   - the tag's job, exactly as the release's upload would be. It may mark any branch's
+    *     head at the commit;
+    *   - the default branch's job, as the upload of `refs/heads/<default_branch>` at that
+    *     commit would be. Its token names the branch and nothing of a tag (ADR 0025), so
+    *     the tag is the job's word, and the snapshot it marks has to be the default
+    *     branch's head. No other branch may mark: its head is not read across
+    *     repositories, and a mark would make it so.
+    *
+    * So `ref` has to be a tag: a branch's job naming its own branch would otherwise pass
+    * for the first caller. The default branch is the row's, not the caller's word.
+    */
+  private def mark(viewer: ViewerContext, input: MarkReleaseInput, env: Env): IO[Boolean] = {
+    val asTag = UploadSubject(
+      input.repo.owner,
+      input.repo.name,
+      input.commitSha,
+      input.ref,
+      SnapshotKind.Release,
+      input.gheToken
+    )
+    for {
+      _ <- validateSubject(asTag)
+      _ <- IO.raiseUnless(input.ref.startsWith("refs/tags/"))(
+             GraphQLError(s"markRelease names the release's tag as ref, got ${input.ref.take(80)}")
+           )
+      claim      <- releaseClaim(input)
+      authorized <- authorizeUpload(env, viewer.identity, asTag).attempt.flatMap {
+                      case Right(described) => IO.pure((described, false))
+                      case Left(refused)    =>
+                        env.resources.pool
+                          .use(_.option(Statements.defaultBranch)((asTag.org, asTag.name)))
+                          .flatMap {
+                            case None         => IO.raiseError(refused)
+                            case Some(branch) =>
+                              val asDefault = asTag.copy(
+                                ref = s"refs/heads/$branch",
+                                kind = SnapshotKind.BranchHead
+                              )
+                              authorizeUpload(env, viewer.identity, asDefault)
+                                .map((_, true))
+                                .adaptError { case _ => refused }
+                          }
+                    }
+      (described, defaultBranchOnly) = authorized
+      marked                        <- env.resources.pool.use { session =>
+                  session
+                    .option(Statements.repoOf)((described.id, asTag.org, asTag.name))
+                    .flatMap {
+                      case None       => IO.pure(false)
+                      case Some(repo) =>
+                        ReleaseMarks
+                          .sql(session)
+                          .mark(
+                            repo,
+                            asTag.commitSha.toLowerCase,
+                            asTag.ref,
+                            claim,
+                            defaultBranchOnly
+                          )
+                    }
+                }
+    } yield marked
   }
 
   private val FinalizeUnauthorized: GraphQLError =
@@ -762,8 +920,8 @@ object IngestResolver {
       commitSha: String,
       ref: String,
       kind: SnapshotKind,
-      toolName: String,
-      toolVersion: String,
+      releaseRef: Option[String],
+      tools: List[ToolInfo],
       indexedAt: Option[Instant],
       sentinelRatio: Option[Double]
   )
@@ -785,8 +943,8 @@ object IngestResolver {
             commitSha = row.commitSha,
             ref = row.ref,
             kind = row.kind,
-            toolName = row.toolName,
-            toolVersion = row.toolVersion,
+            releaseRef = row.releaseRef,
+            tools = row.tools,
             indexedAt = row.indexedAt,
             sentinelRatio = row.sentinelRatio
           ),
@@ -799,12 +957,13 @@ object IngestResolver {
     /** The row an upload token is checked against, with the GHE repository it is, if an
       * upload has said.
       */
-    /** A `ready` snapshot of exactly this upload: its repository, commit and tool (the
-      * snapshot's key), and its ref and kind. Another ref's snapshot of the same commit is
-      * not this upload's: a tag on an indexed commit still has its release to upload.
+    /** A `ready` snapshot of exactly this upload: its repository and commit (the
+      * snapshot's key, ADR 0049), and its ref and kind. Another ref's snapshot of the same
+      * commit is not this upload's: a tag on an indexed commit still has its release to
+      * upload, unless the commit's head already carries that tag's release (ADR 0050).
       */
     val isIndexed: skunk.Query[
-      (GheRepoId, String, String, String, String, String, SnapshotKind),
+      (GheRepoId, String, String, String, String, SnapshotKind, SnapshotKind, String),
       Boolean
     ] =
       sql"""SELECT EXISTS (
@@ -816,11 +975,25 @@ object IngestResolver {
                            AND lower(r.ghe_org) = lower($text)
                            AND lower(r.ghe_name) = lower($text)))
                   AND lower(s.commit_sha) = lower($text)
-                  AND s.tool_name = $text
-                  AND s.ref = $text
-                  AND s.kind = ${Codecs.snapshotKind}
+                  AND ((s.ref = $text AND s.kind = ${Codecs.snapshotKind})
+                       OR (${Codecs.snapshotKind} = 'release' AND s.release_ref = $text))
                   AND s.status = 'ready'
              )""".query(bool)
+
+    /** The row GHE's id names, or the one of that name that no upload has given an id. */
+    val repoOf: skunk.Query[(GheRepoId, String, String), RepoId] =
+      sql"""SELECT r.id FROM repo r
+             WHERE r.ghe_repo_id = ${Codecs.gheRepoId}
+                OR (r.ghe_repo_id IS NULL
+                    AND lower(r.ghe_org) = lower($text)
+                    AND lower(r.ghe_name) = lower($text))
+             ORDER BY r.ghe_repo_id IS NULL
+             LIMIT 1""".query(Codecs.repoId)
+
+    val defaultBranch: skunk.Query[(String, String), String] =
+      sql"""SELECT default_branch FROM repo
+             WHERE lower(ghe_org) = lower($text) AND lower(ghe_name) = lower($text)"""
+        .query(text)
 
     val findRepo: skunk.Query[(String, String), (RepoId, Option[GheRepoId])] =
       sql"""SELECT id, ghe_repo_id FROM repo
@@ -875,8 +1048,8 @@ object IngestResolver {
         .query(jobDecoder)
 
     private val fullSnapshotDecoder: skunk.Decoder[FullSnapshotRow] =
-      (Codecs.repoId *: text *: text *: text *: text *: text *: Codecs.snapshotKind *: text *:
-        text *: Codecs.instant.opt *: float8.opt).map {
+      (Codecs.repoId *: text *: text *: text *: text *: text *: Codecs.snapshotKind *:
+        SnapshotColumns.decoder *: Codecs.instant.opt *: float8.opt).map {
         case (
               repoId,
               org,
@@ -885,8 +1058,7 @@ object IngestResolver {
               commitSha,
               ref,
               kind,
-              toolName,
-              toolVersion,
+              (releaseRef, tools),
               indexedAt,
               ratio
             ) =>
@@ -898,8 +1070,8 @@ object IngestResolver {
             commitSha,
             ref,
             kind,
-            toolName,
-            toolVersion,
+            releaseRef,
+            tools,
             indexedAt,
             ratio
           )
@@ -907,7 +1079,8 @@ object IngestResolver {
 
     val readySnapshotByIdForRepo: skunk.Query[(SnapshotId, RepoId), FullSnapshotRow] =
       sql"""SELECT r.id, r.ghe_org, r.ghe_name, r.default_branch,
-                   s.commit_sha, s.ref, s.kind, s.tool_name, s.tool_version, s.indexed_at, s.sentinel_ratio
+                   s.commit_sha, s.ref, s.kind, #${SnapshotColumns.of("s")}, s.indexed_at,
+                   s.sentinel_ratio
               FROM snapshot s JOIN repo r ON r.id = s.repo_id
              WHERE s.id = ${Codecs.snapshotId}
                AND s.repo_id = ${Codecs.repoId}

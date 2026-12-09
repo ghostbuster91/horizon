@@ -115,6 +115,78 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
     )
   }
 
+  // ADR 0052: approving an artifact approves its other builds.
+
+  private val cats3   = MavenArtifact("org.typelevel", "cats-core_3")
+  private val catsJs  = MavenArtifact("org.typelevel", "cats-core_sjs1_3")
+  private val cats213 = MavenArtifact("org.typelevel", "cats-core_2.13")
+
+  test("expanding an approval approves the library's other builds, by whoever approved it") {
+    for {
+      harness <- IngestHarness.create("artifact_builds")
+      token    = seed(harness)(_.uses(cats3, "2.13.0"))
+      _        = seed(harness)(_.uses(catsJs, "2.13.0"))
+      _       <- withQueue(harness)(_.approve(cats3, "octocat"))
+      pending <- withQueue(harness)(_.unexpanded(10))
+      made    <- withQueue(harness)(
+                _.expand(
+                  cats3,
+                  Some("cats-core"),
+                  // What the repository listed: the artifact itself, two other builds, and
+                  // two names that are not builds of it, which an indexer must not be able
+                  // to have approved.
+                  List(
+                    "cats-core_3",
+                    "cats-core_sjs1_3",
+                    "cats-core_2.13",
+                    "cats-effect_3",
+                    "guava"
+                  )
+                )
+              )
+      after     <- withQueue(harness)(_.unexpanded(10))
+      approvals <- withQueue(harness)(_.approvals)
+      builds    <- withQueue(harness)(_.otherBuilds(cats3))
+      // Asked again, it approves nothing more.
+      again  <- withQueue(harness)(_.expand(cats3, Some("cats-core"), List("cats-core_sjs1_3")))
+      first  <- claim(harness, token)
+      second <- claim(harness, token)
+    } yield expect.all(
+      pending == List(cats3),
+      made == 2,
+      after.isEmpty,
+      approvals.map(a => (a.artifact, a.approvedBy)) ==
+        List((cats213, "octocat"), (cats3, "octocat"), (catsJs, "octocat")),
+      builds == List(cats213, catsJs),
+      again == 0,
+      // The build indexed code uses is a job like any other, with nobody's approval of its own.
+      Set(first, second).flatten.map(_.artifact) == Set(cats3, catsJs)
+    )
+  }
+
+  test("an artifact that is nobody's build is only marked as asked about") {
+    for {
+      harness <- IngestHarness.create("artifact_no_builds")
+      _       <- withQueue(harness)(_.approve(guava, "octocat"))
+      made    <- withQueue(harness)(_.expand(guava, None, Nil))
+      // A base the artifact's own name does not start with is not its base.
+      _         <- withQueue(harness)(_.approve(junit, "octocat"))
+      wrong     <- withQueue(harness)(_.expand(junit, Some("cats-core"), List("cats-core_3")))
+      revoked   <- withQueue(harness)(_.expand(cats3, Some("cats-core"), List("cats-core_2.13")))
+      after     <- withQueue(harness)(_.unexpanded(10))
+      approvals <- withQueue(harness)(_.approvals)
+      builds    <- withQueue(harness)(_.otherBuilds(guava))
+    } yield expect.all(
+      made == 0,
+      wrong == 0,
+      // Not approved, or no longer: nothing is approved on its account.
+      revoked == 0,
+      after.isEmpty,
+      approvals.map(_.artifact) == List(guava, junit),
+      builds.isEmpty
+    )
+  }
+
   test("an approval of one artifact claims nothing of another, and the JDK is no artifact") {
     for {
       harness <- IngestHarness.create("artifact_others")
@@ -460,7 +532,6 @@ object ArtifactIndexingSuite extends SimpleIOSuite {
                    "a" * 40,
                    MavenArtifact.ref(version),
                    SnapshotKind.Release,
-                   "scip-java",
                    bytes.size,
                    15.minutes
                  )

@@ -13,17 +13,14 @@ import io.circe.parser.parse
 
 import horizon.client.WorkspaceRepo
 import horizon.occurrence.SourceText
-import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts, UnindexedFile}
+import horizon.scip.index.{IndexPlacement, ScipMetadata, SourceLookup, SourceTexts, UnindexedFile}
 
-/** The CI checkout as the source of `Document.text` (ADR 0014).
+/** The CI checkout as the source of `Document.text` (ADR 0014), and what a job's indexes
+  * are merged onto (ADR 0049).
   *
-  * `horizon upload` runs right after the indexer, in the same checkout, so the files the
-  * index names are on disk next to it. This reads them, and nothing else:
+  * `horizon upload` runs right after the indexers, in the same checkout, so the files the
+  * indexes name are on disk next to them. This reads them, and nothing else:
   *
-  *   - Paths are `Metadata.project_root` + `Document.relative_path`, as the indexer meant
-  *     them. When `project_root` does not exist on this machine (the index was built in a
-  *     container that mounted the checkout elsewhere), they resolve against the source root
-  *     instead.
   *   - Every file is read through its real path, symlinks followed, and only if that lies
   *     under the source root. An index naming `../../etc/passwd`, an absolute path, or a
   *     symlink out of the repository gets [[SourceLookup.Refused]]: whatever the index says,
@@ -31,12 +28,115 @@ import horizon.scip.index.{ScipMetadata, SourceLookup, SourceTexts, UnindexedFil
   *   - Bytes are decoded as UTF-8, with malformed sequences replaced. SCIP's `text` is a
   *     protobuf `string`, so it cannot carry anything else.
   *
-  * The files the index does not name come from git instead, at `commit`: [[TrackedFiles]]
-  * (ADR 0033).
+  * The files no index names come from git instead, at `commit`: [[TrackedFiles]] (ADR
+  * 0033), asked once for the whole checkout ([[files]]).
+  *
+  * **Where an index is rooted** ([[place]]). An indexer run in a subdirectory (a Go
+  * module, a service of a monorepo) writes paths relative to that directory, and the
+  * merged index names every file from the source root:
+  *
+  *   - `--index <file>=<directory>` says where, and is taken at its word.
+  *   - Otherwise it is the index's `Metadata.project_root`, when that is a directory of
+  *     this machine. It has to be the source root or lie under it.
+  *   - A `project_root` that is not on this machine (the index was built in a container
+  *     that mounted the checkout elsewhere), or that is no `file://` URI, says nothing. An
+  *     index given alone is then taken as rooted at the source root. Among several it is
+  *     refused, because a wrong guess would not fail: a module's `abc/def/X.go` would be
+  *     filled, and named, from the root's `abc/def/` if there is one.
   */
+final class CheckoutSources private (
+    root: Path,
+    commit: String,
+    maxFileBytes: Long,
+    readsText: Boolean
+) {
+
+  /** The source root, as the merged index's `Metadata.project_root`. */
+  def projectRoot: String = root.toNioPath.toUri.toString
+
+  /** The whole checkout: the tracked files no index names, and which indexed files git
+    * does not track, both named from the source root.
+    */
+  def files: SourceTexts[IO] =
+    if readsText then CheckoutSources.Checkout(root, root, Some(commit), maxFileBytes)
+    else CheckoutSources.Nothing
+
+  /** The same checkout for `--no-fill-text`: indexes are placed as before, and nothing is
+    * read from the disk or from git.
+    */
+  def withoutText: CheckoutSources =
+    new CheckoutSources(root, commit, maxFileBytes, readsText = false)
+
+  /** Where the index `index`, whose metadata is `metadata`, is rooted. `alone` is whether
+    * it is the only index of the upload.
+    */
+  def place(index: IndexArgument, alone: Boolean)(metadata: ScipMetadata): IO[IndexPlacement] =
+    index.root match {
+      case Some(directory) => stated(index, directory)
+      case None            =>
+        onThisMachine(metadata.projectRoot).flatMap {
+          case Some(real)    => under(real, wrongRoot(index, s"its project_root $real"))
+          case None if alone => IO.pure(at(root))
+          case None          =>
+            IO.raiseError(
+              CliException(
+                s"cannot tell where ${index.path} is rooted: its project_root " +
+                  s"${metadata.projectRoot} is not a directory of this machine. With several " +
+                  s"indexes, say where each such index was built: --index ${index.path}=<directory>."
+              )
+            )
+        }
+    }
+
+  /** The real path of the directory `projectRoot` names, if it names one here. */
+  private def onThisMachine(projectRoot: String): IO[Option[Path]] =
+    CheckoutSources.fileUri(projectRoot) match {
+      case None       => IO.none
+      case Some(path) =>
+        Files[IO].isDirectory(path).flatMap {
+          case true  => Files[IO].realPath(path).map(Some(_))
+          case false => IO.none
+        }
+    }
+
+  private def stated(index: IndexArgument, directory: Path): IO[IndexPlacement] =
+    Files[IO]
+      .realPath(directory)
+      .adaptError { case _: NoSuchFileException =>
+        CliException(s"--index ${index.path}=$directory: $directory does not exist")
+      }
+      .flatTap { real =>
+        Files[IO].isDirectory(real).flatMap { isDirectory =>
+          IO.raiseUnless(isDirectory)(
+            CliException(s"--index ${index.path}=$directory: $directory is not a directory")
+          )
+        }
+      }
+      .flatMap(real => under(real, wrongRoot(index, s"the directory given for it, $real,")))
+
+  private def wrongRoot(index: IndexArgument, what: String): CliException =
+    CliException(
+      s"${index.path}: $what is not the source root $root or under it. An index is uploaded " +
+        "with the checkout it was built from: pass that checkout as --source-root, or say " +
+        s"where under it the index is rooted (--index ${index.path}=<directory>)."
+    )
+
+  private def under(base: Path, otherwise: => CliException): IO[IndexPlacement] =
+    if base.startsWith(root) then IO.pure(at(base)) else IO.raiseError(otherwise)
+
+  /** `base` is the source root or under it, and both are real paths. */
+  private def at(base: Path): IndexPlacement =
+    IndexPlacement(
+      prefix = root.relativize(base).names.map(_.toString).filter(_.nonEmpty).mkString("/"),
+      texts =
+        if readsText then CheckoutSources.Checkout(root, base, None, maxFileBytes)
+        else CheckoutSources.Nothing
+    )
+}
+
 object CheckoutSources {
 
-  /** Builds the per-index [[SourceTexts]] over `sourceRoot`.
+  /** The checkout at `sourceRoot`, of `commit`.
     *
     * Fails if `sourceRoot` does not exist: that is a misconfigured CI step, not a missing
     * file, and uploading an index with no text at all because of it would only be noticed
@@ -46,10 +146,8 @@ object CheckoutSources {
       sourceRoot: Path,
       commit: String,
       maxFileBytes: Long = SourceText.MaxUncompressedBytes.toLong
-  ): IO[ScipMetadata => IO[SourceTexts[IO]]] =
-    validateRoot(sourceRoot).map { root => (metadata: ScipMetadata) =>
-      forProjectRoot(root, metadata.projectRoot, Some(commit), maxFileBytes)
-    }
+  ): IO[CheckoutSources] =
+    validateRoot(sourceRoot).map(new CheckoutSources(_, commit, maxFileBytes, readsText = true))
 
   /** Source texts from a plain directory that is not a git checkout (e.g. an unpacked
     * Maven sources jar for `horizon indexer`, ADR 0037, 0043): fills indexed documents
@@ -93,37 +191,20 @@ object CheckoutSources {
       search(cwd.absolute)
     }
 
-  private def forProjectRoot(
-      root: Path,
-      projectRoot: String,
-      commit: Option[String],
-      maxFileBytes: Long
-  ): IO[SourceTexts[IO]] =
-    fileUri(projectRoot) match {
-      case Left(reason) => IO.pure(refusingAll(reason))
-      case Right(path)  =>
-        Files[IO].isDirectory(path).flatMap {
-          case true  => Files[IO].realPath(path).map(Checkout(root, _, commit, maxFileBytes))
-          case false => IO.pure(Checkout(root, root, commit, maxFileBytes))
-        }
-    }
+  /** `None` for a `project_root` that is no `file://` URI: it names no directory. */
+  private def fileUri(uri: String): Option[Path] =
+    Either.catchNonFatal(Path.fromNioPath(java.nio.file.Path.of(URI.create(uri)))).toOption
 
-  private def fileUri(uri: String): Either[String, Path] =
-    Either
-      .catchNonFatal(Path.fromNioPath(java.nio.file.Path.of(URI.create(uri))))
-      .leftMap(_ => s"project_root $uri is not a file:// URI")
+  /** What `--no-fill-text` reads: no file has text, none is added, and nothing is known
+    * of what git tracks.
+    */
+  private object Nothing extends SourceTexts[IO] {
+    override def read(relativePath: String): IO[SourceLookup] = IO.pure(SourceLookup.Missing)
 
-  private def refusingAll(reason: String): SourceTexts[IO] =
-    new SourceTexts[IO] {
-      override def read(relativePath: String): IO[SourceLookup] =
-        IO.pure(SourceLookup.Refused(reason))
+    override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
 
-      // Without a project root there is nothing the index's paths are relative to, so no
-      // other file could be named consistently with them.
-      override def unindexed(indexed: Set[String]): Stream[IO, UnindexedFile] = Stream.empty
-
-      override def untracked(indexed: Set[String]): IO[Option[Set[String]]] = IO.none
-    }
+    override def untracked(indexed: Set[String]): IO[Option[Set[String]]] = IO.none
+  }
 
   private final case class Checkout(
       root: Path,

@@ -1,6 +1,6 @@
 # 0044: Indexes from scip-go
 
-- **Status**: Accepted
+- **Status**: Accepted (decision 5, the declared tool, superseded by [0049](0049-one-snapshot-per-commit.md), which also answers the two open items about several indexers and module-rooted paths)
 
 ## Context
 

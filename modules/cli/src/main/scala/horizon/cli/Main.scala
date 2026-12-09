@@ -12,6 +12,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import horizon.api.http.GraphQLRoutes
 import horizon.client.Credentials
 import horizon.db.Sessions
+import horizon.scip.index.ToolInfo
 import horizon.telemetry.{LogContext, Telemetry}
 
 /** Unified binary entrypoint (spec §4, §5, §6):
@@ -88,26 +89,28 @@ object Main
                  )
         dependencies <- DependencyLists.read(options.dependencyPaths, root)
         _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
-        job          <- uploadable(options, root, commitSha).use { (indexPath, untracked) =>
-                 IndexTool.declared(indexPath, options.toolName).flatMap { tool =>
-                   uploader.upload(
-                     UploadRequest(
-                       endpoint = endpoint,
-                       bearerToken = token,
-                       indexPath = indexPath,
-                       org = options.repo.org,
-                       name = options.repo.name,
-                       defaultBranch = options.defaultBranch,
-                       commitSha = commitSha,
-                       ref = options.ref,
-                       kind = options.kind,
-                       toolName = tool,
-                       gheToken = options.gheToken,
-                       dependencies = dependencies.map(_.dependencies),
-                       untrackedPaths = untracked
-                     )
+        aliasRoots   <- PackageAliasFiles.directories(options.dependencyPaths, root)
+        aliases      <- PackageAliasFiles.read(options.aliasPaths, aliasRoots)
+        _            <- PackageAliasFiles.describe(aliases).traverse_(Console[IO].errorln(_))
+        job          <- uploadable(options, root, commitSha).use { index =>
+                 uploader.upload(
+                   UploadRequest(
+                     endpoint = endpoint,
+                     bearerToken = token,
+                     indexPath = index.path,
+                     org = options.repo.org,
+                     name = options.repo.name,
+                     defaultBranch = options.defaultBranch,
+                     commitSha = commitSha,
+                     ref = options.ref,
+                     kind = options.kind,
+                     tools = index.tools.map(ToolInfo.apply),
+                     gheToken = options.gheToken,
+                     dependencies = dependencies.map(_.dependencies),
+                     untrackedPaths = index.untrackedPaths,
+                     packageAliases = aliases.aliases
                    )
-                 }
+                 )
                }
         _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
         exit <-
@@ -143,6 +146,9 @@ object Main
   /** ADR 0030: whether the upload these options describe would find its snapshot already
     * there. Exit 0 if so, 1 if not; an error also exits 1, through `dispatch`, so a workflow
     * that builds unless this exits 0 builds when in doubt.
+    *
+    * With `--packages` or `--release-version` it asks `markRelease` instead (ADR 0050): the
+    * same exit codes, for "the commit's snapshot is that release".
     */
   private def runIndexed(options: IndexedOptions): IO[ExitCode] =
     EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
@@ -155,48 +161,111 @@ object Main
                    options.oidcAudience,
                    ActionsOidcClient.instance(httpClient)
                  )
-        indexed <- UploadClient
-                     .instance(httpClient)
-                     .isIndexed(
-                       IndexedRequest(
-                         endpoint = UploadClient.graphqlEndpoint(options.url),
-                         bearerToken = token,
-                         org = options.repo.org,
-                         name = options.repo.name,
-                         commitSha = commitSha,
-                         ref = options.ref,
-                         kind = options.kind,
-                         toolName = options.toolName,
-                         gheToken = options.gheToken
-                       )
-                     )
-        what  = s"${options.repo.render}@$commitSha (${options.ref}, ${options.kind.wireName})"
-        exit <-
-          if indexed then Console[IO].errorln(s"indexed: $what").as(ExitCode.Success)
-          else Console[IO].errorln(s"not indexed: $what").as(ExitCode.Error)
+        uploader = UploadClient.instance(httpClient)
+        endpoint = UploadClient.graphqlEndpoint(options.url)
+        what     = s"${options.repo.render}@$commitSha (${options.ref}, ${options.kind.wireName})"
+        exit    <- options.release match {
+                  case None =>
+                    uploader
+                      .isIndexed(
+                        IndexedRequest(
+                          endpoint = endpoint,
+                          bearerToken = token,
+                          org = options.repo.org,
+                          name = options.repo.name,
+                          commitSha = commitSha,
+                          ref = options.ref,
+                          kind = options.kind,
+                          gheToken = options.gheToken
+                        )
+                      )
+                      .flatMap {
+                        case true  => Console[IO].errorln(s"indexed: $what").as(ExitCode.Success)
+                        case false => Console[IO].errorln(s"not indexed: $what").as(ExitCode.Error)
+                      }
+                  // ADR 0050: the commit's branch snapshot, marked as the tag's release.
+                  case Some(release) =>
+                    ReleasePackages
+                      .claim(release)
+                      .flatMap(claim =>
+                        uploader.markRelease(
+                          MarkReleaseRequest(
+                            endpoint = endpoint,
+                            bearerToken = token,
+                            org = options.repo.org,
+                            name = options.repo.name,
+                            commitSha = commitSha,
+                            ref = options.ref,
+                            claim = claim,
+                            gheToken = options.gheToken
+                          )
+                        )
+                      )
+                      .flatMap {
+                        case true =>
+                          Console[IO].errorln(s"release marked: $what").as(ExitCode.Success)
+                        case false =>
+                          Console[IO]
+                            .errorln(
+                              s"not marked: $what. The commit has no branch snapshot that " +
+                                "provides those packages at those versions; a tag's job " +
+                                "builds and uploads the release."
+                            )
+                            .as(ExitCode.Error)
+                      }
+                }
       } yield exit
     }
 
-  /** The index to send: filled in from the checkout (ADR 0014), with the commit's other
-    * tracked files added (ADR 0033), unless `--no-fill-text`. The report goes to stderr,
-    * where CI logs keep it next to the upload's own output.
+  /** What `horizon upload` sends.
     *
-    * Next to it, the indexed files git does not track (ADR 0046), which the fill asks git
-    * for: `None` without a fill, which is "not known", not "none".
+    * `untrackedPaths` is the indexed files git does not track (ADR 0046), which the fill
+    * asks git for: `None` without a fill, which is "not known", not "none". `tools` is the
+    * tool of each `--index`, as `(name, version)`, in the order given and each once (ADR
+    * 0049).
+    */
+  private final case class Uploadable(
+      path: Path,
+      untrackedPaths: Option[Vector[String]],
+      tools: Vector[(String, String)]
+  )
+
+  /** The index to send: the job's indexes as one, each rebased onto the source root (ADR
+    * 0049), filled in from the checkout (ADR 0014), with the commit's other tracked files
+    * added (ADR 0033). The report goes to stderr, where CI logs keep it next to the
+    * upload's own output.
+    *
+    * `--no-fill-text` reads nothing from the checkout. One index is then uploaded as its
+    * indexer wrote it, byte for byte, unless it was given a directory (`--index
+    * <file>=<directory>`), which asks for its paths to be rewritten. Several are still
+    * merged and rebased, since an upload is one index, and only their text and the other
+    * tracked files are left out.
+    *
+    * Any index that is missing, unreadable or refused fails here, before anything is sent
+    * (ADR 0049 decision 5).
     */
   private def uploadable(
       options: UploadOptions,
       root: Path,
       commit: String
-  ): Resource[IO, (Path, Option[Vector[String]])] =
-    if !options.fillText then Resource.pure((options.indexPath, None))
+  ): Resource[IO, Uploadable] =
+    if !options.fillText && options.indexes.tail.isEmpty && options.indexes.head.root.isEmpty then
+      Resource
+        .eval(IndexFill.tools(options.indexes))
+        .map(Uploadable(options.indexes.head.path, None, _))
     else
       for {
-        sources        <- Resource.eval(CheckoutSources.instance(root, commit))
-        filled         <- IndexFill.filled(options.indexPath, sources)
-        (path, summary) = filled
-        _              <- Resource.eval(IndexFill.describe(summary).traverse_(Console[IO].errorln(_)))
-      } yield (path, summary.untracked)
+        checkout <- Resource.eval(CheckoutSources.instance(root, commit))
+        merged   <- IndexFill.merged(
+                    options.indexes,
+                    if options.fillText then checkout else checkout.withoutText
+                  )
+        _ <- Resource.eval(
+               IO.whenA(options.fillText)(
+                 IndexFill.describe(merged.summary).traverse_(Console[IO].errorln(_))
+               )
+             )
+      } yield Uploadable(merged.path, merged.summary.untracked, merged.tools)
 
   private def resolveUploadToken(
       explicit: Option[String],

@@ -31,6 +31,32 @@ object AdminQueries {
       |}""".stripMargin
   )
 
+  /** [[UnindexedArtifacts]], with the name each artifact shares with the library's other
+    * builds (ADR 0052), which the panel shows as one line.
+    */
+  val UnindexedLibraries: PersistedQuery = PersistedQuery(
+    "AdminUnindexedLibraries",
+    """query AdminUnindexedLibraries($query: String, $first: Int) {
+      |  unindexedArtifacts(query: $query, first: $first) {
+      |    groupId
+      |    artifactId
+      |    baseArtifactId
+      |    approved
+      |    approvedBy
+      |    consumerRepos
+      |    versions { version consumerRepos state detail }
+      |  }
+      |}""".stripMargin
+  )
+
+  /** [[ApprovedArtifacts]], likewise. */
+  val ApprovedLibraries: PersistedQuery = PersistedQuery(
+    "AdminApprovedLibraries",
+    """query AdminApprovedLibraries {
+      |  approvedArtifacts { groupId artifactId baseArtifactId approvedBy approvedAt }
+      |}""".stripMargin
+  )
+
   val ApproveArtifact: PersistedQuery = PersistedQuery(
     "AdminApproveArtifact",
     """mutation AdminApproveArtifact($groupId: String!, $artifactId: String!) {
@@ -58,6 +84,8 @@ object AdminQueries {
       LspQueries.Viewer,
       UnindexedArtifacts,
       ApprovedArtifacts,
+      UnindexedLibraries,
+      ApprovedLibraries,
       ApproveArtifact,
       RevokeArtifactApproval,
       RetryArtifactIndex

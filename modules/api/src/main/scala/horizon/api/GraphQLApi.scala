@@ -54,7 +54,10 @@ object GraphQLApi {
       "finalizeIndexUpload",
       "ingestJob",
       "isIndexed",
+      "markRelease",
       "claimArtifactIndex",
+      "unexpandedArtifactApprovals",
+      "expandArtifactApproval",
       "createArtifactIndexUpload",
       "finalizeArtifactIndexUpload",
       "failArtifactIndex"

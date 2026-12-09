@@ -55,6 +55,9 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
         }
       def fail(job: ArtifactJob, outcome: ArtifactJobOutcome, detail: String): IO[Boolean] =
         told.update(_ :+ Told.Failed(outcome, detail)).as(true)
+      def unexpanded: IO[List[(String, String)]]                                            = IO.pure(Nil)
+      def expand(g: String, a: String, base: Option[String], builds: List[String]): IO[Int] =
+        IO.pure(0)
     }
 
   private def withJars[A](use: (Path, Path) => IO[A]): IO[A] =
@@ -70,6 +73,7 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
     new ArtifactSource[IO] {
       def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
         IO.pure(result)
+      def artifactIds(groupId: String, prefix: String): IO[List[String]] = IO.pure(Nil)
     }
 
   private def fetched(
@@ -143,6 +147,74 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
       taken <- ArtifactIndexer.instance(horizon(told, queue), source, builder).drain
       said  <- told.get
     } yield (taken, said)
+
+  // ADR 0052: approving an artifact approves its other builds.
+
+  test("before asking for work, the indexer finds the other builds of each new approval") {
+    // The repository is asked by the name the builds share, with no build's suffix, and
+    // lists more than builds of this library.
+    val published = Map(
+      ("org.typelevel", "cats-core") -> List(
+        "cats-core_2.13",
+        "cats-core_3",
+        "cats-core_sjs1_3",
+        "cats-core_native0.5_3",
+        "cats-core-laws_3"
+      )
+    )
+    for {
+      asked    <- Ref.of[IO, List[(String, String)]](Nil)
+      expanded <- Ref.of[IO, List[(String, Option[String], List[String])]](Nil)
+      told     <- Ref.of[IO, List[Told]](Nil)
+      queue    <- Ref.of[IO, List[ArtifactJob]](Nil)
+      inner     = horizon(told, queue)
+      api       = new ArtifactIndexerApi[IO] {
+              def claim: IO[Option[ArtifactJob]]                                       = inner.claim
+              def upload(job: ArtifactJob, index: Path, commitSha: String): IO[String] =
+                inner.upload(job, index, commitSha)
+              def fail(job: ArtifactJob, o: ArtifactJobOutcome, d: String): IO[Boolean] =
+                inner.fail(job, o, d)
+              def unexpanded: IO[List[(String, String)]] =
+                IO.pure(
+                  List(
+                    "org.typelevel"    -> "cats-core_3",
+                    "com.google.guava" -> "guava",
+                    "org.unreachable"  -> "lib_3"
+                  )
+                )
+              def expand(g: String, a: String, b: Option[String], l: List[String]): IO[Int] =
+                expanded.update(_ :+ ((a, b, l))).as(l.size - 1)
+            }
+      source = new ArtifactSource[IO] {
+                 def fetch(c: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] =
+                   IO.pure(Left(FetchFailure.NotPublished("not asked in this test")))
+                 def artifactIds(groupId: String, prefix: String): IO[List[String]] =
+                   asked.update(_ :+ (groupId -> prefix)) *>
+                     IO.raiseWhen(groupId == "org.unreachable")(RuntimeException("timed out")) *>
+                     IO.pure(published.getOrElse((groupId, prefix), Nil))
+               }
+      unused = new ArtifactIndexBuilder[IO] {
+                 def build(a: FetchedArtifact, work: Path): IO[Either[BuildFailure, BuiltIndex]] =
+                   IO.raiseError(IllegalStateException("there is no job to build"))
+               }
+      taken <- ArtifactIndexer.instance(api, source, unused).drain
+      asks  <- asked.get
+      said  <- expanded.get
+    } yield expect.all(
+      taken == 0,
+      // A Java library is nobody's build: nothing to ask the repository.
+      asks == List("org.typelevel" -> "cats-core", "org.unreachable" -> "lib"),
+      said == List(
+        (
+          "cats-core_3",
+          Some("cats-core"),
+          List("cats-core_2.13", "cats-core_3", "cats-core_native0.5_3", "cats-core_sjs1_3")
+        ),
+        ("guava", None, Nil)
+        // And the one whose repository could not be asked is left for the next round.
+      )
+    )
+  }
 
   test("an index is uploaded under a deterministic version-scoped SHA-256 of the jars") {
     withJars { (sources, binary) =>
@@ -337,6 +409,9 @@ object ArtifactIndexerSuite extends SimpleIOSuite {
                       inner.upload(job, index, commitSha)
                   def fail(job: ArtifactJob, o: ArtifactJobOutcome, d: String): IO[Boolean] =
                     inner.fail(job, o, d)
+                  def unexpanded: IO[List[(String, String)]]                                    = inner.unexpanded
+                  def expand(g: String, a: String, b: Option[String], l: List[String]): IO[Int] =
+                    inner.expand(g, a, b, l)
                 }
           context    <- LogContext.instance(tracer)
           (_, lines) <- logged(

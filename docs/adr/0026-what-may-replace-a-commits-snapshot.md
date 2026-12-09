@@ -1,6 +1,6 @@
 # 0026: What a protected ref uploaded, a branch or a pull request does not replace
 
-- **Status**: Accepted
+- **Status**: Accepted (what a tag's upload and a branch's do where a release is involved, by [0050](0050-a-snapshot-can-be-a-head-and-a-release.md); the key has no tool since [0049](0049-one-snapshot-per-commit.md))
 - **Narrows**: spec §4 item 5 and [0002](0002-streaming-ingest-and-atomic-snapshot-flip.md),
   "a re-upload replaces"
 

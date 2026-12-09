@@ -120,6 +120,46 @@ object SymbolKeysSuite extends SimpleIOSuite {
       expect.same(SymbolKeys.symbolKey(v123, repoA), both.key)
   }
 
+  // --- the scheme (ADR 0048) and a package's other names (ADR 0051) -----------------
+
+  pureTest("two schemes are two keys: a shape and the class generated for it never merge") {
+    // The same package and descriptors, written by two indexers. Their references must not
+    // add up, and an edge between them has to join two keys to be walked.
+    val shape = global("scip-smithy maven maven/com.example/greeter 1.2.3 com/example/Input#")
+    val clazz = global("scip-java maven maven/com.example/greeter 1.2.3 com/example/Input#")
+    expect(SymbolKeys.symbolKey(shape, repoA) != SymbolKeys.symbolKey(clazz, repoA)) and
+      expect(SymbolKeys.symbolHash(shape, repoA) != SymbolKeys.symbolHash(clazz, repoA))
+  }
+
+  pureTest("a sentinel symbol's key takes its scheme too") {
+    val shape = global("scip-smithy maven . . com/example/Input#")
+    val clazz = global("scip-java maven . . com/example/Input#")
+    expect(SymbolKeys.symbolKey(shape, repoA) != SymbolKeys.symbolKey(clazz, repoA))
+  }
+
+  pureTest("the manager stays out of the key") {
+    val maven = global("scip-java maven maven/com.example/mylib 1.2.3 com/example/Foo#")
+    val other = global("scip-java gradle maven/com.example/mylib 1.2.3 com/example/Foo#")
+    expect.same(SymbolKeys.symbolKey(maven, repoA), SymbolKeys.symbolKey(other, repoA))
+  }
+
+  pureTest("keyUnder is the key of the same descriptors in a package of that name") {
+    val scala3  = global("scip-java maven maven/com.example/foo_3 1.2.3 com/example/Foo#bar().")
+    val scala2  = global("scip-java maven maven/com.example/foo_2.13 1.2.3 com/example/Foo#bar().")
+    val aliased =
+      SymbolKeys.keyUnder(scala3.scheme, "maven/com.example/foo_2.13", scala3.descriptors)
+    expect.same(SymbolKeys.symbolKey(scala2, repoA), aliased) and
+      expect(SymbolKeys.symbolKey(scala3, repoA) != aliased)
+  }
+
+  pureTest("a symbol under another package is the string a build against that package writes") {
+    val bundle    = global("scip-smithy maven maven/com.example/bundle 7.0.0 com/example/Input#")
+    val namespace = global("scip-smithy maven maven/com.example/greeter 1.2.3 com/example/Input#")
+    val moved     = bundle.under("maven/com.example/greeter", "1.2.3")
+    expect.same(namespace.text, moved.text) and
+      expect.same(SymbolKeys.symbolHash(namespace, repoA), SymbolKeys.symbolHash(moved, repoA))
+  }
+
   // --- properties of the digest construction -------------------------------------
 
   pureTest("hash and key domains do not overlap") {
@@ -141,12 +181,12 @@ object SymbolKeysSuite extends SimpleIOSuite {
     // test. Regenerate deliberately, never casually.
     val sentinel = global("scip-java maven . . minimized/Methods#")
     expect.same("c15b3c84100d6a15450f42bf2ea68e92", SymbolKeys.symbolHash(v123, repoA).toHex) and
-      expect.same("2c36704bfe8b339d95b5f8a921e9f2c1", SymbolKeys.symbolKey(v123, repoA).toHex) and
+      expect.same("6e656b08af3275a02f8841bdfdf12809", SymbolKeys.symbolKey(v123, repoA).toHex) and
       expect.same(
         "3e2ff72d8daf30901a5450e92d7773fb",
         SymbolKeys.symbolHash(sentinel, repoA).toHex
       ) and
-      expect.same("9db21755f40ca27b329aaa22a5a9f8a3", SymbolKeys.symbolKey(sentinel, repoA).toHex)
+      expect.same("59c64b2ae29f6e3be2b486daee4d7767", SymbolKeys.symbolKey(sentinel, repoA).toHex)
   }
 
   pureTest("a digest is 16 bytes, big-endian, matching its hex") {

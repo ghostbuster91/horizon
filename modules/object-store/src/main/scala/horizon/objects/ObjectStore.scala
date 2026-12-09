@@ -78,7 +78,7 @@ trait ObjectStore[F[_]] {
 
   /** Stores `bytes` under `key`, returning where they went.
     *
-    * Overwrites. Ingest is idempotent on `(repo, commit_sha, tool_name)` (spec §4), so a
+    * Overwrites. Ingest is idempotent on `(repo, commit_sha)` (spec §4), so a
     * re-upload writes the same keys again — and with a deterministic blob format those are
     * the same bytes.
     */

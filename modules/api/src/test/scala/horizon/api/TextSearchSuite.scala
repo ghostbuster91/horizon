@@ -178,8 +178,7 @@ object TextSearchSuite extends SimpleIOSuite {
       commitSha: String,
       ref: String,
       kind: SnapshotKind = SnapshotKind.BranchHead,
-      visibility: Visibility = Visibility.Public,
-      tool: String = "scip-java"
+      visibility: Visibility = Visibility.Public
   ): SnapshotRequest =
     SnapshotRequest(
       repo = RepoCoordinates(org, name, defaultBranch = "main", visibility = visibility),
@@ -188,7 +187,7 @@ object TextSearchSuite extends SimpleIOSuite {
       kind = kind,
       metadata = ScipMetadata(
         projectRoot = s"file:///work/$name",
-        tool = ScipToolInfo(tool, "0.10.0")
+        tool = ScipToolInfo("scip-java", "0.10.0")
       )
     )
 
@@ -225,8 +224,8 @@ object TextSearchSuite extends SimpleIOSuite {
                                 horizon.ingest.RepoIdentity.sql(session).record(r).map(r.name -> _)
                               )
                             }
-                     // Public repo: main (2 tools to test deduplication), a feature branch,
-                     // a release, and a non-matching file.
+                     // Public repo: main, a feature branch, a release, and a non-matching
+                     // file.
                      _ <- ingest.run(
                             snapshotRequest("acme", "orders", "1" * 40, "refs/heads/main"),
                             Stream.emits(
@@ -244,25 +243,6 @@ object TextSearchSuite extends SimpleIOSuite {
                                 textDoc(
                                   "README.md",
                                   "# Orders Service\nUnrelated docs without target strings.\n"
-                                )
-                              )
-                            )
-                          )
-                     // Second tool on same default branch: must NOT duplicate hits!
-                     _ <- ingest.run(
-                            snapshotRequest(
-                              "acme",
-                              "orders",
-                              "1" * 40,
-                              "refs/heads/main",
-                              tool = "scip-typescript"
-                            ),
-                            Stream.emits(
-                              Vector(
-                                textDoc(
-                                  "src/main/resources/application.conf",
-                                  "kafka.topic.orders = \"orders.created.v1\"\n" +
-                                    "http.route = \"/api/v1/orders\"\n"
                                 )
                               )
                             )
@@ -401,13 +381,13 @@ object TextSearchSuite extends SimpleIOSuite {
     parse(response.data.toString).fold(err => unexpected(err.message), identity)
 
   test(
-    "searchText enforces default-branch scope, deduplicates tools, enforces ACLs, and fetches only matching S3 blobs"
+    "searchText enforces default-branch scope, enforces ACLs, and fetches only matching S3 blobs"
   ) {
     for {
       (harness, objects, repoIds) <- setupFixture("api_text_search_core")
       _                           <- objects.resetGetCount
       // Human without private grant sees public (orders) + internal (billing), NOT private,
-      // NOT branch-only, NOT release-only, and NOT duplicated across tools.
+      // NOT branch-only and NOT release-only.
       resp <- runSearch(
                 harness,
                 objects,
@@ -494,8 +474,7 @@ object TextSearchSuite extends SimpleIOSuite {
 
       expect.all(
         resp.errors.isEmpty,
-        // 3 files: billing/config/billing.conf, orders/V1__orders.sql, orders/application.conf
-        // (application.conf is NOT duplicated despite 2 tools indexing main).
+        // 3 files: billing/config/billing.conf, orders/V1__orders.sql, orders/application.conf.
         matches.size == 3,
         st.get[Int]("fileCount").toOption.contains(3),
         st.get[Boolean]("truncated").toOption.contains(false),

@@ -45,6 +45,10 @@ enum ScipIndexError {
     * stuck together, and their `project_root`s differ — so ignoring the second would
     * attribute its documents to the first snapshot and resolve their paths against the
     * wrong repository root. Silently wrong contents is worth failing an ingest for.
+    *
+    * Several indexes of one commit are merged by `horizon upload`, which is given each
+    * and knows where each is rooted ([[ScipIndexMerge]], ADR 0049); what it sends has one
+    * metadata.
     */
   case MultipleMetadata
 
@@ -74,8 +78,8 @@ enum ScipIndexError {
     *
     * An empty `project_root` is indistinguishable, at the point `relative_path` gets
     * normalized against it (notes §4), from one that was never set; an empty tool name
-    * breaks `(repo, commit_sha, tool_name)`, the idempotency key a CI retry depends on
-    * (spec §4). Either way the index parses but names nothing usable.
+    * says nothing of what made the index, which is all a snapshot records of it (ADR
+    * 0049). Either way the index parses but names nothing usable.
     */
   case EmptyMetadata(field: String)
 
@@ -87,7 +91,7 @@ enum ScipIndexError {
     case EmptyIndex       => "index.scip contains no messages"
     case MultipleMetadata =>
       "index.scip carries a second Metadata message — two aggregated indexes appear to " +
-        "have been concatenated; upload them as separate snapshots"
+        "have been concatenated; give each to `horizon upload` as an `--index` of its own"
     case DocumentWithoutPath                        => "document has an empty relative_path"
     case UnreadableRange(path, idx, symbol, detail) =>
       s"$path: occurrence $idx of `$symbol` has no readable range ($detail)"

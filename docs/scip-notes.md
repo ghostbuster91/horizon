@@ -481,6 +481,21 @@ That is what gives a repo's *own* definitions real coordinates so other repos ca
 A plain Gradle project **with no `maven-publish`** therefore emits
 `scip-java maven . . …` for everything — exactly what the snapshot goldens show.
 
+**An sbt build always has coordinates.** Every sbt project has an organization, a name
+and a version whether or not anything is published under them, and the sbt plugin writes
+them as the project's own, paired with `Compile / classDirectory`: the first line of
+`<project>.dependencies.txt` in the targetroot. So the main sources of an sbt repository
+that publishes nothing are not sentinel. Its test sources are: `test-classes` is paired
+with no package.
+
+> `scip-java/src/main/resources/scip-java/ScipSbtPlugin.scala` (`writeDependencies`)
+
+**Measured**: Horizon's own build, which publishes nothing, comes out as
+`maven/io.github.ghostbuster91/horizon-<module>_3 0.1.0-SNAPSHOT` in its main sources and
+`. .` in its tests (1,331 documents). A project that sets no organization comes out as
+`maven/default/<project name> 0.1.0-SNAPSHOT`: `default` is sbt's own word, and the name
+is the directory's unless the build gives one.
+
 **Design consequence.** Such a repo cannot be linked *into* — nobody can find
 references to its symbols from elsewhere. For a **leaf** repository (a service or
 application nothing depends on) that costs nothing real: navigation within the repo
@@ -488,6 +503,10 @@ works normally, and references *out* to its dependencies still carry those
 dependencies' coordinates from the classpath. Horizon therefore accepts all-sentinel
 uploads as a normal state and derives its onboarding list from consumption data
 instead. See [spec.md §7](spec.md#7-unpublished-repositories-and-risks).
+
+For an sbt repository the repository is not what keeps its symbols apart from another's:
+the package name is. Two classes of one name in two repositories are two symbols as long
+as organization or module name differ, and one symbol when both builds state the same.
 
 ## 12. Overload disambiguators are declaration-order dependent
 

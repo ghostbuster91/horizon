@@ -4,7 +4,8 @@ import java.io.{InputStream, OutputStream}
 
 import scala.annotation.tailrec
 
-import cats.effect.IO
+import cats.data.NonEmptyList
+import cats.effect.{IO, Resource}
 import com.google.protobuf.{
   CodedInputStream,
   CodedOutputStream,
@@ -13,7 +14,6 @@ import com.google.protobuf.{
   WireFormat
 }
 import fs2.Stream
-import org.scip_code.scip as wire
 
 /** Fills in `Document.text` from somewhere other than the indexer (ADR 0014), and adds
   * the files the indexer did not index (ADR 0033).
@@ -64,110 +64,28 @@ object ScipTextFill {
   ): IO[FillSummary] =
     fill(in, out, ScipIndexReader.MaxFrameBytes)(sources)
 
+  /** One index merged with nothing ([[ScipIndexMerge]]): it stays where it is rooted, its
+    * metadata is written back as it arrived, and its own sources say which files it does
+    * not name and which of its files git does not track.
+    */
   private[index] def fill(in: InputStream, out: OutputStream, maxFrameBytes: Int)(
       sources: ScipMetadata => IO[SourceTexts[IO]]
   ): IO[FillSummary] =
-    IO.blocking {
-      val coded = CodedInputStream.newInstance(in)
-      val _     = coded.setSizeLimit(maxFrameBytes)
-      (coded, CodedOutputStream.newInstance(out))
-    }.flatMap { (source, sink) =>
-      val frames = RawFrames(source, sink)
-
-      def loop(state: FillState): IO[FillSummary] =
-        frames.next.flatMap {
-          case RawFrame.End =>
-            state match {
-              case FillState.Start                            => fail(ScipIndexError.EmptyIndex)
-              case FillState.Filling(texts, summary, indexed) =>
-                for {
-                  appended  <- appendUnindexed(texts, indexed, summary, frames)
-                  _         <- IO.blocking(sink.flush())
-                  untracked <- texts.untracked(indexed)
-                } yield appended.copy(untracked = untracked.map(_.toVector.sorted))
-            }
-          case RawFrame.Metadata(bytes) =>
-            state match {
-              case FillState.Start =>
-                for {
-                  metadata <- IO(wire.Metadata.parseFrom(bytes)).adaptError(malformed)
-                  checked  <-
-                    IO.fromEither(ScipWire.metadata(metadata).left.map(ScipIndexException(_)))
-                  texts   <- sources(checked)
-                  _       <- frames.write(Frames.MetadataField, bytes)
-                  summary <- loop(FillState.Filling(texts, FillSummary.empty, Set.empty))
-                } yield summary
-              case FillState.Filling(_, _, _) => fail(ScipIndexError.MultipleMetadata)
-            }
-          case RawFrame.Document(bytes) =>
-            state match {
-              case FillState.Start                            => fail(ScipIndexError.NotAnAggregatedIndex)
-              case FillState.Filling(texts, summary, indexed) =>
-                for {
-                  filled <- fillDocument(texts, bytes)
-                  _      <- frames.write(Frames.DocumentsField, filled.bytes)
-                  result <- loop(
-                              FillState.Filling(
-                                texts,
-                                summary.add(filled.path, filled.outcome),
-                                indexed + filled.path
-                              )
-                            )
-                } yield result
-            }
-        }
-
-      loop(FillState.Start)
-    }
-
-  /** The files the index did not name, each as a document of its own (ADR 0033). */
-  private def appendUnindexed(
-      texts: SourceTexts[IO],
-      indexed: Set[String],
-      summary: FillSummary,
-      frames: RawFrames
-  ): IO[FillSummary] =
-    texts
-      .unindexed(indexed)
-      .evalScan(summary) { (acc, file) =>
-        file match {
-          case UnindexedFile.Text(path, text) =>
-            val document = wire.Document.newBuilder.setRelativePath(path).setText(text).build
-            frames.write(Frames.DocumentsField, document.toByteArray).as(acc.added)
-          case UnindexedFile.Skipped(path, reason) => IO.pure(acc.skipped(path, reason))
-        }
-      }
-      .compile
-      .lastOrError
-
-  private def fillDocument(texts: SourceTexts[IO], bytes: Array[Byte]): IO[FilledDocument] =
-    for {
-      document <- IO(wire.Document.parseFrom(bytes)).adaptError(malformed)
-      path      = document.getRelativePath
-      _        <- IO.raiseWhen(path.isEmpty)(ScipIndexException(ScipIndexError.DocumentWithoutPath))
-      filled   <-
-        if document.getText.nonEmpty then
-          IO.pure(FilledDocument(path, bytes, FillOutcome.AlreadyPresent))
-        else
-          texts.read(path).map {
-            case SourceLookup.Found(text) =>
-              // An empty file has nothing to fill, and proto3 cannot tell an empty `text`
-              // from an absent one anyway, so the original bytes already say it.
-              val out =
-                if text.isEmpty then bytes else document.toBuilder.setText(text).build.toByteArray
-              FilledDocument(path, out, FillOutcome.Filled)
-            case SourceLookup.Missing         => FilledDocument(path, bytes, FillOutcome.Missing)
-            case SourceLookup.Refused(reason) =>
-              FilledDocument(path, bytes, FillOutcome.Refused(reason))
-          }
-    } yield filled
-
-  private val malformed: PartialFunction[Throwable, Throwable] = {
-    case failure: InvalidProtocolBufferException =>
-      ScipIndexException(ScipIndexError.Malformed(failure.getMessage))
-  }
-
-  private def fail[A](error: ScipIndexError): IO[A] = IO.raiseError(ScipIndexException(error))
+    ScipIndexMerge
+      .run(
+        NonEmptyList.one(
+          ScipIndexMerge.Input(
+            name = "index.scip",
+            open = Resource.pure(in),
+            place = metadata => sources(metadata).map(IndexPlacement("", _))
+          )
+        ),
+        out,
+        maxFrameBytes,
+        projectRoot = None,
+        checkout = _.head.texts
+      )
+      .map(_.summary)
 }
 
 /** Where [[ScipTextFill]] reads a document's text from.
@@ -231,6 +149,9 @@ enum FillOutcome {
   * `unindexed` counts the files appended because the index did not name them (ADR 0033);
   * `skipped` keeps the ones that were not, with why. `untracked` is what
   * [[SourceTexts.untracked]] said of the indexed files, sorted (ADR 0046).
+  *
+  * A document several indexes named ([[merged]]) counts once, as the one document it is
+  * written as.
   */
 final case class FillSummary(
     filled: Int,
@@ -239,13 +160,17 @@ final case class FillSummary(
     refused: Vector[(String, String)],
     unindexed: Int,
     skipped: Vector[(String, String)],
-    untracked: Option[Vector[String]] = None
+    untracked: Option[Vector[String]] = None,
+    /** Documents written as one because several indexes named their path (ADR 0049). */
+    merged: Int = 0
 ) {
 
   /** The documents the index itself had. */
   def documents: Int = filled + alreadyPresent + missing.size + refused.size
 
   def added: FillSummary = copy(unindexed = unindexed + 1)
+
+  def mergedOne: FillSummary = copy(merged = merged + 1)
 
   def skipped(path: String, reason: String): FillSummary =
     copy(skipped = skipped :+ (path -> reason))
@@ -264,15 +189,6 @@ object FillSummary {
 }
 
 private final case class FilledDocument(path: String, bytes: Array[Byte], outcome: FillOutcome)
-
-private enum FillState {
-  case Start
-
-  /** `indexed` is every path the index named so far: what [[SourceTexts.unindexed]] leaves
-    * out at the end.
-    */
-  case Filling(texts: SourceTexts[IO], summary: FillSummary, indexed: Set[String])
-}
 
 /** One top-level message of the index, still as bytes. */
 private enum RawFrame {

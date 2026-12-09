@@ -12,11 +12,11 @@ import horizon.db.*
 
 /** The table spec §4 names outright: "the job queue is a Postgres table consumed with
   * `SELECT … FOR UPDATE SKIP LOCKED`." [[claim]] is that statement; [[markReady]],
-  * [[markFailed]], [[release]], and [[reclaimStale]] are the transitions that keep jobs
+  * [[markFailed]], [[release]], [[defer]] and [[reclaimStale]] are the transitions that keep jobs
   * moving even across transient errors, graceful shutdowns, and worker crashes.
   *
   * Every transition a worker makes on its own job ([[updateProgress]], [[markReady]],
-  * [[markFailed]], [[release]]) applies only while that worker's claim still holds, and
+  * [[markFailed]], [[release]], [[defer]]) applies only while that worker's claim still holds, and
   * otherwise changes nothing. [[reclaimStale]] can requeue a job whose worker is alive but
   * stalled, and another worker can then claim it. When the first worker gets going again,
   * it must not finish, fail, release or heartbeat a job that is no longer its own.
@@ -86,6 +86,15 @@ final class IngestJobs private (session: Session[IO]) {
     */
   def release(job: ClaimedJob): IO[Unit] =
     session.execute(IngestJobsStatements.release)(job).void
+
+  /** Puts a claimed job back to be claimed again after `delay`, without consuming an
+    * attempt: it is waiting for another job, the ingest of its commit's release (ADR
+    * 0050), and has not failed at anything.
+    */
+  def defer(job: ClaimedJob, delay: FiniteDuration): IO[Unit] =
+    session
+      .execute(IngestJobsStatements.defer)((math.max(0.0, delay.toMillis.toDouble / 1000.0), job))
+      .void
 
   /** Reclaims `running` jobs whose `claimed_at` heartbeat is older than `leaseTimeout`
     * (e.g. after a worker OOM or SIGKILL). Jobs under `maxAttempts` return to `queued`;
@@ -187,6 +196,14 @@ private object IngestJobsStatements {
              SET status = 'queued', attempts = GREATEST(attempts - 1, 0),
                  claimed_by = NULL, claimed_at = NULL,
                  next_attempt_at = now(), updated_at = now()
+           WHERE $stillClaimed""".command
+
+  val defer: Command[(Double, ClaimedJob)] =
+    sql"""UPDATE ingest_job
+             SET status = 'queued', attempts = GREATEST(attempts - 1, 0),
+                 claimed_by = NULL, claimed_at = NULL,
+                 next_attempt_at = now() + make_interval(secs => $float8),
+                 updated_at = now()
            WHERE $stillClaimed""".command
 
   val reclaimStale: Command[(Int, Double)] =

@@ -254,6 +254,61 @@ The CLI uploads the index directly to object storage through a presigned URL, so
 bytes never go through the API. Uploading the same commit again replaces its snapshot
 cleanly, so a CI retry does no harm.
 
+A commit has one snapshot, so a repository with several indexers runs them all in the job
+that uploads and gives each index its own `--index`
+([ADR 0049](docs/adr/0049-one-snapshot-per-commit.md)):
+
+```sh
+horizon upload --index index.scip --index native/index.scip=native --wait
+```
+
+The CLI merges them into one index. An index made in a subdirectory (a Go module, one
+service of a monorepo) is rebased onto the repository's root, so its files get the paths
+the code host has them at. When the directory an index was made in is not on this
+machine, `--index <file>=<directory>` says where it was rooted. A file two indexes name,
+a source two builds of a library share, becomes one document with the symbols of both. If
+any index is missing or refused, nothing is uploaded. Two jobs that each upload one
+language replace each other's snapshot, and `--tool` is gone: upgrade the CLI with the
+server.
+
+#### One package under several names
+
+A library built for two Scala versions or two platforms publishes the same code as
+`foo_3`, `foo_2.13` and `foo_sjs1_3`, and a consumer's symbols carry the name of the jar
+it compiled against. Horizon joins those names when it is told they are one package
+([ADR 0051](docs/adr/0051-package-aliases.md)): references and implementations then cover
+every build, and go-to-definition from a build that is not indexed lands in the one that
+is, marked approximate.
+
+- A library indexed in several of its builds needs nothing: the sources they share show
+  the same definition under each package name, and the alias is inferred.
+- Otherwise the build says so in a `*.aliases.txt` file in the targetroot, beside its
+  `*dependencies.txt`, or in a file given as `--aliases <file>`. A line with two package
+  names is an alias (`maven/com.example/foo_3 maven/com.example/foo_2.13`).
+- A line with four fields is a copy: `maven/com.example/bundle 7.0.0
+  maven/com.example/greeter 1.2.0` says that the bundle at 7.0.0 carries the `greeter`
+  package at 1.2.0, unchanged. Go-to-definition from a consumer of the bundle then lands
+  exactly, on that version. Only the default branch's and a release's upload state
+  copies.
+
+#### A release without a second build
+
+A snapshot can be a branch's head and a tag's release at once
+([ADR 0050](docs/adr/0050-a-snapshot-can-be-a-head-and-a-release.md)), so tagging a commit
+`main` already indexed costs neither: the tag's upload replaces the contents and `main`
+keeps its head, in either order. When the index does not depend on the ref, the tag's job
+need not build at all. It asks Horizon to mark the commit's snapshot as the release, and
+uploads only if that is refused:
+
+```sh
+horizon indexed --ref refs/tags/v2.0.0 --release-version 2.0.0 || { scip-java index && horizon upload --index index.scip --ref refs/tags/v2.0.0; }
+```
+
+The mark is given when the snapshot provides every package of the release at its version:
+`--release-version` for a repository of one version, or `--packages <file>` with a
+package and its version on each line. The default branch's own job may ask too, after
+`horizon upload --wait`, naming the tag with `--ref`; no other branch's job may.
+
 #### From a sync repository
 
 Instead of a workflow in every repository, one repository per organization can index the
@@ -319,8 +374,8 @@ the repositories; Horizon learns their visibility, id and default branch from GH
 its reader App. To index a release, check out the tag and pass `--ref refs/tags/<tag>`.
 
 `horizon indexed` takes `horizon upload`'s options without `--index`, and exits 0 when
-Horizon has a ready snapshot of that repository, commit and tool, with that ref and kind:
-what the upload would make. Anything else, an error included, exits 1, so the job builds
+Horizon has a ready snapshot of that repository and commit, with that ref and kind: what
+the upload would make. Anything else, an error included, exits 1, so the job builds
 when in doubt. Re-indexing a commit that is already there (a new scip-java, a fixed build)
 is running the upload without the check. Use it for default branches and tags: a branch
 that is never uploaded again is retired after `HORIZON_GC_BRANCH_IDLE_RETENTION`, however
@@ -355,7 +410,13 @@ repository instead ([ADR 0037](docs/adr/0037-maven-artifacts-indexed-from-what-t
    ```
 
    An approval is for the artifact: every version in use now, and every version your code
-   moves to later. `revokeArtifactApproval` withdraws it, and `retryArtifactIndex` tries a
+   moves to later. It also covers the library's other builds
+   ([ADR 0052](docs/adr/0052-approving-an-artifact-approves-its-other-builds.md)):
+   approve `cats-core_3` and the indexer finds `cats-core_2.13`, `cats-core_sjs1_3` and
+   the rest in its Maven repositories, which are approved with it and indexed as one
+   package under several names, so references join across them. The panel shows a
+   library as one line with its builds under it, and a build approved that way can be
+   revoked on its own. `revokeArtifactApproval` withdraws it, and `retryArtifactIndex` tries a
    version that failed again. The list covers every repository, private ones included, so
    an admin sees which libraries each uses.
 3. **Run an indexer** wherever there is a JDK, a scip-java with `index-artifact` (our fork;
@@ -619,7 +680,8 @@ podman run --rm --env-file horizon.env horizon token issue --name ci --repo org/
 | `HORIZON_GHE_SYNC_APP_ID`, `HORIZON_GHE_SYNC_APP_PRIVATE_KEY`, `HORIZON_GHE_READER_APP_ID`, `HORIZON_GHE_READER_APP_PRIVATE_KEY` | `api` | unset: no [sync repositories](#sync-repositories). Each of Horizon's two GHE Apps' numeric id, and the PEM private key GHE issued for it; all four or none |
 | `HORIZON_WORKER_ID`, `HORIZON_WORKER_LEASE_TIMEOUT`, `HORIZON_WORKER_MAINTENANCE_INTERVAL` | `worker` | `15m`, `5m` |
 | `HORIZON_WORKER_MAX_ATTEMPTS`, `HORIZON_WORKER_MIN_POLL_INTERVAL`, `HORIZON_WORKER_MAX_POLL_INTERVAL` | `worker` | `5`, `2s`, `30s` |
-| `HORIZON_GC_DEFAULT_BRANCH_RETAIN`, `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `3`, `1h` |
+| `HORIZON_GC_DEFAULT_BRANCH_RETAIN` | `worker` | `3` |
+| `HORIZON_GC_RELEASE_GRACE_PERIOD` | `worker` | `14d`. How long a release is kept at a time. When that time has passed, it is kept another period if a branch head uses a package it would be read for, and dropped otherwise ([ADR 0050](docs/adr/0050-a-snapshot-can-be-a-head-and-a-release.md)) |
 | `HORIZON_GC_FAILED_RETENTION`, `HORIZON_GC_SESSION_EXPIRED_RETENTION` | `worker` | `24h`, `7d` |
 | `HORIZON_GC_BRANCH_IDLE_RETENTION` | `worker` | `30d`. How long a branch's or pull request's latest snapshot is kept with nothing newer on its ref. Never applies to the default branch, a release, or a ref GHE protects |
 | `HORIZON_GC_SOURCE_TEXT_GRACE_PERIOD` | `worker` | `24h`. How long a stored file text no snapshot uses any more is kept before it is deleted. Texts are stored once per repository and content ([ADR 0033](docs/adr/0033-every-tracked-file-stored-once-per-content.md)) |

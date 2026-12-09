@@ -381,7 +381,7 @@ private object ScipWire {
     * the fork *removes* them this stops compiling, which is the right way to find out.
     */
   @nowarn("msg=deprecated")
-  private def range(o: wire.Occurrence): Either[String, Option[ScipRange]] =
+  def range(o: wire.Occurrence): Either[String, Option[ScipRange]] =
     if o.hasSingleLineRange then Right(Some(singleLine(o.getSingleLineRange)))
     else if o.hasMultiLineRange then Right(Some(multiLine(o.getMultiLineRange)))
     else packed(o.getRangeList)

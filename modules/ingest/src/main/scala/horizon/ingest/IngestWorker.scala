@@ -34,6 +34,11 @@ object IngestWorker {
   val DefaultRetryBaseDelay: FiniteDuration = 5.seconds
   val DefaultRetryMaxDelay: FiniteDuration  = 5.minutes
 
+  /** How long a job that waits for its commit's release to be ingested (ADR 0050) stays out
+    * of the queue before it asks again. Short next to an ingest, long next to a claim.
+    */
+  val DefaultDeferDelay: FiniteDuration = 10.seconds
+
   /** `instance`, not `apply`: this is the implementation a binary's `worker` role
     * constructs once at startup (spec §4).
     *
@@ -54,7 +59,8 @@ object IngestWorker {
       retryMaxDelay: FiniteDuration = DefaultRetryMaxDelay,
       context: LogContext = LogContext.detached,
       tracer: Tracer[IO] = Tracer.noop[IO],
-      metrics: JobMetrics = JobMetrics.noop
+      metrics: JobMetrics = JobMetrics.noop,
+      deferDelay: FiniteDuration = DefaultDeferDelay
   ): IngestWorker[IO] =
     new Instance(
       sessions,
@@ -65,7 +71,8 @@ object IngestWorker {
       retryMaxDelay,
       context,
       tracer,
-      metrics
+      metrics,
+      deferDelay
     )
 
   /** Distinguishes permanent failures (no retry can fix bad bytes or a missing upload)
@@ -75,20 +82,8 @@ object IngestWorker {
     causes(error).exists {
       case _: ScipIndexException                              => true
       case ObjectStoreException(ObjectStoreError.NotFound(_)) => true
-      case _: ToolMismatch                                    => true
       case _                                                  => false
     }
-
-  /** The index was made by another tool than its upload declared. The snapshot would be
-    * named by the index's tool and the upload by the declared one, and everything that
-    * pairs them by name would miss: `isIndexed` would never find the snapshot, and
-    * `SnapshotGc` would take the running job for an abandoned one. `horizon upload`
-    * declares what the index names; this is for an upload that bypassed it.
-    */
-  final case class ToolMismatch(declared: String, indexed: String)
-      extends RuntimeException(
-        s"the upload declared tool $declared, but the index was made by $indexed"
-      )
 
   /** `error` and its causes, outermost first. Looked through because the index is read via
     * fs2's `toInputStream`, which wraps a failure of the object-store stream (a missing
@@ -129,7 +124,8 @@ object IngestWorker {
       retryMaxDelay: FiniteDuration,
       context: LogContext,
       tracer: Tracer[IO],
-      metrics: JobMetrics
+      metrics: JobMetrics,
+      deferDelay: FiniteDuration
   ) extends IngestWorker[IO] {
 
     private val ingest = SnapshotIngest.instance(sessions, objects)
@@ -169,7 +165,8 @@ object IngestWorker {
 
     /** Runs the job and always lands it in `ready`, `queued`, or `failed` — including on
       * fiber cancellation (e.g. graceful `SIGTERM`), which releases the job back to
-      * `queued` without burning an attempt — then reports how it landed.
+      * `queued` without burning an attempt, as does waiting for the commit's release to be
+      * ingested by another job (ADR 0050) — then reports how it landed.
       */
     private def process(claimed: ClaimedJob, span: Span[IO], poll: Poll[IO]): IO[Unit] =
       for {
@@ -206,7 +203,9 @@ object IngestWorker {
       outcome match {
         case Outcome.Succeeded(summary)             => summary.map(JobOutcome.Ready(_))
         case Outcome.Errored(_: ClaimLostException) => IO.pure(JobOutcome.ClaimLost)
-        case Outcome.Errored(err)                   =>
+        // Not a failure: the commit's release is another job's to finish first.
+        case Outcome.Errored(_: ReleaseBeingWritten) => defer(claimed).as(JobOutcome.Deferred)
+        case Outcome.Errored(err)                    =>
           val permanent = isPermanentFailure(err)
           span.recordException(err) *>
             span.setStatus(StatusCode.Error, describe(err)) *>
@@ -260,7 +259,12 @@ object IngestWorker {
             else if permanent then "failed permanently"
             else "failed, attempts exhausted"
           log.warn(s"$subject $next $after: $error")
-        case JobOutcome.Released  => log.info(s"$subject released back to the queue $after")
+        case JobOutcome.Released => log.info(s"$subject released back to the queue $after")
+        case JobOutcome.Deferred =>
+          log.info(
+            s"$subject put back $after for ${deferDelay.toSeconds} s: its commit's release is " +
+              "still being ingested"
+          )
         case JobOutcome.ClaimLost => log.warn(s"$subject claim lost to another worker $after")
       }
     }
@@ -299,10 +303,9 @@ object IngestWorker {
         for {
           listed    <- dependencies
           untracked <- untracked
+          tools     <- IndexUploads.instance(sessions, objects).tools(claimed.uploadId)
+          aliases   <- IndexUploads.instance(sessions, objects).aliases(claimed.uploadId)
           source    <- ScipIndexReader.open(in)
-          _         <- IO.raiseWhen(source.metadata.tool.name != upload.toolName)(
-                 ToolMismatch(upload.toolName, source.metadata.tool.name)
-               )
           request    =
             SnapshotRequest(
               upload.repo,
@@ -312,7 +315,9 @@ object IngestWorker {
               source.metadata,
               upload.fromProtectedRef,
               listed,
-              untracked
+              untracked,
+              tools,
+              aliases
             )
           summary <- ingest.run(
                        request,
@@ -336,7 +341,7 @@ object IngestWorker {
             claimed,
             summary.snapshotId,
             summary.documents,
-            Option.when(summary.kept)(IngestSummary.KeptNote)
+            summary.note
           )
       )
 
@@ -346,6 +351,9 @@ object IngestWorker {
         IngestJobs.sql(session).markFailed(claimed, error, maxAttempts, delay, permanent)
       )
     }
+
+    private def defer(claimed: ClaimedJob): IO[Unit] =
+      sessions.use(session => IngestJobs.sql(session).defer(claimed, deferDelay))
 
     private def release(claimed: ClaimedJob): IO[Unit] =
       sessions.use(session => IngestJobs.sql(session).release(claimed))

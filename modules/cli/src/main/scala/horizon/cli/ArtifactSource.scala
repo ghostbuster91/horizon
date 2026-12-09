@@ -4,7 +4,7 @@ import scala.jdk.CollectionConverters.*
 
 import cats.effect.IO
 import coursierapi.error.CoursierError
-import coursierapi.{Dependency, Fetch, MavenRepository}
+import coursierapi.{Complete, Dependency, Fetch, MavenRepository}
 import fs2.io.file.Path
 
 /** One version of a library, as a Maven repository names it. */
@@ -38,6 +38,13 @@ enum FetchFailure {
 /** Where an artifact indexer gets what it indexes (ADR 0037). */
 trait ArtifactSource[F[_]] {
   def fetch(coordinates: MavenCoordinates): F[Either[FetchFailure, FetchedArtifact]]
+
+  /** The artifact ids of `groupId` that start with `prefix`, as the repositories list
+    * them (ADR 0052): how the builds of one library are found, asked by the name they
+    * share and without any build's own suffix. Empty for a group nothing publishes, and
+    * for a repository that lists nothing.
+    */
+  def artifactIds(groupId: String, prefix: String): F[List[String]]
 }
 
 object ArtifactSource {
@@ -57,6 +64,21 @@ object ArtifactSource {
 
       private def fetcher: Fetch =
         Fetch.create().withRepositories(repositories.map(MavenRepository.of)*)
+
+      /** Coursier's completion, which reads the group's directory listing. It answers with
+        * what may complete the input, and the artifact ids are the whole names.
+        */
+      def artifactIds(groupId: String, prefix: String): IO[List[String]] =
+        IO.blocking(
+          Complete
+            .create()
+            .withRepositories(repositories.map(MavenRepository.of)*)
+            .withInput(s"$groupId:$prefix")
+            .complete()
+            .getCompletions
+            .asScala
+            .toList
+        ).map(_.filter(_.startsWith(prefix)).distinct.sorted)
 
       def fetch(coordinates: MavenCoordinates): IO[Either[FetchFailure, FetchedArtifact]] = {
         val dependency =

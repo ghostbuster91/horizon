@@ -93,7 +93,7 @@ object S3ObjectStoreSuite extends IOSuite {
   }
 
   test("a re-upload replaces what was there (spec §4 idempotence)") { stored =>
-    // Ingest is idempotent on (repo, commit_sha, tool_name), so a CI retry writes the same
+    // Ingest is idempotent on (repo, commit_sha), so a CI retry writes the same
     // keys again. If a store appended or refused, a retried job would corrupt a snapshot.
     val key = ObjectKeys.occurrenceBlob(3L, "src/Retried.java")
     for {

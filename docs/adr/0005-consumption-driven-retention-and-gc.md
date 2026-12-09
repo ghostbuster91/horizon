@@ -1,6 +1,6 @@
 # 0005: Retention policy and consumption-driven release GC (`SnapshotGc`)
 
-- **Status**: Accepted
+- **Status**: Accepted (which consumers its views count, which release is kept for a package and for how long, by [0050](0050-a-snapshot-can-be-a-head-and-a-release.md); consumption read through package aliases by [0051](0051-package-aliases.md))
 
 ## Context
 

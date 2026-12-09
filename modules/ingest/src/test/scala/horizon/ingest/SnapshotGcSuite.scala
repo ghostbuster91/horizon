@@ -2,6 +2,7 @@ package horizon.ingest
 
 import scala.concurrent.duration.*
 
+import cats.effect.IO
 import cats.syntax.all.*
 import scodec.bits.ByteVector
 import skunk.codec.all.*
@@ -177,7 +178,7 @@ object SnapshotGcSuite extends SimpleIOSuite {
     )
   }
 
-  test("release GC drops only unconsumed releases past the grace period") {
+  test("release GC drops only unconsumed releases whose date has passed") {
     val symV1 = "scip-java maven maven/com.acme/lib 1.0.0 com/acme/Lib#"
     val symV2 = "scip-java maven maven/com.acme/lib 2.0.0 com/acme/Lib#"
     val symV3 = "scip-java maven maven/com.acme/lib 3.0.0 com/acme/Lib#"
@@ -249,28 +250,36 @@ object SnapshotGcSuite extends SimpleIOSuite {
              ),
              consumerDoc
            )
-      // Backdate v1 and v2 past the grace period; leave v3 fresh inside the grace period.
+      // v1's and v2's dates have passed; v3 has none yet, being new to the collector.
       _ <- Sessions.single(harness.database.config).use { session =>
              List(v1, v2).traverse_ { id =>
                session.execute(
                  sql"""UPDATE snapshot
-                          SET indexed_at = now() - interval '2 hours'
+                          SET kept_until = now() - interval '2 hours'
                         WHERE id = ${Codecs.snapshotId}""".command
                )(id)
              }
            }
       report <- Sessions.pooled(harness.database.config).use { sessions =>
                   SnapshotGc
-                    .instance(sessions, harness.objects, GcPolicy(releaseGracePeriod = 1.hour))
+                    .instance(sessions, harness.objects, GcPolicy(releaseGracePeriod = 14.days))
                     .runOnce
                 }
       remainingReleases <- harness.query(
                              sql"SELECT id FROM snapshot WHERE kind = 'release' ORDER BY id"
                                .query(Codecs.snapshotId)
                            )
+      // Both survivors are kept one period from this pass: v1 again, v3 for the first time.
+      leased <- harness.one(
+                  sql"""SELECT count(*) FROM snapshot
+                         WHERE kind = 'release'
+                           AND kept_until BETWEEN now() + interval '13 days'
+                                              AND now() + interval '15 days'""".query(int8)
+                )
       keys <- harness.objects.keys
     } yield expect.all(
       report.releaseDropped == 1,
+      leased == 2L,
       // Since ADR 0038 a release keeps its occurrence blob, while its text is its
       // repository's (ADR 0033).
       report.blobsDeleted == 1,
@@ -278,6 +287,82 @@ object SnapshotGcSuite extends SimpleIOSuite {
       // v2's text is used by nothing now, but was claimed within the grace period.
       report.sourceTextsDeleted == 0,
       keys.count(_.startsWith(ObjectKeys.Repos)) == 3
+    )
+  }
+
+  test("a release nobody consumes yet is kept until its date, and asked about only then") {
+    // ADR 0050 decision 7: a version is published before it is used.
+    val docs = Vector(
+      ScipDocument(
+        relativePath = "src/Lib.java",
+        language = Some("java"),
+        occurrences = Vector(
+          ScipOccurrence(
+            ScipRange(0, 0, 0, 3),
+            "scip-java maven maven/com.acme/fresh 1.0.0 com/acme/Lib#",
+            ScipOccurrence.DefinitionRole,
+            None
+          )
+        ),
+        symbols = Vector.empty,
+        text = None
+      )
+    )
+    def pass(harness: IngestHarness): IO[GcReport] =
+      Sessions.pooled(harness.database.config).use { sessions =>
+        SnapshotGc
+          .instance(sessions, harness.objects, GcPolicy(releaseGracePeriod = 14.days))
+          .runOnce
+      }
+    for {
+      harness <- IngestHarness.create("gc_release_lease")
+      _       <-
+        harness.ingest(
+          IngestHarness.request(name = "fresh", kind = SnapshotKind.Release, ref = "refs/tags/v1"),
+          docs
+        )
+      first  <- pass(harness)
+      second <- pass(harness)
+      _      <- harness.query(
+             sql"UPDATE snapshot SET kept_until = now() - interval '1 minute' RETURNING id"
+               .query(int8)
+           )
+      third     <- pass(harness)
+      remaining <- harness.count("snapshot")
+    } yield expect.all(
+      first.releaseDropped == 0,
+      second.releaseDropped == 0,
+      third.releaseDropped == 1,
+      remaining == 0L
+    )
+  }
+
+  test("an idle head that carries a release stays, as that release") {
+    for {
+      harness <- IngestHarness.create("gc_idle_marked")
+      head    <-
+        harness
+          .ingest(IngestHarness.request(commitSha = "1" * 40, ref = "refs/heads/1.x"), sampleDocs)
+          .map(_.snapshotId)
+      _ <- harness.query(
+             sql"""UPDATE snapshot
+                      SET release_ref = 'refs/tags/v1.9', indexed_at = now() - interval '90 days'
+                  RETURNING id""".query(int8)
+           )
+      report <- Sessions.pooled(harness.database.config).use { sessions =>
+                  SnapshotGc
+                    .instance(sessions, harness.objects, GcPolicy(branchIdleRetention = 30.days))
+                    .runOnce
+                }
+      rows <- harness.query(
+                sql"SELECT id, ref, kind, release_ref, status, kept_until IS NOT NULL FROM snapshot"
+                  .query(Codecs.snapshotId *: text *: text *: text.opt *: text *: bool)
+              )
+    } yield expect.all(
+      report.idleRetired == 1,
+      report.branchHeadDropped == 0,
+      // A release from this pass on, with its first date from this pass too.
+      rows == List((head, "refs/tags/v1.9", "release", None, "ready", true))
     )
   }
 
@@ -305,7 +390,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                            activeSha,
                            activeReq.ref,
                            activeReq.kind,
-                           activeReq.metadata.tool.name,
                            payload.size,
                            15.minutes
                          )
@@ -455,7 +539,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                               "1" * 40,
                               "refs/heads/main",
                               SnapshotKind.BranchHead,
-                              "scip-java",
                               payload.size,
                               15.minutes
                             )
@@ -464,7 +547,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                              "2" * 40,
                              "refs/heads/main",
                              SnapshotKind.BranchHead,
-                             "scip-java",
                              payload.size,
                              15.minutes
                            )
@@ -473,7 +555,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                                 "3" * 40,
                                 "refs/heads/main",
                                 SnapshotKind.BranchHead,
-                                "scip-java",
                                 payload.size,
                                 15.minutes
                               )
@@ -546,7 +627,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                    sha.toString * 40,
                    "refs/heads/main",
                    SnapshotKind.BranchHead,
-                   "scip-java",
                    10,
                    15.minutes,
                    dependencies = list
@@ -591,7 +671,6 @@ object SnapshotGcSuite extends SimpleIOSuite {
                    sha.toString * 40,
                    "refs/heads/main",
                    SnapshotKind.BranchHead,
-                   "scip-java",
                    10,
                    15.minutes,
                    untrackedPaths = Some(Vector("target/Gen.java"))

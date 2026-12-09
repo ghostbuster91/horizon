@@ -72,10 +72,14 @@ tr.pending { opacity: 0.55; }
 .library { font-family: ui-monospace, monospace; }
 .library .group { color: var(--muted); }
 .library .artifact { font-weight: 600; }
-.library .approved {
-  margin-left: 0.5rem; font-family: system-ui, sans-serif; font-size: 0.8em;
-  color: var(--good);
-}
+
+/* A library's builds, one under another, each with its own versions. */
+.builds { display: flex; flex-direction: column; gap: 0.35rem; }
+.build { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.build .suffix { font-family: ui-monospace, monospace; color: var(--muted); }
+.build .approved { font-size: 0.8em; color: var(--good); }
+.approved-builds { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; }
+.approved-builds .build { gap: 0.15rem; }
 
 /* A wrapper inside the cell: a flex `td` leaves the table and loses its row's borders. */
 .versions { display: flex; flex-wrap: wrap; gap: 0.35rem; }

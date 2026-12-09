@@ -30,7 +30,7 @@ final class Api private (hashes: Map[String, String]) {
 
   def unindexed(query: String): IO[Either[String, List[Library]]] =
     send(
-      AdminQueries.UnindexedArtifacts,
+      AdminQueries.UnindexedLibraries,
       Json.obj(
         "query" -> Option(query.trim).filter(_.nonEmpty).asJson,
         "first" -> Panel.First.asJson
@@ -38,7 +38,7 @@ final class Api private (hashes: Map[String, String]) {
     ).map(_.flatMap(field[List[Library]](_, "unindexedArtifacts")))
 
   def approvals: IO[Either[String, List[Approval]]] =
-    send(AdminQueries.ApprovedArtifacts, Json.obj()).map(
+    send(AdminQueries.ApprovedLibraries, Json.obj()).map(
       _.flatMap(field[List[Approval]](_, "approvedArtifacts"))
     )
 

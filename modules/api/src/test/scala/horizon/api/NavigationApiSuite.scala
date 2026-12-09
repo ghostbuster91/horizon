@@ -720,8 +720,7 @@ object NavigationApiSuite extends SimpleIOSuite {
         golang,
         commitSha = Rows.sha(1901),
         kind = "release",
-        ref = "refs/tags/go1.22",
-        toolName = "scip-go"
+        ref = "refs/tags/go1.22"
       )
       rows.definition(
         rows.symbol(buffer, golang),

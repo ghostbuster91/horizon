@@ -80,7 +80,19 @@ snapshots in status `ready`.
 ### Two keys per symbol
 
 - **`symbol_hash`** — hash of the full symbol string, version included. Exact identity.
-- **`symbol_key`** — hash of `(package_name, descriptors)` with the version **dropped**.
+- **`symbol_key`** — hash of `(scheme, package_name, descriptors)` with the version
+  **dropped**. The scheme is in it (ADR 0048): it is the one thing in a symbol string that
+  says which language's indexer wrote it, so a schema's shape and the class generated for
+  it, naturally the same descriptors in the same package, are two keys. Two indexers
+  whose symbols should aggregate write one scheme, as scip-java does for Java, Scala and
+  Kotlin.
+
+A third digest is not a key anything is looked up by. **`name_key`** is the hash of
+`(scheme, descriptors)` with no package in it: what a symbol is called inside its package.
+A package can go by several names (ADR 0051), and two `symbol` rows of one `name_key`
+whose packages are aliased are one symbol, which the `symbol_twin` view says by a join.
+So following a symbol to its other names is SQL, and the hierarchy walk below stays one
+recursive statement with the names inside it.
 
 These are not primary-and-fallback. They serve **two different query directions**, and
 conflating them is the mistake this section exists to prevent.
@@ -106,6 +118,15 @@ and `jdk 25`.
 So the stripped key is the right key for `Symbol.references` and the wrong key for
 `Symbol.definition`.
 
+**A package can have several names** (ADR 0051). A library's builds for two Scala
+versions or two platforms (`foo_3`, `foo_2.13`, `foo_sjs1_3`), and a registry's bundle
+that carries a namespace's shapes, are the same code under package names a consumer's
+symbols keep apart. A snapshot holds **aliases**, pairs of package names its upload stated
+or its documents showed, and a repository states **copies**, an alias with both versions
+("this package at this version carries that one at that version"). A symbol's names are
+its own package and the packages aliased to it; the same scheme and descriptors under each
+are computed when a query runs. Nothing stored is keyed by an alias.
+
 ### Resolution: "where is this defined?"
 
 For a symbol referenced in snapshot `T`:
@@ -117,11 +138,17 @@ For a symbol referenced in snapshot `T`:
    repositories are the common case (§7), so this branch is hot, not exceptional.
 3. **Exact match on `symbol_hash`**, across release snapshots and default-branch heads
    alike. This is the hot path and the expected outcome: one hash lookup, no ranking.
-   A hit here is **precise** — right overload, right signature, by construction.
+   A hit here is **precise** — right overload, right signature, by construction. A
+   snapshot is a release when its `kind` is `release` or it carries a `release_ref`
+   (ADR 0050); a default branch's head is taken first, then the release indexed last.
+   Missing that, the same lookup **under each package and version the symbol's own is
+   stated to carry** (a copy, ADR 0051), which is exact too.
 4. **Fall back to `symbol_key`** only when step 3 misses — the release predates our
-   rollout, or the provider was onboarded later. Rank: highest version ≤ the requested
-   one → else newest. Mark the result **approximate**: it may carry a drifted signature
-   or a renumbered overload, and the API says so rather than passing it off as exact.
+   rollout, or the provider was onboarded later — under the symbol's own package **and
+   every package aliased to it** (ADR 0051). Rank: highest version ≤ the requested
+   one → else newest; among equal versions the symbol's own package first. Mark the
+   result **approximate**: it may carry a drifted signature or a renumbered overload, or
+   be another build, and the API says so rather than passing it off as exact.
 5. **Filter by the viewer's ACL** (§5).
 
 Nothing survives ⇒ `definition: null`. Note that this is indistinguishable, from the
@@ -198,19 +225,25 @@ executable. Where the two differ the migration says why in a comment.
 repo(id, ghe_org, ghe_name, default_branch, visibility,
      UNIQUE(ghe_org, ghe_name))
 
-snapshot(id, repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root,
-         status, sentinel_ratio, indexed_at, from_protected_ref,
-         UNIQUE(repo_id, commit_sha, tool_name))
+snapshot(id, repo_id, commit_sha, ref, kind, release_ref, project_root,
+         status, sentinel_ratio, indexed_at, from_protected_ref, kept_until,
+         UNIQUE(repo_id, commit_sha))
     -- kind:   branch_head | release
     -- status: pending | ingesting | ready | superseded | failed
     -- from_protected_ref: GHE's word for the upload; decides what may replace it (ADR 0026)
+    -- release_ref: the tag a branch head is also the release of (ADR 0050)
+    -- kept_until: a release is kept one period at a time, and asked about when it passes
+snapshot_tool(snapshot_id, name, version)
+    -- what indexed it, one row per index its upload merged; describes, never keys (ADR 0049)
+snapshot_package_alias(snapshot_id, name_a, name_b, inferred)   -- ADR 0051
+package_copy(repo_id, name_a, version_a, name_b, version_b)     -- kept for the repository
 
 document(id, snapshot_id, relative_path, language, git_blob_sha, line_count,
          occurrence_blob_uri, tracked, UNIQUE(snapshot_id, relative_path))
     -- tracked: git tracks the file at the commit; false for a generated source,
     --          null when the upload did not say (ADR 0046)
 
-symbol(id, symbol_hash UNIQUE, symbol_text, symbol_key,
+symbol(id, symbol_hash UNIQUE, symbol_text, symbol_key, name_key,
        pkg_name, pkg_version, descriptors,
        display_name, kind_num, is_sentinel_package)
 
@@ -228,6 +261,8 @@ package_consumed_by(package_id, snapshot_id)
 snapshot_dependency(snapshot_id, package_id, scope)  -- the build's resolved dependencies (ADR 0036)
 index_upload_dependency(upload_id, name, version, scope)  -- staged until the worker records it
 index_upload.untracked_paths text[]  -- staged likewise, for document.tracked (ADR 0046)
+index_upload_tool(upload_id, name, version)                     -- staged likewise (ADR 0049)
+index_upload_alias(upload_id, name_a, version_a, name_b, version_b)  -- and these (ADR 0051)
 
 snapshot_warning(id, snapshot_id, kind, detail)
 rejected_range(id, snapshot_id, document_id, occurrence_index, symbol_text, enclosing,
@@ -245,9 +280,10 @@ Notes on the sketch:
 - `sentinel_ratio` on `snapshot` is the fraction of the snapshot's own definitions
   carrying the `. .` package. It classifies a snapshot as leaf versus publishing (§7);
   it is not a health alarm.
-- `kind` distinguishes the two storage profiles below. A `release` snapshot populates
-  `symbol`, `definition`, and `package_provided_by` **only** — no `symbol_document`
-  postings, no occurrence blobs.
+- `kind` distinguishes the two retention profiles below. Both store the same data
+  (ADR 0038, 0050), `package_consumed_by` included; the views that read consumption count
+  the consumers that are heads. A branch head with a `release_ref` is both: when it stops
+  being a head it stays `ready` and becomes that release.
 - `package_consumed_by` is what a snapshot's *code references*; `snapshot_dependency`
   is what its *build resolved*, transitive and runtime-only dependencies included, as
   `horizon upload` sends it (ADR 0036). Only the second answers "who uses library X at
@@ -258,8 +294,8 @@ Notes on the sketch:
   blend together.
 
 Indexes that matter: `symbol_document(symbol_key, repo_id)`,
-`symbol_document(document_id)`, `definition(symbol_id)`, `symbol(symbol_key)`, and a
-trigram GIN on `symbol.display_name`.
+`symbol_document(document_id)`, `definition(symbol_id)`, `symbol(symbol_key)`,
+`symbol(name_key, pkg_name)`, and a trigram GIN on `symbol.display_name`.
 
 Partition `symbol_document` by `repo_id` hash, so snapshot GC is a partition-local
 delete rather than a table-wide vacuum storm.
@@ -369,10 +405,15 @@ with `SELECT … FOR UPDATE SKIP LOCKED`. No Kafka until that demonstrably hurts
    schema, no long-running transaction, no half-visible snapshot.
 4. Marks the previous snapshot for that branch `superseded`; GC runs per the retention
    rule.
-5. **Idempotent on `(repo, commit_sha, tool_name)`** — a re-upload replaces cleanly,
-   which matters because CI retries. Two uploads do not replace (ADR 0026): a branch's,
-   of a commit whose snapshot came from a protected ref, and a pull request's, of a commit
-   another ref indexed. The snapshot stands, and the upload's job ends `ready` on it.
+5. **Idempotent on `(repo, commit_sha)`** — a commit has one snapshot, whatever indexed
+   it (ADR 0049: `horizon upload` merges a job's indexes into one), and a re-upload
+   replaces cleanly, which matters because CI retries. Two uploads do not replace
+   (ADR 0026): a branch's, of a commit whose snapshot came from a protected ref, and a
+   pull request's, of a commit another ref indexed. The snapshot stands, and the upload's
+   job ends `ready` on it. Where a release is involved, replacing keeps both (ADR 0050):
+   a tag's upload at a commit a branch indexed replaces the contents and keeps the
+   branch's head, and a branch's upload at a release's commit takes the head and leaves
+   the contents.
 
 Each document's text is stored as its own object, and `git_blob_sha`/`line_count` are
 computed from it. A document that arrives without text — the CLI could not find the
@@ -548,7 +589,8 @@ type Repository {
 
 type Snapshot {
   commitSha: String!   kind: SnapshotKind!   ref: String!
-  indexedAt: DateTime!   tool: ToolInfo!
+  releaseRef: String     # the tag a BRANCH_HEAD is also the release of (ADR 0050)
+  indexedAt: DateTime!   tools: [ToolInfo!]!   # for display; nothing is looked up by one
   tree(path: String): [TreeEntry!]!
   # several `tree`s in one statement, "" for the root, in the order asked (≤ 64): every
   # directory above a file, for an editor showing it in the repository's tree
@@ -645,11 +687,14 @@ because we have no highlighting data at all and never will from this indexer
 ```graphql
 mutation createIndexUpload(
   input: { repo: RepoInput!, commitSha: String!, ref: String!,
-           kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives the storage profile (§3)
-           sizeBytes: Int!, toolName: String!,
+           kind: SnapshotKind!,   # BRANCH_HEAD | RELEASE — drives retention (§3)
+           sizeBytes: Int!,
+           tools: [ToolInput!],    # what made each merged index: { name, version } (ADR 0049)
            gheToken: String,       # upload tokens only: GHE says the visibility (ADR 0018)
            dependencies: [PackageInput!],   # the build's resolved list (ADR 0036)
-           untrackedPaths: [String!] }      # indexed files git does not track (ADR 0046)
+           untrackedPaths: [String!],       # indexed files git does not track (ADR 0046)
+           packageAliases: [PackageAliasInput!] }  # { name, alias, version, aliasVersion }
+                                                   # names that are one package (ADR 0051)
 ): IndexUpload!                    # → { uploadId, presignedPutUrl, expiresAt }
 
 mutation finalizeIndexUpload(uploadId: ID!): IngestJob!
@@ -658,13 +703,23 @@ query ingestJob(id: ID!): IngestJob   # queued | running | ready | failed, + pro
                                       # `snapshot` is null for a CI bearer (ADR 0020)
 
 query isIndexed(                      # would this upload find its snapshot there? (ADR 0030)
-  input: { repo: { owner, name }, commitSha, ref, kind, toolName, gheToken }
+  input: { repo: { owner, name }, commitSha, ref, kind, gheToken }
 ): Boolean!                           # authorized as createIndexUpload; ready snapshot of
-                                      # that repo, commit and tool, with that ref and kind
+                                      # that repo and commit, with that ref and kind, or
+                                      # a head that carries that tag's release
+
+mutation markRelease(                 # the commit's branch snapshot is this tag's release,
+  input: { repo: { owner, name }, commitSha, ref,     # with no index built (ADR 0050)
+           packages: [{ name, version }], version, gheToken }
+): Boolean!                           # a tag's job, or the default branch's for its own
+                                      # head; true when the snapshot provides what the
+                                      # release publishes, and now carries the tag
 ```
 
-CLI: `horizon upload --index index.scip --commit $SHA`, and `horizon indexed` with the same
-options, less the index, to skip the build when the commit is already indexed. The hundreds-of-megabyte index
+CLI: `horizon upload --index index.scip --commit $SHA` (`--index` once per indexer, merged
+into one), and `horizon indexed` with the same options, less the index, to skip the build
+when the commit is already indexed; with `--packages` or `--release-version` it asks for
+the release mark instead. The hundreds-of-megabyte index
 goes straight to object storage over the presigned URL; GraphQL only performs the
 handshake. Job status is polled, not subscribed.
 
@@ -676,7 +731,7 @@ mutation claimArtifactIndex: ArtifactIndexClaim   # the oldest job, held for 30 
                                                   # → { claimId, groupId, artifactId, version, attempt }
 mutation createArtifactIndexUpload(
   input: { claimId: String!, commitSha: String!,  # the SHA-1 of the jar that was indexed
-           sizeBytes: Int!, toolName: String! }
+           sizeBytes: Int! }
 ): IndexUpload!                 # the repository, ref and kind come from the claim
 mutation finalizeArtifactIndexUpload(claimId: String!): ArtifactIndexUploaded!
 mutation failArtifactIndex(
@@ -763,7 +818,9 @@ Two requirements survive this, and the first becomes *more* important rather tha
 Maven artifact, what it published is enough: its sources jar compiled against its
 dependencies, or for Scala 3 the TASTy in its binary jar. An admin (a GHE login in
 `HORIZON_ADMIN_LOGINS`) sees the queue across all repositories as `unindexedArtifacts` and
-approves artifacts, each approval covering every version in use now and later.
+approves artifacts, each approval covering every version in use now and later, and the
+library's other builds for other Scala versions and platforms, which the indexer finds in
+its repositories and whose uploads state them as one package (ADR 0052).
 `horizon indexer`, a third role that holds a token and nothing else of Horizon's, claims
 each version, fetches it from the Maven repositories it was given (Maven Central unless
 told otherwise, since what it fetches becomes readable by every signed-in person), indexes

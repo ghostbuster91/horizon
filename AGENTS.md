@@ -140,7 +140,12 @@ scip  →  scipIndex  →  occurrenceBlob
   database or protobuf runtime. `ScipSymbol.Global.isRepoScoped` (the `. .` sentinel, or
   scip-go's real name with version `.`, ADR 0044) is what decides whether a symbol's
   exact hash needs its repository: ask it, not `isSentinelPackage`, before hashing a
-  symbol for a lookup by its string.
+  symbol for a lookup by its string. The scheme is part of `symbol_key` (ADR 0048), so a
+  schema's shape and the class generated for it are two keys, and the key is computed
+  here and nowhere else, migrations included. `SymbolKeys.keyUnder` and
+  `ScipSymbol.Global.under` are a symbol under another name of its package (ADR 0051),
+  and `SymbolKeys.nameKey` is the scheme and descriptors alone (`symbol.name_key`): what
+  lets SQL find that other name by a join, never a key to look a symbol up by.
 - **`telemetry`** — what the `api`, `worker` and `indexer` roles log and trace with (ADR
   0032, 0040). `LogContext` is a fiber's log fields (an `IOLocal`, plus the current span's ids), and `Log` copies them
   into SLF4J's MDC for the one call that writes a line: never set the MDC any other way,
@@ -161,7 +166,12 @@ scip  →  scipIndex  →  occurrenceBlob
   `position_encoding` names (scip-go's are bytes of UTF-8; `Utf16Columns`, ADR 0044).
   `external_symbols` are read for their relationships only (`ExternalSymbols`, ADR 0045):
   what one says about a symbol is another repository's claim about it, and must not reach
-  the `symbol` rows every repository shares.
+  the `symbol` rows every repository shares. `ScipIndexMerge` is what `horizon upload`
+  sends (ADR 0049): a job's indexes as one, each rebased onto the source root
+  (`IndexPlacement`), a path two indexes of one tool name written as one document with
+  the second's `local` symbols renumbered, and text filled in on the way (`ScipTextFill`
+  is the same pass over one index). It refuses two tools, two languages or two texts for
+  one path.
 - **`occurrence-blob`** — Horizon's own persisted formats (tier 2 below): a document's
   occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed;
   and `SourceText`, a document's text as a plain zstd frame, with the git blob sha and
@@ -170,20 +180,39 @@ scip  →  scipIndex  →  occurrenceBlob
   v2). Tests run against a real **Garage** server, not a mock — MinIO was the original
   plan but nixpkgs marks it insecure/abandoned, hence `garage_2` in `flake.nix`.
 - **`db`** — only the Flyway migrations (`src/main/resources/db/migration`) plus Skunk
-  session plumbing. No query logic lives here; the schema is the thing under test.
+  session plumbing. No query logic lives here; the schema is the thing under test. Two
+  migrations are classes: `db.migration.V19__Symbol_key_with_scheme` (ADR 0048) re-keys
+  every symbol through `SymbolKeys` (`SymbolRekey`), and `V23__Symbol_name_key` (ADR
+  0051) adds and fills `symbol.name_key` (`SymbolNameKeys`), since a key is a digest SQL
+  must not compute a second way. `MigrationStepsSuite` migrates to the version before a migration,
+  writes rows, and migrates on.
   `Sessions` assembles sessions from Skunk's parts rather than `Session.Builder`, so that
   every connection's socket is a `ReplyDeadlineSocket` with tuned keepalive (ADR 0019).
   Do not go back to the builder or to Skunk's `readTimeout`: that timeout also fails idle
   pooled sessions.
 - **`ingest`** — where everything meets: turns an aggregated index into a snapshot
   (`SnapshotIngest`/`SnapshotWriter`), and runs the job queue that gets it there
-  (`IndexUploads`, `IngestJobs`, `IngestWorker`).
+  (`IndexUploads`, `IngestJobs`, `IngestWorker`). Also what a release is and stays
+  (ADR 0050): `HeadEnding` is the one `SET` clause for a snapshot that stops being its
+  ref's head, `ReleaseTags` keeps a tag the release of one snapshot, and `ReleaseMarks`
+  is `markRelease`. And a snapshot's package aliases (ADR 0051): the ones its upload
+  stated, the ones `ParsedDocument.inferredAliases` reads off a document that defines
+  one thing under two package names, and a repository's copies (`package_copy`).
 - **`resolution`** — spec §2's "where is this defined?" algorithm
   (`DefinitionResolution`): local definition, then the sentinel stop, then exact
-  `symbol_hash`, then the approximate `symbol_key` fallback ranked by `VersionOrder`,
-  then the caller's ACL predicate. Pure logic over `db`'s existing schema — no migration
+  `symbol_hash` and the same under a stated copy, then the approximate `symbol_key`
+  fallback under every name of the symbol's package, ranked by `VersionOrder`, then the
+  caller's ACL predicate. Pure logic over `db`'s existing schema — no migration
   of its own. Its caller is `api`, which also does the "raw symbol text → `SymbolId`"
   step (one hash via `horizon.scip.SymbolKeys` plus a `symbol_hash` lookup).
+  `ResolvableSnapshots` is which snapshots resolution reads, as SQL: a default branch's
+  head and the releases, a head that carries one included (ADR 0050). Spell it through
+  there, never as `kind = 'release'`. `SymbolNames` is a symbol's names (ADR 0051): the
+  keys of the same scheme and descriptors under the packages aliased to its own, read
+  per query from the `symbol_twin` view (rows of one `name_key` whose packages
+  `package_alias` pairs). A statement that follows names over and over joins that view
+  itself, as the implementations walk does in its one recursive statement: never a loop
+  of statements from the api.
 - **`auth`** — spec §5: GHE OAuth + PKCE with AES-GCM-encrypted server-side sessions
   (`LoginFlow`, `UserSessions`), Actions OIDC JWT validation against a cached JWKS
   (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions
@@ -265,7 +294,9 @@ scip  →  scipIndex  →  occurrenceBlob
   `resourceGenerators` copies its `fullLinkJS` output and `src/main/resources` into the api
   jar under `horizon/admin/`, which `http/AdminRoutes` serves. So `api/compile` links it.
   A new admin task is a new tab: an admin-checked field, a query in `AdminQueries`, and an
-  `Action`/`Effect` pair.
+  `Action`/`Effect` pair. Both lists draw a line per library, its builds together (ADR
+  0052, `State.lines`, `approvalLines`), by the `baseArtifactId` the api sends: the panel
+  never reads an artifact id itself, and its state and requests stay per artifact.
 - **`code-viewer`** — Horizon's viewer at `/view/<owner>/<name>/<commit>/<path>` (ADR
   0047): a file as Horizon has it, for the locations no code host has a page for
   (generated sources, Maven artifacts' files). Built, linked into the api's jar (under
@@ -277,14 +308,23 @@ scip  →  scipIndex  →  occurrenceBlob
   the admin/upload commands and the editor/agent commands (`login`/`logout`/`lsp`/`mcp`,
   `EditorCommands`). `horizon upload` uploads the commit checked out in the source root
   (`CheckoutCommit`, ADR 0025), not `GITHUB_SHA`, which is only its fallback outside a git
-  checkout. In an Actions `pull_request` job it also refuses a checkout that is the job's
+  checkout. It takes `--index` once per indexer (`IndexArgument`, `<file>[=<directory>]`)
+  and sends one merged index (`IndexFill.merged`, ADR 0049), with each one's tool, the
+  package aliases the build's `*.aliases.txt` files and `--aliases` state
+  (`PackageAliasFiles`, ADR 0051), and nothing if any index is refused. `horizon indexed
+  --packages` or `--release-version` asks `markRelease` instead of `isIndexed`
+  (`ReleasePackages`, ADR 0050). In an Actions `pull_request` job it also refuses a checkout that is the job's
   merge commit, or that is not the head commit the event payload names: the server cannot
   check a pull request's commit, so this is the only place it is checked.
   `horizon indexer` is the artifact indexer role (ADR 0037), a client of the API only:
   `ArtifactIndexer` claims a job, `ArtifactSource` fetches the artifact with Coursier from
   exactly the repositories it was given, `ArtifactIndexBuilder` runs our scip-java fork's
   `index-artifact` on those jars, every input given so it resolves nothing (ADR 0043), and
-  the index goes up under the claim. Each job is one trace (`artifact.index`, a child span
+  the index goes up under the claim. Before asking for work it expands new approvals
+  (ADR 0052): `CrossBuild` reads an artifact id's base name, `ArtifactSource.artifactIds`
+  asks the repositories for the group's artifacts of that name, and the builds found are
+  reported to the api. `CrossBuild` lives in `scip`, which is why the api can read a base
+  name too, for the admin's lists. Each job is one trace (`artifact.index`, a child span
   per stage), and its GraphQL requests carry a `traceparent` the API joins (ADR 0032).
   scip-java and a JDK are found at startup (`ArtifactIndexBuilder.locate`, which refuses a
   scip-java without `index-artifact`), not in the devShell: the suites stand in for both,
@@ -323,16 +363,28 @@ millions of individually-uninteresting rows:
   `search_text` (`McpQueries.SearchText`).
 
 Two snapshot **kinds** drive two different retention profiles (`snapshot.kind`):
-`branch_head` (aggressively GC'd) and `release` (kept while a `ready` snapshot consumes a
-package it provides — exact cross-repo resolution needs the *immutable* version a caller
+`branch_head` (aggressively GC'd) and `release` (kept while a head consumes a package it
+would be read for — exact cross-repo resolution needs the *immutable* version a caller
 actually compiled against). Both store the same data, definitions + postings + blobs
-(ADR 0038), with one exception: a release records no `package_consumed_by`
-(`SnapshotIngest.linkPackages`), or its dependencies would be pinned by it and queue up to
-be indexed themselves.
+(ADR 0038), and both record `package_consumed_by` (ADR 0050): what keeps a release's
+dependencies from being pinned by it, and from queueing up to be indexed themselves, is
+that `droppable_release_snapshot` and `unprovided_package` count the consumers that are
+heads (`head_consumption`, which also reads through copies and aliases, ADR 0051).
+
+A commit has **one snapshot** (`UNIQUE (repo_id, commit_sha)`, ADR 0049), whatever
+indexed it: `snapshot_tool` lists its tools, and nothing may key, scope or choose by one.
+A branch head can also be a release (`snapshot.release_ref`, the tag, ADR 0050), so
+`kind = 'release'` no longer finds every release. A release is kept one
+`releaseGracePeriod` at a time (`snapshot.kept_until`): `SnapshotGc` gives a release its
+first date, and when a date has passed either retires it or keeps it a period more.
 
 Two keys per symbol serve two different directions and must not be conflated:
 `symbol_hash` (exact, version included — definition resolution) vs. `symbol_key`
-(version-stripped — reference aggregation, "who calls this API across versions").
+(scheme, package name and descriptors, version-stripped — reference aggregation, "who
+calls this API across versions"). A package can have several names (ADR 0051): a
+snapshot's `snapshot_package_alias` rows and a repository's `package_copy` rows say which,
+the `package_alias` view says which are in force, and anything that adds up postings or
+walks relationships by key takes a symbol's names (`SymbolNames`), not its one key.
 
 ### Ingest pipeline and the job queue
 
@@ -366,8 +418,7 @@ One binary (`cli`), two server roles: `api` (`horizon.api.Main`) and `worker`
    the whole snapshot), then does the **atomic visibility flip**: every read filters
    `snapshot.status = 'ready'`, so ingest can write freely and flip status in one final
    tiny transaction, with no staging schema and no half-visible snapshot.
-6. The job lands in `ready` (with the snapshot id, read back by the `(repo, commit_sha,
-   tool_name)` unique key rather than threading it through `IngestSummary`) or gets
+6. The job lands in `ready` (with the snapshot's id, from `IngestSummary`) or gets
    requeued to `queued` — a crashed worker must never leave a job stuck `running`
    forever, and `IngestJobs.markFailed` decides requeue-vs-permanently-failed from the
    attempt count the claim already incremented.
@@ -380,11 +431,13 @@ each repository's default branch. It is not `package_consumed_by`, which is what
 references, and "no list" (`has_dependency_list = false`) is unknown, never "depends on
 nothing": anything new over dependencies keeps the two apart.
 
-Idempotency is load-bearing throughout: same `(repo, commit_sha, tool_name)` replaces
-cleanly (CI retries), same `upload_id` finalizes to the same job. Two uploads do not
-replace (ADR 0026): a branch's, of a commit indexed from a protected ref, and a pull
-request's, of a commit another ref indexed. The snapshot is kept, and the job is `ready`
-without ingesting.
+Idempotency is load-bearing throughout: same `(repo, commit_sha)` replaces cleanly (CI
+retries, and two jobs that each upload one language, which is why every indexer of a
+repository runs in the job that uploads, ADR 0049), same `upload_id` finalizes to the same
+job. Two uploads do not replace (ADR 0026): a branch's, of a commit indexed from a
+protected ref, and a pull request's, of a commit another ref indexed. The snapshot is
+kept, and the job is `ready` without ingesting. A third takes only the head (ADR 0050): a
+branch's, of a commit whose snapshot carries a release.
 
 GraphQL sits in front of this as a thin control plane (`IngestResolver`); bulk bytes
 never go through it.
@@ -455,6 +508,19 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   upload's visibility, id and default branch from GHE as the reader App, never from the
   token's claims, which describe the sync repository, and never from a `gheToken`; its
   commit and ref are the job's word, and it is never `from_protected_ref`.
+- **A commit that is a branch's head and a tag's release stays both** (ADR 0050),
+  whichever job comes last. A release's upload at a commit a branch indexed replaces the
+  contents and keeps the branch's head (`SnapshotRowPlan`, `release_ref` the tag); a
+  branch's upload at a commit whose snapshot carries a release takes the head and leaves
+  the contents (`SnapshotPlacement.TookHead`, the job `ready` with
+  `IngestSummary.TookHeadNote`). While a running job is still writing that release the
+  branch's job waits for it (`SnapshotPlacement.Waits`, `IngestJobs.defer`: back in the
+  queue, no attempt spent), so a job is never `ready` on a snapshot nobody can read yet. Anything that ends a head goes through `HeadEnding`,
+  which asks whether it carries a release: such a head stays `ready`, as that release.
+  `markRelease` sets the mark with no index (`IngestResolver.mark`): for the tag's job,
+  authorized as the release's upload, and for the default branch's job, for its own head.
+  Its `ref` has to be a tag, or a branch's job naming its own branch would pass for the
+  first; no other branch may mark, since a mark makes a head one resolution reads.
 - **Not every upload replaces its commit's snapshot** (ADR 0026). One from a protected ref
   (`from_protected_ref`, GHE's `ref_protected`, carried `createIndexUpload` →
   `index_upload` → `SnapshotRequest` → `snapshot`) is replaced only from a protected ref
@@ -481,7 +547,10 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   artifacts are indexed is an **admin's** word (`HORIZON_ADMIN_LOGINS`, the only thing in
   the API some signed-in people may do and others not): `ArtifactResolver`'s
   `unindexedArtifacts` shows `unprovided_package` across all repositories, and an approval
-  is for the artifact, every version in use now and later. `ingest.ArtifactIndexing` is
+  is for the artifact, every version in use now and later, and for its other builds
+  (ADR 0052: `cats-core_sjs1_3` with `cats-core_3`), which the indexer finds and
+  `ArtifactIndexing.expand` approves, only inside the approved artifact's base name; an
+  artifact's upload states its approved builds as package aliases. `ingest.ArtifactIndexing` is
   the queue: nobody files a job, `claim` makes the missing ones, and a claim is a lease
   held by an upload token of the `artifacts` scope. That token's upload gets its
   repository, ref and kind from the claim, never from the caller. Anything new a bearer

@@ -57,19 +57,15 @@ object Loop {
             }
             val approved = results.size - failures.size
             val summary  =
-              if failures.isEmpty then s"Approved ${plural(approved, "library", "libraries")}."
-              else s"Approved $approved of ${plural(results.size, "library", "libraries")}:"
+              if failures.isEmpty then s"Approved ${plural(approved, "artifact", "artifacts")}."
+              else s"Approved $approved of ${plural(results.size, "artifact", "artifacts")}:"
             Action.Changed(libraries, summary, failures)
           }
 
-      case Effect.RevokeOne(library) =>
-        api.revoke(library).map {
-          case Right(true)  => Action.Changed(List(library), s"Revoked ${library.render}.", Nil)
-          case Right(false) =>
-            Action.Changed(List(library), s"${library.render} was not approved.", Nil)
-          case Left(message) =>
-            Action.Changed(List(library), s"Could not revoke ${library.render}:", List(message))
-        }
+      case Effect.RevokeEach(libraries) =>
+        libraries
+          .parTraverseN(Concurrency)(library => api.revoke(library).tupleLeft(library))
+          .map(results => Action.Changed(libraries, revoked(results), failures(results)))
 
       case Effect.RetryOne(library, version) =>
         val named = s"${library.render}:$version"
@@ -79,6 +75,33 @@ object Loop {
             Action.Changed(List(library), s"$named has no finished attempt to retry.", Nil)
           case Left(message) =>
             Action.Changed(List(library), s"Could not retry $named:", List(message))
+        }
+    }
+
+  /** What revoking came to. One artifact is named; a library's builds are counted. */
+  private[admin] def revoked(results: List[(Coordinates, Either[String, Boolean])]): String = {
+    val done = results.count(_._2 == Right(true))
+    results match {
+      case List((library, Right(true)))  => s"Revoked ${library.render}."
+      case List((library, Right(false))) => s"${library.render} was not approved."
+      case List((library, Left(_)))      => s"Could not revoke ${library.render}:"
+      case _ if done == results.size     => s"Revoked ${plural(done, "approval", "approvals")}."
+      case _                             =>
+        s"Revoked $done of ${plural(results.size, "approval", "approvals")}:"
+    }
+  }
+
+  /** Why each one that was not revoked was not: the API's reason, or that there was no
+    * approval to revoke. One artifact's is said by [[revoked]] alone.
+    */
+  private[admin] def failures(results: List[(Coordinates, Either[String, Boolean])]): List[String] =
+    results match {
+      case List((_, Left(message))) => List(message)
+      case List(_)                  => Nil
+      case several                  =>
+        several.collect {
+          case (library, Left(message)) => s"${library.render}: $message"
+          case (library, Right(false))  => s"${library.render} was not approved."
         }
     }
 

@@ -14,8 +14,8 @@ import scodec.bits.ByteVector
   *     `(+N)` overload numbering frozen into that snapshot is exactly the numbering A
   *     compiled against (notes §12). One hash lookup, no ranking, no version algebra.
   *
-  *   - [[SymbolKey]] — `(package name, descriptors)` with the **version dropped**.
-  *     Reference aggregation uses this. "Who across the organization calls
+  *   - [[SymbolKey]] — `(scheme, package name, descriptors)` with the **version
+  *     dropped**. Reference aggregation uses this. "Who across the organization calls
   *     `mylib Foo#bar()`" is a question about an API, not about one artifact, and an
   *     answer split into "40 callers on 1.2.3, 12 on 1.3.0" is useless for impact
   *     analysis. Same reason `java/lang/String#` must not fragment across `jdk 17` and
@@ -63,30 +63,69 @@ object SymbolKeys {
     if (symbol.isRepoScoped) preImage(Tag.HashRepoScoped, Some(repo), Nil, symbol.text)
     else preImage(Tag.HashGlobal, None, Nil, symbol.text)
 
-  /** Hashes `(package name, descriptors)`, dropping the version.
+  /** Hashes `(scheme, package name, descriptors)`, dropping the version.
     *
     * Repo-scoped for sentinel symbols for the same reason as [[symbolHash]]: without it,
     * "find references to `Methods#create()`" in one service would return hits from every
     * other service that happens to contain a class of that name.
     *
-    * Scheme and manager are deliberately *excluded*, following spec §2. They would make
-    * the key marginally harder to collide, but they would also split aggregation if the
-    * same artifact were ever indexed under two tool names — and the package name already
-    * carries the manager's identity in practice (`maven/<g>/<a>`, `jdk`).
+    * The scheme is in the key (ADR 0048): it is the one thing in a symbol string that says
+    * which language's indexer wrote it. A Smithy shape `com.example.greeter#Input` and the
+    * class generated for it are naturally the same descriptors in the same package, and
+    * are two symbols: their references must not merge, and an edge between them has to
+    * join two keys to be walked at all. So two indexers whose symbols should aggregate
+    * write one scheme, as scip-java does for Java, Scala and Kotlin. The manager stays
+    * out: the package name already carries it (`maven/<g>/<a>`, `jdk`).
     */
   def symbolKey(symbol: ScipSymbol.Global, repo: RepoId): SymbolKey =
     if (symbol.isSentinelPackage)
-      preImage(Tag.KeyRepoScoped, Some(repo), List(symbol.packageName), symbol.descriptors)
-    else preImage(Tag.KeyGlobal, None, List(symbol.packageName), symbol.descriptors)
+      preImage(
+        Tag.KeyRepoScoped,
+        Some(repo),
+        List(symbol.scheme, symbol.packageName),
+        symbol.descriptors
+      )
+    else keyUnder(symbol.scheme, symbol.packageName, symbol.descriptors)
+
+  /** The key of a scheme's descriptors under a package name: what [[symbolKey]] gives a
+    * symbol of that package, whatever its version. It is how a symbol is looked for under
+    * another name of its package (ADR 0051), without a symbol string to parse.
+    *
+    * Never for the sentinel package, whose key needs its repository and which has no
+    * other name.
+    */
+  def keyUnder(scheme: String, packageName: String, descriptors: String): SymbolKey =
+    preImage(Tag.KeyGlobal, None, List(scheme, packageName), descriptors)
+
+  /** Hashes `(scheme, descriptors)`, dropping the package altogether: what a symbol is
+    * called inside its package, whichever name the package goes by (ADR 0051).
+    *
+    * Two symbols with one name key are one symbol exactly when their packages are one
+    * package, and that is a fact the database holds (`package_alias`) and this cannot
+    * know. So the key is stored beside the package name, and "the same symbol under
+    * another name of its package" is a join on the two, in SQL: no key has to be computed
+    * to walk from one name to the other. It is not [[symbolKey]] with a field left out by
+    * accident. A symbol is never looked up by this alone, which `Seq#map` of two unrelated
+    * libraries would share.
+    *
+    * Never repository-scoped: a sentinel symbol has no other name, and nothing joins on
+    * its name key.
+    */
+  def nameKey(symbol: ScipSymbol.Global): Digest128 =
+    preImage(Tag.Name, None, List(symbol.scheme), symbol.descriptors)
 
   /** Domain separators. Distinct per (which key, how it is scoped) so that no two of the
-    * four constructions can ever produce the same digest for related inputs.
+    * constructions can ever produce the same digest for related inputs.
+    *
+    * The key's two are not `0x11` and `0x12`: those built the keys that had no scheme in
+    * them (before ADR 0048), and a key from before must never be taken for one from after.
     */
   private object Tag {
     val HashGlobal: Byte     = 0x01
     val HashRepoScoped: Byte = 0x02
-    val KeyGlobal: Byte      = 0x11
-    val KeyRepoScoped: Byte  = 0x12
+    val KeyGlobal: Byte      = 0x21
+    val KeyRepoScoped: Byte  = 0x22
+    val Name: Byte           = 0x31
   }
 
   /** Builds the pre-image.

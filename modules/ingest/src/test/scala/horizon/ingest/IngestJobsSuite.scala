@@ -314,7 +314,6 @@ object IngestJobsSuite extends SimpleIOSuite {
                    commitSha,
                    "refs/heads/main",
                    SnapshotKind.BranchHead,
-                   "scip-java",
                    bytes.size,
                    15.minutes
                  )

@@ -39,11 +39,11 @@ object IndexUploadsSuite extends SimpleIOSuite {
       harness <- IngestHarness.create("uploads_retention")
       created <-
         withUploads(harness)(
-          _.create(repo, "1" * 40, "refs/heads/main", SnapshotKind.BranchHead, "scip-java", 10, ttl)
+          _.create(repo, "1" * 40, "refs/heads/main", SnapshotKind.BranchHead, 10, ttl)
         )
       released <-
         withUploads(harness)(
-          _.create(repo, "2" * 40, "refs/tags/v1", SnapshotKind.Release, "scip-java", 10, ttl)
+          _.create(repo, "2" * 40, "refs/tags/v1", SnapshotKind.Release, 10, ttl)
         )
     } yield expect.all(
       created.presigned.url.contains(ObjectKeys.rawUploadPrefix(RawUploadRetention.Expiring)),
@@ -56,7 +56,7 @@ object IndexUploadsSuite extends SimpleIOSuite {
       harness <- IngestHarness.create("uploads_missing")
       created <-
         withUploads(harness)(
-          _.create(repo, "3" * 40, "refs/heads/main", SnapshotKind.BranchHead, "scip-java", 5, ttl)
+          _.create(repo, "3" * 40, "refs/heads/main", SnapshotKind.BranchHead, 5, ttl)
         )
       result <- withUploads(harness)(_.finalize(created.id))
     } yield expect(result == Left(FinalizeError.NotUploaded))
@@ -71,7 +71,6 @@ object IndexUploadsSuite extends SimpleIOSuite {
                      "4" * 40,
                      "refs/heads/main",
                      SnapshotKind.BranchHead,
-                     "scip-java",
                      999,
                      ttl
                    )
@@ -91,7 +90,6 @@ object IndexUploadsSuite extends SimpleIOSuite {
                      "5" * 40,
                      "refs/heads/main",
                      SnapshotKind.BranchHead,
-                     "scip-java",
                      bytes.size,
                      ttl
                    )
@@ -130,7 +128,6 @@ object IndexUploadsSuite extends SimpleIOSuite {
                               "6" * 40,
                               "refs/heads/main",
                               SnapshotKind.BranchHead,
-                              "scip-java",
                               bytes.size,
                               ttl
                             )

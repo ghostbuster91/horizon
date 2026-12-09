@@ -59,10 +59,13 @@ given packageDependentConnectionSchema: Schema[ViewerContext, PackageDependentCo
   Schema.gen
 given pageInfoSchema: Schema[ViewerContext, PageInfo]                                 = Schema.gen
 given packageInputSchema: Schema[ViewerContext, PackageInput]                         = Schema.gen
+given packageAliasInputSchema: Schema[ViewerContext, PackageAliasInput]               = Schema.gen
 given repoInputSchema: Schema[ViewerContext, RepoInput]                               = Schema.gen
 given repositoryRefInputSchema: Schema[ViewerContext, RepositoryRefInput]             = Schema.gen
 given createIndexUploadInputSchema: Schema[ViewerContext, CreateIndexUploadInput]     = Schema.gen
 given isIndexedInputSchema: Schema[ViewerContext, IsIndexedInput]                     = Schema.gen
+given publishedPackageInputSchema: Schema[ViewerContext, PublishedPackageInput]       = Schema.gen
+given markReleaseInputSchema: Schema[ViewerContext, MarkReleaseInput]                 = Schema.gen
 given indexUploadSchema: Schema[ViewerContext, IndexUpload]                           = Schema.gen
 given symbolSchema: Schema[ViewerContext, Symbol]                                     = Schema.gen
 given documentSchema: Schema[ViewerContext, Document]                                 = Schema.gen
@@ -72,9 +75,12 @@ given repositorySchema: Schema[ViewerContext, Repository]                       
 given ingestJobSchema: Schema[ViewerContext, IngestJob]                               = Schema.gen
 given unindexedArtifactVersionSchema: Schema[ViewerContext, UnindexedArtifactVersion] =
   Schema.gen
-given unindexedArtifactSchema: Schema[ViewerContext, UnindexedArtifact]                           = Schema.gen
-given approvedArtifactSchema: Schema[ViewerContext, ApprovedArtifact]                             = Schema.gen
-given artifactIndexClaimSchema: Schema[ViewerContext, ArtifactIndexClaim]                         = Schema.gen
+given unindexedArtifactSchema: Schema[ViewerContext, UnindexedArtifact]                     = Schema.gen
+given approvedArtifactSchema: Schema[ViewerContext, ApprovedArtifact]                       = Schema.gen
+given artifactIndexClaimSchema: Schema[ViewerContext, ArtifactIndexClaim]                   = Schema.gen
+given unexpandedArtifactSchema: Schema[ViewerContext, UnexpandedArtifact]                   = Schema.gen
+given expandArtifactApprovalInputSchema: Schema[ViewerContext, ExpandArtifactApprovalInput] =
+  Schema.gen
 given artifactIndexUploadedSchema: Schema[ViewerContext, ArtifactIndexUploaded]                   = Schema.gen
 given createArtifactIndexUploadInputSchema: Schema[ViewerContext, CreateArtifactIndexUploadInput] =
   Schema.gen

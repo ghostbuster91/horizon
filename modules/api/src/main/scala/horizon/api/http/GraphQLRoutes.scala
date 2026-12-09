@@ -16,6 +16,7 @@ import horizon.api.{
   AppResources,
   Env,
   GraphQLApi,
+  GraphQLError,
   RateLimiter,
   RequestIdentity,
   ViewerContext
@@ -50,7 +51,25 @@ object GraphQLRoutes {
     for {
       api         <- GraphQLApi.build(env, persistedQueries, adHocRateLimiter, bearerRateLimiter)
       interpreter <- ZIO.fromEither(api.interpreterEither)
-    } yield mount(interpreter, resources, apiPath)
+    } yield mount(interpreter.mapError(clientFacing), resources, apiPath)
+
+  /** What a client is told when a field fails.
+    *
+    * Caliban reports an effect's failure as the literal `Effect failure` and keeps the
+    * exception to itself, which is right for a bug: its message was written for a log. A
+    * [[GraphQLError]] is the opposite, a refusal this module raised on purpose with a
+    * message written for the caller (why an upload is not authorized, what a mark has to
+    * name), so that message is the error's. Nothing else is let through.
+    */
+  private[api] def clientFacing(error: caliban.CalibanError): caliban.CalibanError =
+    error match {
+      case failure: caliban.CalibanError.ExecutionError =>
+        failure.innerThrowable match {
+          case Some(GraphQLError(message)) => failure.copy(msg = message)
+          case _                           => failure
+        }
+      case other => other
+    }
 
   private def mount(
       interpreter: GraphQLInterpreter[ViewerContext, caliban.CalibanError],

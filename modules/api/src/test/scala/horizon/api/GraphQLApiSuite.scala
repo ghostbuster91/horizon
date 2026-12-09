@@ -181,7 +181,6 @@ object GraphQLApiSuite extends SimpleIOSuite {
          |    ref: "refs/heads/main",
          |    kind: BRANCH_HEAD,
          |    sizeBytes: 100,
-         |    toolName: "scip-java"
          |  }) { uploadId }
          |}""".stripMargin
 
@@ -207,8 +206,8 @@ object GraphQLApiSuite extends SimpleIOSuite {
       val privUpload = UUID.randomUUID()
       val _          = connection.exec(
         """INSERT INTO index_upload
-             (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at)
-           VALUES (?, ?, ?, 'refs/heads/main', 'branch_head', 'scip-java', 10, 'uploads/expiring/p', 'finalized', now() + interval '1 hour')""",
+             (id, repo_id, commit_sha, ref, kind, size_bytes, object_key, state, expires_at)
+           VALUES (?, ?, ?, 'refs/heads/main', 'branch_head', 10, 'uploads/expiring/p', 'finalized', now() + interval '1 hour')""",
         privUpload,
         privRepo,
         Rows.sha(201)
@@ -224,8 +223,8 @@ object GraphQLApiSuite extends SimpleIOSuite {
       val pubUpload = UUID.randomUUID()
       val _         = connection.exec(
         """INSERT INTO index_upload
-             (id, repo_id, commit_sha, ref, kind, tool_name, size_bytes, object_key, state, expires_at)
-           VALUES (?, ?, ?, 'refs/heads/main', 'branch_head', 'scip-java', 10, 'uploads/expiring/o', 'finalized', now() + interval '1 hour')""",
+             (id, repo_id, commit_sha, ref, kind, size_bytes, object_key, state, expires_at)
+           VALUES (?, ?, ?, 'refs/heads/main', 'branch_head', 10, 'uploads/expiring/o', 'finalized', now() + interval '1 hour')""",
         pubUpload,
         pubRepo,
         Rows.sha(202)

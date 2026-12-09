@@ -12,6 +12,7 @@ import skunk.data.Completion
 import skunk.implicits.*
 
 import horizon.db.*
+import horizon.scip.CrossBuild
 
 /** A library as a Maven repository names it, without a version (ADR 0037).
   *
@@ -31,6 +32,11 @@ final case class MavenArtifact(groupId: String, artifactId: String) {
   def repoName: String = artifactId
 
   def render: String = s"$groupId:$artifactId"
+
+  /** The name this artifact's builds share (ADR 0052): `cats-core` for `cats-core_sjs1_3`.
+    * `None` for an artifact that is nobody's build.
+    */
+  def base: Option[String] = CrossBuild.baseOf(artifactId)
 
   /** The row every version's snapshot belongs to: `internal`, so any signed-in person
     * reads it and nobody else does, with no default branch and no GHE id.
@@ -146,6 +152,57 @@ final class ArtifactIndexing private (session: Session[IO]) {
   def approvals: IO[List[ArtifactApproval]] =
     session.execute(ArtifactStatements.approvals)
 
+  /** The approvals whose other builds have not been looked for yet (ADR 0052), oldest
+    * first: what an indexer expands before it asks for work.
+    */
+  def unexpanded(limit: Int): IO[List[MavenArtifact]] =
+    session.execute(ArtifactStatements.unexpanded)(limit)
+
+  /** Records what the Maven repositories said of an approved artifact (ADR 0052): the name
+    * its builds share, and the builds there are. Each is approved as the artifact was, by
+    * whoever approved it, and none is expanded again. Returns how many approvals that
+    * made; nothing, and 0, if the artifact is no longer approved.
+    *
+    * `base` is `None` for an artifact that is nobody's build, a Java library: it is then
+    * only marked as asked about. A build is taken only if its name starts with the base,
+    * as the artifact's own has to: the indexer says which artifacts exist, not which
+    * libraries an admin meant.
+    */
+  def expand(artifact: MavenArtifact, base: Option[String], builds: List[String]): IO[Int] = {
+    val named  = base.filter(ArtifactIndexing.isBuildOf(_, artifact.artifactId))
+    val others = named.toList.flatMap { shared =>
+      builds.distinct
+        .filter(build => build != artifact.artifactId && ArtifactIndexing.isBuildOf(shared, build))
+        .filter(build => MavenArtifact.of(artifact.groupId, build).isRight)
+        .sorted
+    }
+    session.transaction.use { _ =>
+      session
+        .option(ArtifactStatements.markExpanded)((named, artifact.groupId, artifact.artifactId))
+        .flatMap {
+          case None     => IO.pure(0)
+          case Some(by) =>
+            others
+              .traverse(build =>
+                session
+                  .execute(ArtifactStatements.approveBuild)(
+                    (artifact.groupId, build, by, named, named)
+                  )
+                  .map(changed)
+              )
+              .map(_.count(identity))
+        }
+    }
+  }
+
+  /** The other approved builds of the library `artifact` is a build of (ADR 0052): the
+    * approvals of its group that share its base name. None for an artifact with no base.
+    */
+  def otherBuilds(artifact: MavenArtifact): IO[List[MavenArtifact]] =
+    session.execute(ArtifactStatements.otherBuilds)(
+      (artifact.groupId, artifact.artifactId, artifact.groupId, artifact.artifactId)
+    )
+
   /** Puts a job that ended back in the queue, with its attempts forgotten. `false` if
     * there is no such job or it has not ended.
     */
@@ -229,6 +286,7 @@ final class ArtifactIndexing private (session: Session[IO]) {
   private def changed(completion: Completion): Boolean = completion match {
     case Completion.Update(count) => count > 0
     case Completion.Delete(count) => count > 0
+    case Completion.Insert(count) => count > 0
     case _                        => false
   }
 }
@@ -245,6 +303,14 @@ object ArtifactIndexing {
   val MaxDetail: Int = 4000
 
   def sql(session: Session[IO]): ArtifactIndexing = new ArtifactIndexing(session)
+
+  /** Whether an artifact id could be a build of the library whose builds share `base`: the
+    * base itself, or the base and a suffix after an underscore (`cats-core_sjs1_3`). What
+    * the suffix may be is the indexer's to know; this is only what keeps an expansion
+    * inside the name an admin approved.
+    */
+  def isBuildOf(base: String, artifactId: String): Boolean =
+    base.nonEmpty && (artifactId == base || artifactId.startsWith(base + "_"))
 
   /** Where a version stands, from its approval, its job, and the ingest job its upload
     * became. Kept apart from the SQL so that every case is one line to read and to test.
@@ -354,6 +420,42 @@ private object ArtifactStatements {
       .map { case (group, artifact, by, at) =>
         ArtifactApproval(MavenArtifact(group, artifact), by, at)
       }
+
+  val unexpanded: Query[Int, MavenArtifact] =
+    sql"""SELECT group_id, artifact_id FROM artifact_approval
+           WHERE expanded_at IS NULL
+           ORDER BY approved_at, group_id, artifact_id
+           LIMIT $int4""".query(text *: text).to[MavenArtifact]
+
+  /** Answers who approved the artifact, so that its builds are approved by the same. */
+  val markExpanded: Query[(Option[String], String, String), String] =
+    sql"""UPDATE artifact_approval
+             SET base_artifact_id = ${text.opt}, expanded_at = now()
+           WHERE group_id = $text AND artifact_id = $text
+       RETURNING approved_by""".query(text)
+
+  /** A build approved with another. One an admin already approved keeps its approval, and
+    * learns its base; it is asked about no more, since this expansion found its builds.
+    */
+  val approveBuild: Command[(String, String, String, Option[String], Option[String])] =
+    sql"""INSERT INTO artifact_approval
+            (group_id, artifact_id, approved_by, base_artifact_id, expanded_at)
+          VALUES ($text, $text, $text, ${text.opt}, now())
+          ON CONFLICT (group_id, artifact_id) DO UPDATE
+            SET base_artifact_id = ${text.opt},
+                expanded_at = COALESCE(artifact_approval.expanded_at, now())
+          WHERE artifact_approval.base_artifact_id IS DISTINCT FROM EXCLUDED.base_artifact_id
+             OR artifact_approval.expanded_at IS NULL""".command
+
+  val otherBuilds: Query[(String, String, String, String), MavenArtifact] =
+    sql"""SELECT other.group_id, other.artifact_id
+            FROM artifact_approval mine
+            JOIN artifact_approval other
+              ON other.group_id = mine.group_id
+             AND other.base_artifact_id = mine.base_artifact_id
+           WHERE mine.group_id = $text AND mine.artifact_id = $text
+             AND NOT (other.group_id = $text AND other.artifact_id = $text)
+           ORDER BY other.artifact_id""".query(text *: text).to[MavenArtifact]
 
   val retry: Command[(String, String)] =
     sql"""UPDATE artifact_index_job j

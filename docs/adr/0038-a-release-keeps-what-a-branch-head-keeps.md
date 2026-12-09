@@ -1,6 +1,6 @@
 # 0038: A release keeps its occurrences and postings
 
-- **Status**: Accepted
+- **Status**: Accepted (its one exception, a release recording no `package_consumed_by`, ended by [0050](0050-a-snapshot-can-be-a-head-and-a-release.md))
 - **Amends**: [0001](0001-postgres-and-s3-tiered-storage.md), the `release` storage
   profile; [0027](0027-references-from-default-branch-heads.md), with which snapshot a
   Maven artifact is counted by

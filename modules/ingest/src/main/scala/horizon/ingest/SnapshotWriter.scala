@@ -65,20 +65,19 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   def resolveRepo(repo: RepoCoordinates): IO[RepoId] =
     RepoIdentity.sql(session).resolve(repo)
 
-  /** Creates the snapshot row, replacing any previous index of the same commit by the same
-    * tool.
+  /** Creates the snapshot row, replacing any previous snapshot of the same commit.
     *
-    * Idempotency on `(repo, commit_sha, tool_name)` is spec §4 item 5, and it matters
-    * because CI retries. The delete is what makes a re-upload *replace*: everything a
-    * snapshot owns cascades from it, so the old documents, definitions, postings and
+    * Idempotency on `(repo, commit_sha)` is spec §4 item 5 as ADR 0049 has it, and it
+    * matters because CI retries. The delete is what makes a re-upload *replace*: everything
+    * a snapshot owns cascades from it, so the old documents, definitions, postings and
     * package links go with it, and no partial merge of two indexes can result.
     *
     * The delete and the insert share one transaction, so the two never observably happen
     * apart. What this does *not* fix is the window after that transaction commits: the
     * replaced snapshot's `ready` row is gone the moment this returns, so a retry that then
     * fails to reach [[markReady]] leaves no `ready` row for this commit at all until a
-    * later upload succeeds. Closing that gap needs `(repo_id, commit_sha, tool_name)` to
-    * tolerate more than one live row — a schema change this layer does not make. What it
+    * later upload succeeds. Closing that gap needs `(repo_id, commit_sha)` to tolerate
+    * more than one live row — a schema change this layer does not make. What it
     * does clean up is the superseded snapshot's object storage, which the delete's
     * `ON DELETE CASCADE` never touches: best-effort, because the database row is already
     * gone and is the source of truth for what is "ready" either way.
@@ -101,20 +100,42 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     * The delete skips that row and the insert then meets it on the unique key, so the
     * check and the write cannot be raced apart. The answer is [[SnapshotPlacement.Kept]],
     * not a failure: the commit is indexed.
+    *
+    * Winning means two different things where a release is involved (ADR 0050 decision 3),
+    * so that a commit which is a branch's head and a tag's release stays both, whichever
+    * job comes last:
+    *
+    *   - A branch's upload, where the commit's snapshot carries a release: it takes the
+    *     head and leaves the contents ([[SnapshotPlacement.TookHead]]). The tag's index
+    *     has to stand, because its version is the release's. While that release is still
+    *     being written by a running job, the branch's upload waits for it
+    *     ([[SnapshotPlacement.Waits]]): it neither deletes the row under the other job,
+    *     nor calls a commit indexed that nobody can read yet.
+    *   - A release's upload, where the commit's snapshot is a branch's and is somebody's
+    *     answer: it replaces the contents and keeps that branch's head, with its own ref
+    *     as the `release_ref`. Any other snapshot is replaced by a plain release.
     */
   def replaceSnapshot(repo: RepoId, request: SnapshotRequest): IO[SnapshotPlacement] = {
     val upload = (request.replacesProtected, request.fromPullRequest, request.ref)
-    val commit = (repo, request.commitSha, request.metadata.tool.name)
+    val commit = (repo, request.commitSha)
     session.transaction
       .use { _ =>
-        for {
-          replaced  <- all(SnapshotWriterStatements.deleteSnapshot, (upload, commit))
-          inserted  <- session.option(SnapshotWriterStatements.insertSnapshot)((repo, request))
-          placement <- inserted match {
-                         case Some(id) => IO.pure(SnapshotPlacement.Created(id))
-                         case None     => standing(request, upload, commit)
-                       }
-        } yield (replaced, placement)
+        takeHead(request, upload, commit).flatMap {
+          case Some(settled) => IO.pure((Nil, settled))
+          case None          =>
+            for {
+              replaced <- all(SnapshotWriterStatements.deleteSnapshot, (upload, commit))
+              row       = SnapshotRowPlan.of(request, replaced.headOption)
+              inserted <- session.option(SnapshotWriterStatements.insertSnapshot)(
+                            (repo, request, row)
+                          )
+              placement <- inserted match {
+                             case Some(id) =>
+                               recordTools(id, request).as(SnapshotPlacement.Created(id, row.kind))
+                             case None => standing(request, upload, commit)
+                           }
+            } yield (replaced.map(_.id), placement)
+        }
       }
       .flatTap { (replaced, _) =>
         replaced.traverse_ { old =>
@@ -124,6 +145,50 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
       .map(_._2)
   }
 
+  /** A branch's upload at a commit whose snapshot carries a release (ADR 0050).
+    *
+    * A `ready` one gets the upload's ref and protection and becomes, or stays, a branch
+    * head with the tag as its `release_ref`, and the ref's previous head ends.
+    *
+    * One that a running job is still writing is waited for: the upload's job goes back to
+    * the queue and asks again. Taking its head now would call the commit indexed before
+    * anyone can read it, and leave the branch without a snapshot of it should that ingest
+    * fail; replacing it would delete the row under the other job, which would then do the
+    * same in return. One that no job is writing any more (its worker died, its job waits
+    * to be retried) is nobody's answer, and is replaced like any abandoned ingest.
+    *
+    * Nothing for a pull request's upload, which replaces only its own, and nothing where
+    * ADR 0026 would not let the upload replace.
+    */
+  private def takeHead(
+      request: SnapshotRequest,
+      upload: (Boolean, Boolean, String),
+      commit: (RepoId, String)
+  ): IO[Option[SnapshotPlacement]] =
+    if request.kind != SnapshotKind.BranchHead || request.fromPullRequest then IO.none
+    else
+      session
+        .option(SnapshotWriterStatements.takeHead)(
+          (request.ref, request.fromProtectedRef, commit, upload)
+        )
+        .flatMap {
+          case Some(id) =>
+            run(SnapshotWriterStatements.endOtherHeads, id).as(Some(SnapshotPlacement.TookHead(id)))
+          case None =>
+            session
+              .option(SnapshotWriterStatements.releaseBeingWritten)((commit, upload))
+              .map(_.map(SnapshotPlacement.Waits(_)))
+        }
+
+  /** What made the index (ADR 0049), in the transaction that creates the snapshot. */
+  private def recordTools(snapshot: SnapshotId, request: SnapshotRequest): IO[Unit] = {
+    val tools = request.indexedBy
+    run(
+      SnapshotWriterStatements.insertTools,
+      (snapshot, Arr.fromFoldable(tools.map(_.name)), Arr.fromFoldable(tools.map(_.version)))
+    ).void
+  }
+
   /** The row the insert met: the snapshot the delete left standing. If it is not one,
     * another ingest of the same commit inserted in between, which fails this one to be
     * retried, as the unique key always did.
@@ -131,7 +196,7 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   private def standing(
       request: SnapshotRequest,
       upload: (Boolean, Boolean, String),
-      commit: (RepoId, String, String)
+      commit: (RepoId, String)
   ): IO[SnapshotPlacement] =
     session
       .option(SnapshotWriterStatements.leftStanding)((commit, upload))
@@ -286,6 +351,54 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
     )
   }
 
+  /** The snapshot's package aliases (ADR 0051): the ones its upload stated, and the ones
+    * its documents showed, which only add to them. A pair is stored once, smaller name
+    * first, and one that is both stated and inferred is recorded as stated.
+    */
+  def recordAliases(
+      snapshot: SnapshotId,
+      stated: Vector[(String, String)],
+      inferred: Set[(String, String)]
+  ): IO[Unit] = {
+    val named                                                                = stated.distinct.sorted
+    val shown                                                                = (inferred -- named).toVector.sorted
+    def insert(pairs: Vector[(String, String)], inferred: Boolean): IO[Unit] =
+      IO.whenA(pairs.nonEmpty)(
+        run(
+          SnapshotWriterStatements.insertAliases,
+          (snapshot, inferred, Arr.fromFoldable(pairs.map(_._1)), Arr.fromFoldable(pairs.map(_._2)))
+        ).void
+      )
+    insert(named, inferred = false) *> insert(shown, inferred = true)
+  }
+
+  /** The copies an upload stated (ADR 0051 decision 8), kept for the repository: a later
+    * statement for the same package, version and carried package replaces the earlier one.
+    * The caller has decided that this upload may state them
+    * ([[SnapshotRequest.statesCopies]]).
+    */
+  def recordCopies(repo: RepoId, copies: Vector[PackageAlias]): IO[Unit] = {
+    val stated = copies
+      .flatMap(copy => copy.versions.map((a, b) => (copy.name, a, copy.alias, b)))
+      // One row per conflict target in a statement: the last statement of a file stands.
+      .groupMapReduce(c => (c._1, c._2, c._3))(identity)((_, last) => last)
+      .values
+      .toVector
+      .sorted
+    IO.whenA(stated.nonEmpty)(
+      run(
+        SnapshotWriterStatements.upsertCopies,
+        (
+          repo,
+          Arr.fromFoldable(stated.map(_._1)),
+          Arr.fromFoldable(stated.map(_._2)),
+          Arr.fromFoldable(stated.map(_._3)),
+          Arr.fromFoldable(stated.map(_._4))
+        )
+      ).void
+    )
+  }
+
   def warn(snapshot: SnapshotId, kind: String, detail: String): IO[Unit] =
     run(SnapshotWriterStatements.insertWarning, (snapshot, kind, detail)).void
 
@@ -304,19 +417,26 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
   /** The visibility flip of spec §4 item 3, plus the supersede of item 4.
     *
     * Both in one transaction, and both tiny: every read filters on `status`, so this single
-    * commit is the moment a snapshot exists as far as the API is concerned. Superseding the
+    * commit is the moment a snapshot exists as far as the API is concerned. Ending the
     * previous head in the same breath is what stops two snapshots of one ref being `ready`
     * at once — a state no read is written to expect.
+    *
+    * The ref is read off the row, not taken from the upload: a tag's upload may have kept
+    * a branch's head (ADR 0050). In order:
+    *
+    *   1. A snapshot that kept a branch's head for its release gives the head up if a
+    *      newer one became `ready` on that branch while this was being written. It was
+    *      written from the tag's job, which may finish long after the branch moved on,
+    *      and must not take the branch back to this commit.
+    *   2. The previous head of its ref ends ([[HeadEnding]]).
+    *   3. Whatever else was its tag's release stops being it ([[ReleaseTags]]).
     */
-  def markReady(
-      snapshot: SnapshotId,
-      repo: RepoId,
-      ref: String,
-      toolName: String,
-      sentinelRatio: Double
-  ): IO[Unit] =
+  def markReady(snapshot: SnapshotId, sentinelRatio: Double): IO[Unit] =
     session.transaction.use { _ =>
-      run(SnapshotWriterStatements.supersedePrevious, (repo, ref, toolName, snapshot)) *>
+      run(SnapshotWriterStatements.yieldToNewerHead, snapshot) *>
+        run(SnapshotWriterStatements.endOtherHeads, snapshot) *>
+        run(ReleaseTags.unmarkOthers, snapshot) *>
+        run(ReleaseTags.supersedeOthers, snapshot) *>
         run(SnapshotWriterStatements.markReady, (sentinelRatio, snapshot)).void
     }
 
@@ -357,6 +477,8 @@ final class SnapshotWriter private (session: Session[IO], objects: ObjectStore[I
 final case class SymbolRow(
     hash: Digest128,
     key: Digest128,
+    /** `SymbolKeys.nameKey`: what the symbol is called inside its package (ADR 0051). */
+    nameKey: Digest128,
     text: String,
     packageName: String,
     packageVersion: String,
@@ -407,6 +529,46 @@ object SnapshotWriter {
     new SnapshotWriter(session, objects)
 }
 
+/** The commit's snapshot as an upload found and removed it. `live` is whether it was
+  * somebody's answer, now or once its ingest finished.
+  */
+final case class ReplacedSnapshot(
+    id: SnapshotId,
+    ref: String,
+    kind: SnapshotKind,
+    fromProtectedRef: Boolean,
+    live: Boolean
+)
+
+/** The row an upload's snapshot is written as: its `ref`, `kind`, protection and the tag
+  * it is also the release of.
+  */
+final case class SnapshotRowPlan(
+    ref: String,
+    kind: SnapshotKind,
+    fromProtectedRef: Boolean,
+    releaseRef: Option[String]
+)
+
+object SnapshotRowPlan {
+
+  /** As the upload says, with one exception (ADR 0050 decision 3): a release's upload at
+    * a commit whose snapshot was a branch's, and somebody's answer, keeps that branch's
+    * head. The row keeps the branch's ref and protection, and the upload's ref is its
+    * `release_ref`. A pull request's snapshot, a `failed` or `superseded` one and a
+    * release are replaced by a plain release.
+    */
+  def of(request: SnapshotRequest, replaced: Option[ReplacedSnapshot]): SnapshotRowPlan =
+    replaced match {
+      case Some(old)
+          if request.kind == SnapshotKind.Release && old.live &&
+            old.kind == SnapshotKind.BranchHead && !old.ref.startsWith("refs/pull/") =>
+        SnapshotRowPlan(old.ref, SnapshotKind.BranchHead, old.fromProtectedRef, Some(request.ref))
+      case _ =>
+        SnapshotRowPlan(request.ref, request.kind, request.fromProtectedRef, None)
+    }
+}
+
 /** One `document` row. `facts` and `sourceUri` are null when the index carried no text
   * for the document (ADR 0014).
   */
@@ -434,8 +596,8 @@ final case class SourceTextClaim(
 
 private object SnapshotWriterStatements {
 
-  private val commitKey: Fragment[(RepoId, String, String)] =
-    sql"s.repo_id = ${Codecs.repoId} AND s.commit_sha = $text AND s.tool_name = $text"
+  private val commitKey: Fragment[(RepoId, String)] =
+    sql"s.repo_id = ${Codecs.repoId} AND s.commit_sha = $text"
 
   /** Whether snapshot `s` stands against an upload (ADR 0026): it is somebody's answer, now
     * or once its ingest finishes, and either it is from a protected ref and the upload may
@@ -447,34 +609,105 @@ private object SnapshotWriterStatements {
     sql"""(s.status IN ('pending', 'ingesting', 'ready')
            AND ((s.from_protected_ref AND NOT $bool) OR ($bool AND s.ref <> $text)))"""
 
-  /** Returns the id(s) it removed — one at most, since `(repo_id, commit_sha, tool_name)`
-    * is unique — so the caller can clean up that snapshot's object storage afterwards. A
-    * snapshot that [[standsAgainst]] the upload is left where it is.
+  private val replacedDecoder: Decoder[ReplacedSnapshot] =
+    (Codecs.snapshotId *: text *: Codecs.snapshotKind *: bool *: bool).to[ReplacedSnapshot]
+
+  /** Returns the row(s) it removed — one at most, since `(repo_id, commit_sha)` is unique —
+    * so the caller can clean up that snapshot's object storage afterwards, and see what the
+    * commit's snapshot was. A snapshot that [[standsAgainst]] the upload is left where it
+    * is.
     */
-  val deleteSnapshot: Query[((Boolean, Boolean, String), (RepoId, String, String)), SnapshotId] =
+  val deleteSnapshot: Query[((Boolean, Boolean, String), (RepoId, String)), ReplacedSnapshot] =
     sql"""DELETE FROM snapshot s
            WHERE NOT $standsAgainst AND $commitKey
-         RETURNING s.id""".query(Codecs.snapshotId)
+         RETURNING s.id, s.ref, s.kind, s.from_protected_ref,
+                   s.status IN ('pending', 'ingesting', 'ready')""".query(replacedDecoder)
 
-  val leftStanding: Query[((RepoId, String, String), (Boolean, Boolean, String)), SnapshotId] =
+  val leftStanding: Query[((RepoId, String), (Boolean, Boolean, String)), SnapshotId] =
     sql"""SELECT s.id FROM snapshot s
            WHERE $commitKey AND $standsAgainst""".query(Codecs.snapshotId)
 
-  private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest)] =
-    (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text *: text *: text *:
+  /** [[SnapshotWriter.takeHead]]: the upload's ref, its protection, the commit, and the
+    * upload as [[standsAgainst]] takes it. Only a `ready` snapshot's head is taken.
+    */
+  val takeHead: Query[
+    (String, Boolean, (RepoId, String), (Boolean, Boolean, String)),
+    SnapshotId
+  ] =
+    sql"""UPDATE snapshot s
+             SET release_ref = CASE WHEN s.kind = 'release' THEN s.ref ELSE s.release_ref END,
+                 kind = 'branch_head',
+                 ref = $text,
+                 from_protected_ref = $bool,
+                 kept_until = NULL
+           WHERE $commitKey
+             AND s.status = 'ready'
+             AND (s.kind = 'release' OR s.release_ref IS NOT NULL)
+             AND NOT $standsAgainst
+          RETURNING s.id""".query(Codecs.snapshotId)
+
+  /** The commit's snapshot, if it carries a release that a running job is still writing.
+    * Such a row is always a release's upload's, so the job is one whose upload is a
+    * release of this commit; the asking upload is a branch's, and never that job's own.
+    */
+  val releaseBeingWritten: Query[((RepoId, String), (Boolean, Boolean, String)), SnapshotId] =
+    sql"""SELECT s.id FROM snapshot s
+           WHERE $commitKey
+             AND s.status IN ('pending', 'ingesting')
+             AND (s.kind = 'release' OR s.release_ref IS NOT NULL)
+             AND NOT $standsAgainst
+             AND EXISTS (
+                   SELECT 1
+                     FROM ingest_job j
+                     JOIN index_upload u ON u.id = j.upload_id
+                    WHERE j.status = 'running'
+                      AND u.repo_id = s.repo_id
+                      AND u.commit_sha = s.commit_sha
+                      AND u.kind = 'release'
+                 )""".query(Codecs.snapshotId)
+
+  /** Every other `ready` snapshot on the ref of snapshot `me` stops being its head. */
+  val endOtherHeads: Command[SnapshotId] =
+    sql"""UPDATE snapshot s
+             SET #${HeadEnding.set("s")}
+            FROM snapshot me
+           WHERE me.id = ${Codecs.snapshotId}
+             AND s.repo_id = me.repo_id
+             AND s.ref = me.ref
+             AND s.status = 'ready'
+             AND s.id <> me.id""".command
+
+  /** A snapshot written with a branch's head kept for its release, when a head became
+    * `ready` on that branch after this row was created: it is the release alone.
+    */
+  val yieldToNewerHead: Command[SnapshotId] =
+    sql"""UPDATE snapshot me
+             SET kind = 'release', ref = me.release_ref, release_ref = NULL
+           WHERE me.id = ${Codecs.snapshotId}
+             AND me.release_ref IS NOT NULL
+             AND EXISTS (
+                   SELECT 1 FROM snapshot newer
+                    WHERE newer.repo_id = me.repo_id
+                      AND newer.ref = me.ref
+                      AND newer.status = 'ready'
+                      AND newer.id <> me.id
+                      AND newer.indexed_at > me.created_at
+                 )""".command
+
+  private val snapshotEncoder: Encoder[(RepoId, SnapshotRequest, SnapshotRowPlan)] =
+    (Codecs.repoId *: text *: text *: Codecs.snapshotKind *: text.opt *: text *:
       Codecs.snapshotStatus *: bool *: bool)
-      .contramap { (repo, request) =>
+      .contramap { (repo, request, row) =>
         (
           repo,
           request.commitSha,
-          request.ref,
-          request.kind,
-          request.metadata.tool.name,
-          request.metadata.tool.version,
+          row.ref,
+          row.kind,
+          row.releaseRef,
           request.metadata.projectRoot,
           // Not `pending`: the row exists because a worker is writing to it right now.
           SnapshotStatus.Ingesting,
-          request.fromProtectedRef,
+          row.fromProtectedRef,
           request.dependencies.isDefined
         )
       }
@@ -482,20 +715,28 @@ private object SnapshotWriterStatements {
   /** No row when the commit still has one: [[deleteSnapshot]] left it standing, or another
     * ingest of the same commit inserted first.
     */
-  val insertSnapshot: Query[(RepoId, SnapshotRequest), SnapshotId] =
+  val insertSnapshot: Query[(RepoId, SnapshotRequest, SnapshotRowPlan), SnapshotId] =
     sql"""INSERT INTO snapshot
-            (repo_id, commit_sha, ref, kind, tool_name, tool_version, project_root, status,
+            (repo_id, commit_sha, ref, kind, release_ref, project_root, status,
              from_protected_ref, has_dependency_list)
           VALUES ($snapshotEncoder)
-          ON CONFLICT (repo_id, commit_sha, tool_name) DO NOTHING
+          ON CONFLICT (repo_id, commit_sha) DO NOTHING
           RETURNING id""".query(Codecs.snapshotId)
 
+  /** Two parallel arrays, unnested: a snapshot has as many tools as its job had indexes. */
+  val insertTools: Command[(SnapshotId, Arr[String], Arr[String])] =
+    sql"""INSERT INTO snapshot_tool (snapshot_id, name, version)
+          SELECT ${Codecs.snapshotId}, name, version
+            FROM unnest(${_text}, ${_text}) AS t(name, version)
+          ON CONFLICT DO NOTHING""".command
+
   private val symbolEncoder: Encoder[SymbolRow] =
-    (Codecs.digest128 *: Codecs.digest128 *: text *: text *: text *: text *: bool *: text.opt *: int4.opt)
+    (Codecs.digest128 *: Codecs.digest128 *: Codecs.digest128 *: text *: text *: text *: text *: bool *: text.opt *: int4.opt)
       .contramap { row =>
         (
           row.hash,
           row.key,
+          row.nameKey,
           row.text,
           row.packageName,
           row.packageVersion,
@@ -508,7 +749,7 @@ private object SnapshotWriterStatements {
 
   def insertSymbols(size: Int): Command[List[SymbolRow]] =
     sql"""INSERT INTO symbol
-            (symbol_hash, symbol_key, symbol_text, pkg_name, pkg_version, descriptors,
+            (symbol_hash, symbol_key, name_key, symbol_text, pkg_name, pkg_version, descriptors,
              is_sentinel_package, display_name, kind_num)
           VALUES ${symbolEncoder.values.list(size)}
           ON CONFLICT (symbol_hash) DO UPDATE
@@ -673,6 +914,20 @@ private object SnapshotWriterStatements {
             JOIN package p ON p.name = d.name AND p.version = d.version
           ON CONFLICT DO NOTHING""".command
 
+  val insertAliases: Command[(SnapshotId, Boolean, Arr[String], Arr[String])] =
+    sql"""INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred)
+          SELECT ${Codecs.snapshotId}, a.name_a, a.name_b, $bool
+            FROM unnest(${_text}, ${_text}) AS a(name_a, name_b)
+          ON CONFLICT DO NOTHING""".command
+
+  val upsertCopies: Command[(RepoId, Arr[String], Arr[String], Arr[String], Arr[String])] =
+    sql"""INSERT INTO package_copy (repo_id, name_a, version_a, name_b, version_b)
+          SELECT ${Codecs.repoId}, c.name_a, c.version_a, c.name_b, c.version_b
+            FROM unnest(${_text}, ${_text}, ${_text}, ${_text})
+                 AS c(name_a, version_a, name_b, version_b)
+          ON CONFLICT (repo_id, name_a, version_a, name_b) DO UPDATE
+            SET version_b = EXCLUDED.version_b, stated_at = now()""".command
+
   val insertWarning: Command[(SnapshotId, String, String)] =
     sql"""INSERT INTO snapshot_warning (snapshot_id, kind, detail)
           VALUES (${Codecs.snapshotId}, $text, $text)""".command
@@ -703,14 +958,6 @@ private object SnapshotWriterStatements {
              start_line, start_character, end_line, end_character)
           VALUES ${rejectedRangeEncoder.values.list(size)}
           ON CONFLICT DO NOTHING""".command
-
-  /** Scoped to `tool_name` as well as `ref`: two tools indexing the same branch each keep
-    * their own `ready` head, so a second tool's snapshot must not supersede the first's.
-    */
-  val supersedePrevious: Command[(RepoId, String, String, SnapshotId)] =
-    sql"""UPDATE snapshot SET status = 'superseded'
-           WHERE repo_id = ${Codecs.repoId} AND ref = $text AND tool_name = $text
-             AND status = 'ready' AND id <> ${Codecs.snapshotId}""".command
 
   val markReady: Command[(Double, SnapshotId)] =
     sql"""UPDATE snapshot SET status = 'ready', sentinel_ratio = $float8, indexed_at = now()
