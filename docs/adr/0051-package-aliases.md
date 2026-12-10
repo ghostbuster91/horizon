@@ -252,6 +252,17 @@ is another axis of the same thing: one API, built another way.
   the staging table `index_upload_alias`, and the views `resolvable_snapshot`,
   `package_copy_in_force`, `package_alias` (the aliases in force, both ways round) and
   `head_consumption` (decision 9), which `droppable_release_snapshot` reads.
+- **A pair's smaller name is by the names' UTF-8 bytes** (`V24__alias_pair_byte_order.sql`,
+  `PackageAlias.ordered`). V21's check was `name_a < name_b`, which a database evaluates
+  under the collation it was created with, while ingest orders the pair before writing
+  it. RDS's default, `en_US.UTF-8`, ignores punctuation at the first level, so a pair
+  like `cont-management` and `content-activity` was written one way round and checked
+  the other, and the ingest failed on every attempt. The check now names `COLLATE "C"`,
+  and every pair written goes through `PackageAlias.ordered`. An order that Scala
+  computes and SQL checks has to be one neither side's settings change: never a bare
+  `<` on `text`, and never `String`'s own order. The tests' cluster is `C`, where the two
+  agreed by accident, so the tests of this run in a database with a collation that
+  ignores punctuation (`TestPostgres.Collation.Linguistic`).
 - `createIndexUpload` takes `packageAliases: [{ name, alias, version, aliasVersion }]`;
   with both versions an entry is a copy. A `*.aliases.txt` line is two fields, or four in
   that order: the package, its version, the package it carries, that one's version.

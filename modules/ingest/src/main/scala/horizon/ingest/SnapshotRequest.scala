@@ -1,5 +1,8 @@
 package horizon.ingest
 
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.Arrays
+
 import horizon.db.{DependencyScope, GheRepoId, SnapshotId, SnapshotKind, Visibility}
 import horizon.scip.index.{ScipMetadata, ToolInfo}
 
@@ -121,8 +124,19 @@ final case class PackageAlias(
 
 object PackageAlias {
 
+  /** The two names, smaller first, by their UTF-8 bytes: the order of Postgres's `"C"`
+    * collation, which is what `snapshot_package_alias` checks a pair by (V24).
+    *
+    * Not `String`'s own order, and not the database's. `String` compares UTF-16 code
+    * units, which puts a character outside the basic plane before U+E000 where the bytes
+    * put it after. A database orders by the collation it was created with, and RDS's
+    * default ignores punctuation, so `foo-b` sorts after `fooa` there. Every pair written
+    * to that table has to come through here.
+    */
   def ordered(one: String, other: String): (String, String) =
-    if one < other then (one, other) else (other, one)
+    if Arrays.compareUnsigned(one.getBytes(UTF_8), other.getBytes(UTF_8)) < 0
+    then (one, other)
+    else (other, one)
 
   private def named(field: String): Boolean = field.nonEmpty && field != "."
 }

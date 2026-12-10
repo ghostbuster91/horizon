@@ -282,6 +282,40 @@ object SchemaInvariantsSuite extends SimpleIOSuite {
     }
   }
 
+  pureTest("an alias pair is ordered by its names' bytes, whatever the database's collation") {
+    // ADR 0051, V24. Ingest orders a pair before it writes it, so the check has to be an
+    // order ingest can compute for itself. A database created with a language's collation
+    // (RDS's default) ignores punctuation, and sorts these two names the other way round
+    // than their bytes: `e` before `m`, where the bytes have `-` before `e`.
+    val Dashed     = "maven/com.example/cont-management"
+    val Plain      = "maven/com.example/content-activity"
+    val linguistic =
+      TestPostgres.migrated("invariants_alias_order", TestPostgres.Collation.Linguistic)
+    linguistic.withConnection { connection =>
+      val rows                              = Rows(connection)
+      val snapshot                          = rows.snapshot(rows.repo("acme", "aliased"))
+      def insert(a: String, b: String): Int =
+        connection.exec(
+          """INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred)
+             VALUES (?, ?, ?, false)""",
+          snapshot,
+          a,
+          b
+        )
+      // Or this test shows nothing: the database does order them against their bytes.
+      val orders = connection.queryOne(
+        """SELECT ?::text < ?::text, ?::text COLLATE "C" < ?::text COLLATE "C"""",
+        Dashed,
+        Plain,
+        Dashed,
+        Plain
+      )(row => (row.getBoolean(1), row.getBoolean(2)))
+      expect.same((false, true), orders) and
+        expect.same(SqlState.CheckViolation, SqlState.violationOf(insert(Plain, Dashed))) and
+        expect.same(1, insert(Dashed, Plain))
+    }
+  }
+
   pureTest("a repository's postings live in exactly one partition") {
     // What makes GC partition-local. Routing by hash means we cannot predict *which*
     // partition a repo lands in, but "all of one repo in one place, and the estate spread

@@ -627,7 +627,7 @@ private final case class ParsedDocument(
       .filterNot(_._2.isSentinelPackage)
       .groupMap((range, symbol) => (range, symbol.scheme, symbol.descriptors))(_._2.packageName)
       .values
-      .flatMap(_.distinct.sorted.combinations(2).map(pair => (pair(0), pair(1))))
+      .flatMap(_.distinct.combinations(2).map(pair => PackageAlias.ordered(pair(0), pair(1))))
       .toSet
 }
 

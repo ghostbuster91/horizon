@@ -44,14 +44,18 @@ final class Rows(connection: Connection) {
       status
     )
 
-  /** A package alias held by a snapshot (ADR 0051), stored smaller name first. */
+  /** A package alias held by a snapshot (ADR 0051), stored smaller name first: by the
+    * names' bytes (V24), which `"C"` is, whatever the database's own collation.
+    */
   def alias(snapshotId: Long, one: String, other: String, inferred: Boolean = false): Unit = {
     val _ = connection.exec(
-      "INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred) VALUES (?, ?, ?, ?)",
+      """INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred)
+         SELECT ?, LEAST(n.one, n.other), GREATEST(n.one, n.other), ?
+           FROM (SELECT ?::text COLLATE "C" AS one, ?::text COLLATE "C" AS other) n""",
       snapshotId,
-      if one < other then one else other,
-      if one < other then other else one,
-      inferred
+      inferred,
+      one,
+      other
     )
   }
 

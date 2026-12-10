@@ -60,19 +60,39 @@ object TestPostgres {
     * `name` ends up in the database name, so a failure can be traced to the suite that
     * produced it.
     */
-  def migrated(name: String): Database = {
-    val database = create(name)
+  def migrated(name: String, collation: Collation = Collation.Bytes): Database = {
+    val database = create(name, collation)
     val summary  = Migrations.run(database.jdbcUrl, database.user, database.password)
     require(summary.applied > 0, s"no migrations were applied to $name")
     database
   }
 
+  /** How a database orders text that names no collation of its own. */
+  enum Collation(val createOptions: String) {
+
+    /** The cluster's own, `C`: by bytes. What every suite gets unless it asks, so that a
+      * test asserting an `ORDER BY` reads the same on every machine.
+      */
+    case Bytes extends Collation("")
+
+    /** A language's order, with punctuation ignored at the first level: what glibc's
+      * `en_US.UTF-8` does, which is the collation of an RDS database nobody chose one
+      * for. For whatever has to hold in production and would hold in `C` by accident: an
+      * order the application computes and the database checks.
+      *
+      * Through ICU, which the server carries, rather than the host's `en_US.UTF-8`, which
+      * a machine may not have. `ka-shifted` is the ignoring of punctuation.
+      */
+    case Linguistic
+        extends Collation("TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US-u-ka-shifted'")
+  }
+
   /** Creates a fresh, empty database — for tests of migration itself. */
-  def create(name: String): Database = {
+  def create(name: String, collation: Collation = Collation.Bytes): Database = {
     val database = s"${name.toLowerCase}_${counter.incrementAndGet()}"
     cluster.withAdminConnection { connection =>
       Using.resource(connection.createStatement()) { statement =>
-        val _ = statement.execute(s"CREATE DATABASE $database")
+        val _ = statement.execute(s"CREATE DATABASE $database ${collation.createOptions}")
       }
     }
     Database(

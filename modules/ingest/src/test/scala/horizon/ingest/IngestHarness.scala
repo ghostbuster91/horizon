@@ -50,8 +50,11 @@ final class IngestHarness(val database: TestPostgres.Database, val objects: InMe
 
 object IngestHarness {
 
-  def create(name: String): IO[IngestHarness] =
-    InMemoryObjectStore.create.map(IngestHarness(TestPostgres.migrated(name), _))
+  def create(
+      name: String,
+      collation: TestPostgres.Collation = TestPostgres.Collation.Bytes
+  ): IO[IngestHarness] =
+    InMemoryObjectStore.create.map(IngestHarness(TestPostgres.migrated(name, collation), _))
 
   /** The real aggregated index: 26 documents of scip-java's own snapshot cases, with the
     * leaf-repository shape spec §7 says is the common case — every symbol it defines

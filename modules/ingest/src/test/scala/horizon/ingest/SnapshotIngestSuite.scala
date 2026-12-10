@@ -1,6 +1,7 @@
 package horizon.ingest
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import skunk.codec.all.*
 import skunk.implicits.*
 import weaver.IOSuite
@@ -1132,6 +1133,66 @@ object SnapshotIngestSuite extends IOSuite {
       aliases <- aliasRows(harness)
     } yield expect(
       aliases == List(("maven/com.example/foo_3", "maven/com.example/foo_sjs1_3", false))
+    )
+  }
+
+  test("an alias pair is written in its bytes' order, whatever the database's collation") {
+    // V24. A database created with a language's collation (RDS's default) ignores
+    // punctuation: there `content-activity` sorts before `cont-management` (`e` before
+    // `m`) and `foocore_3` before `foo-http_3`, the other way round than their bytes.
+    // The pair is ordered here and checked there, so both have to mean the bytes.
+    def foo(pkg: String) = s"scip-java maven maven/com.example/$pkg 1.0.0 com/example/Foo#"
+    val shared           = ScipDocument(
+      relativePath = "shared/src/Foo.scala",
+      language = Some("scala"),
+      occurrences = definedAt(1, foo("foocore_3"), foo("foo-http_3")),
+      symbols = Vector.empty,
+      text = None
+    )
+    val stated = Vector(
+      PackageAlias("maven/com.example/content-activity", "maven/com.example/cont-management")
+    )
+    for {
+      harness <- IngestHarness.create("ingest_alias_collation", TestPostgres.Collation.Linguistic)
+      // Or this test shows nothing: the database does order them against their bytes.
+      byCollation <- harness.one(sql"SELECT 'cont-management' < 'content-activity'".query(bool))
+      _           <- harness.ingest(
+             IngestHarness.request(name = "collated").copy(aliases = stated),
+             Vector(shared)
+           )
+      aliases <- aliasRows(harness)
+    } yield expect.all(
+      !byCollation,
+      aliases == List(
+        ("maven/com.example/cont-management", "maven/com.example/content-activity", false),
+        ("maven/com.example/foo-http_3", "maven/com.example/foocore_3", true)
+      )
+    )
+  }
+
+  test("a pair's smaller name is the one the database's \"C\" collation says") {
+    // `String`'s own order is by UTF-16 code unit, which differs from the bytes' where a
+    // character outside the basic plane meets one from U+E000 up.
+    val pairs = List(
+      "foo_2.13"        -> "foo_3",
+      "cont-management" -> "content-activity",
+      "Zeta"            -> "alpha",
+      "foo"             -> "foo_3",
+      "café"            -> "cafz",
+      "a😀"             -> "a�",
+      "a�"              -> "a😀",
+      "a😀"             -> "a퟿"
+    )
+    val smallerFirst = sql"""SELECT ($text COLLATE "C" < $text COLLATE "C") AS smaller_first"""
+      .query(bool)
+    for {
+      harness <- IngestHarness.create("ingest_alias_order", TestPostgres.Collation.Linguistic)
+      inSql   <- Sessions
+                 .single(harness.database.config)
+                 .use(session => pairs.traverse(pair => session.unique(smallerFirst)(pair)))
+    } yield expect.same(
+      inSql,
+      pairs.map((one, other) => PackageAlias.ordered(one, other) == (one, other))
     )
   }
 

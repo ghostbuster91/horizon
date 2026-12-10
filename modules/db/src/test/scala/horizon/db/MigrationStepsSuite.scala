@@ -183,6 +183,45 @@ object MigrationStepsSuite extends SimpleIOSuite {
     }
   }
 
+  pureTest("V24 turns an alias pair held in the database's order into its bytes' order") {
+    // What V21's check let in where the database's collation ignores punctuation: there
+    // `content-activity` is the smaller name, and by its bytes `cont-management` is.
+    val Dashed   = "maven/com.example/cont-management"
+    val Plain    = "maven/com.example/content-activity"
+    val database = TestPostgres.create("step_alias_order", TestPostgres.Collation.Linguistic)
+    upTo(database, "23")
+    database.withConnection { connection =>
+      val rows                                               = Rows(connection)
+      val snapshot                                           = rows.snapshot(repo(connection, "aliased"))
+      def held(a: String, b: String, inferred: Boolean): Int =
+        connection.exec(
+          """INSERT INTO snapshot_package_alias (snapshot_id, name_a, name_b, inferred)
+             VALUES (?, ?, ?, ?)""",
+          snapshot,
+          a,
+          b,
+          inferred
+        )
+      val _ = held(Plain, Dashed, inferred = true)
+      // A pair both orders agree on stays as it is.
+      val _ = held("maven/com.example/foo_2.13", "maven/com.example/foo_3", inferred = false)
+    }
+    migrate(database)
+    val pairs = database.withConnection(
+      _.query(
+        """SELECT name_a, name_b, inferred FROM snapshot_package_alias
+            ORDER BY name_a COLLATE "C""""
+      )(row => (row.getString(1), row.getString(2), row.getBoolean(3)))
+    )
+    expect.same(
+      Vector(
+        (Dashed, Plain, true),
+        ("maven/com.example/foo_2.13", "maven/com.example/foo_3", false)
+      ),
+      pairs
+    )
+  }
+
   private def posted(
       connection: java.sql.Connection,
       symbolId: Long,
