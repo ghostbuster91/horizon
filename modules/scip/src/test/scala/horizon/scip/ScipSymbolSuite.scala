@@ -47,6 +47,38 @@ object ScipSymbolSuite extends SimpleIOSuite {
     expect(global("scip-java maven . 1.0 minimized/Methods#").isSentinelPackage)
   }
 
+  pureTest("a package made local is the sentinel to everything that asks, and keeps its name") {
+    val Right(symbol: ScipSymbol.Global) =
+      ScipSymbol.parse("scip-java maven ./maven/com.acme/app . acme/Main#"): @unchecked
+    expect(symbol.isSentinelPackage) and
+      expect.same(PackageCoordinates.Unknown, symbol.coordinates) and
+      expect.same("./maven/com.acme/app", symbol.packageName) and
+      // A name that only begins with a dot is somebody's package.
+      expect(!PackageCoordinates.isLocal(".config/tool")) and
+      expect(!PackageCoordinates.isLocal("maven/com.acme/app"))
+  }
+
+  pureTest("a local name is the package's own, with the builds of one module under one") {
+    expect.same("./maven/com.acme/app", PackageCoordinates.localName("maven/com.acme/app_3")) and
+      expect.same(
+        "./maven/com.acme/app",
+        PackageCoordinates.localName("maven/com.acme/app_2.13")
+      ) and
+      expect.same(
+        "./maven/com.acme/app",
+        PackageCoordinates.localName("maven/com.acme/app_sjs1_3")
+      ) and
+      // No Scala suffix, and no Maven artifact: the name as it is.
+      expect.same(
+        "./maven/com.acme/guava",
+        PackageCoordinates.localName("maven/com.acme/guava")
+      ) and
+      expect.same("./example.com/m", PackageCoordinates.localName("example.com/m")) and
+      // Already local: said once.
+      expect.same("./example.com/m", PackageCoordinates.localName("./example.com/m")) and
+      expect.same(".", PackageCoordinates.localName("."))
+  }
+
   pureTest("an unrecognised package name is preserved, not guessed at") {
     expect.same(
       PackageCoordinates.Other("react", "18.2.0"),

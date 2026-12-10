@@ -120,10 +120,11 @@ operation SearchText {
 operation DescribeSymbol {
     input := {
         /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
-        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
-        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
-        /// module indexed without a version) is one repository's own: the same string is
-        /// another symbol in another repository, so give `in` with it. A symbol local to a
+        /// package name or version is `.` (`scip-java maven . . ...` or `scip-java maven
+        /// ./maven/com.acme/app . ...`, the code of a repository that publishes no package;
+        /// `scip-go gomod example.com/m . ...`, a module indexed without a version) is one
+        /// repository's own: the same string is another symbol in another repository, so
+        /// give `in` with it. A symbol local to a
         /// function (`local 3`) cannot be named this way: use `at`.
         symbol: String
 
@@ -182,10 +183,11 @@ operation DescribeSymbol {
 operation FindReferences {
     input := {
         /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
-        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
-        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
-        /// module indexed without a version) is one repository's own: the same string is
-        /// another symbol in another repository, so give `in` with it. A symbol local to a
+        /// package name or version is `.` (`scip-java maven . . ...` or `scip-java maven
+        /// ./maven/com.acme/app . ...`, the code of a repository that publishes no package;
+        /// `scip-go gomod example.com/m . ...`, a module indexed without a version) is one
+        /// repository's own: the same string is another symbol in another repository, so
+        /// give `in` with it. A symbol local to a
         /// function (`local 3`) cannot be named this way: use `at`.
         symbol: String
 
@@ -236,10 +238,11 @@ operation FindReferences {
 operation FindImplementations {
     input := {
         /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
-        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
-        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
-        /// module indexed without a version) is one repository's own: the same string is
-        /// another symbol in another repository, so give `in` with it.
+        /// package name or version is `.` (`scip-java maven . . ...` or `scip-java maven
+        /// ./maven/com.acme/app . ...`, the code of a repository that publishes no package;
+        /// `scip-go gomod example.com/m . ...`, a module indexed without a version) is one
+        /// repository's own: the same string is another symbol in another repository, so
+        /// give `in` with it.
         symbol: String
 
         /// The repository `symbol` belongs to. Needed when the symbol's package name or

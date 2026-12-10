@@ -283,15 +283,19 @@ classes of one name. A repository that publishes nothing says so
 horizon upload --index index.scip --all-packages-local --wait
 ```
 
-Every package the index defines is then uploaded as that repository's own code, as a
-build that states no coordinates is: navigation inside the repository and into its
-dependencies is unchanged, and nothing in another repository is joined with it. The CLI
-lists the packages it made local. Do not pass it for a repository that publishes
+Every package the index defines is then uploaded as that repository's own code, under a
+local name: `maven/com.example/app_3` at any version becomes `./maven/com.example/app`,
+with no version. Navigation inside the repository and into its dependencies is unchanged,
+two modules of the repository stay two packages, and nothing in another repository is
+joined with it. The builds of one module (`app_3`, `app_2.13`, `app_sjs1_3`) share a local
+name, so a class of their shared sources is one symbol. The CLI lists the packages it made
+local and what each is called now. Do not pass it for a repository that publishes
 anything, since every link into that repository stops; it is refused for a release.
 
-A symbol of such a repository is the same string in every one of them, so asking about
-it by its string names the repository: `in` on `describe_symbol`, `find_references` and
-`find_implementations` (`--in-repository owner/name` on the command line).
+A symbol of such a repository is the same string in every repository built from the same
+template, so asking about it by its string names the repository: `in` on
+`describe_symbol`, `find_references` and `find_implementations` (`--in-repository
+owner/name` on the command line).
 
 #### One package under several names
 

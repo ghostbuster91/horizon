@@ -58,6 +58,26 @@ object SymbolKeysSuite extends SimpleIOSuite {
 
   // --- a package with no version (scip-go outside git) ---------------------------
 
+  pureTest("a local package's symbols are their repository's, and one module's") {
+    // ADR 0053: a package its repository's upload made local keeps its name, so that two
+    // modules of one repository that each define `acme/Main#` are two symbols, and is the
+    // sentinel in everything else: nothing of it is shared with another repository.
+    val api    = global("scip-java maven ./maven/com.acme/api . acme/Main#")
+    val worker = global("scip-java maven ./maven/com.acme/worker . acme/Main#")
+    expect(api.isSentinelPackage) and
+      expect(api.isRepoScoped) and
+      expect(SymbolKeys.symbolHash(api, repoA) != SymbolKeys.symbolHash(api, repoB)) and
+      expect(SymbolKeys.symbolKey(api, repoA) != SymbolKeys.symbolKey(api, repoB)) and
+      expect(SymbolKeys.symbolHash(api, repoA) != SymbolKeys.symbolHash(worker, repoA)) and
+      expect(SymbolKeys.symbolKey(api, repoA) != SymbolKeys.symbolKey(worker, repoA)) and
+      expect.same(SymbolKeys.symbolKey(api, repoA), SymbolKeys.symbolKey(api, repoA)) and
+      // Nor is it the package it was made from, in any repository.
+      expect(
+        SymbolKeys.symbolKey(api, repoA) !=
+          SymbolKeys.symbolKey(global("scip-java maven maven/com.acme/api 1.0 acme/Main#"), repoA)
+      )
+  }
+
   pureTest("a symbol of unknown version never shares an exact hash across repos") {
     // scip-go writes `.` for the version of a module it cannot version. Two repositories
     // that both did would otherwise share a definition, resolved as an exact match.

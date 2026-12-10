@@ -1,10 +1,11 @@
 # 0053: A repository that publishes nothing says so, and a symbol can be asked about in a repository
 
-- **Status**: Accepted. It adds a way into spec §2 step 2 (the sentinel) and a way to name
-  a symbol of it, changes what `Symbol.relationships` reads for a symbol named by its
-  string, and withdraws the rule that a shipped query is never edited (ADR 0010, 0011,
-  0035, 0041, 0047). Tested against constructed indexes and rows; not yet run on a real
-  pair of services.
+- **Status**: Accepted. It adds a way into spec §2 step 2 (the sentinel), a second
+  spelling of it that keeps a package's name, and a way to name a symbol of it; changes
+  what `Symbol.relationships` reads for a symbol named by its string; and withdraws the
+  rule that a shipped query is never edited (ADR 0010, 0011, 0035, 0041, 0047). Tested
+  against constructed indexes and rows, and end to end through the CLI, the worker and
+  the tools; not yet run on a real pair of services.
 
 ## Context
 
@@ -73,13 +74,35 @@ on them being distinct, since the module is never published.
    CLI's merge already does to every document it writes.
 5. **The build says so**: our scip-java fork's sbt plugin reads `publish / skip`. Not
    relied on: the template does not set it.
+6. **Every package written as `. .`**, the sentinel as scip-java writes it. Built first,
+   and replaced: the sentinel is one package for a repository, so two modules that each
+   define `acme/Main#` became one symbol with two definitions. Go-to-definition from one
+   module's code could land in the other's class, and their callers and supertypes were
+   added up. An sbt build had kept them apart by their coordinates, so the flag took away
+   what told them apart.
 
 ## Decision
 
 1. **`horizon upload --all-packages-local` says the repository publishes nothing.** The
-   CLI then writes every package its indexes define as the sentinel package, in the one
-   index it sends (ADR 0049). Nothing is sent to say so, and the server does nothing new:
-   the symbols arrive as a repository's do that states no coordinates.
+   CLI then writes every package its indexes define as a **local package**, in the one
+   index it sends (ADR 0049). Nothing else is sent to say so.
+   - **A local package is `./<name>`, with no version**: `maven/com.example/app_3 0.1.0`
+     becomes `./maven/com.example/app .`. No package manager's names begin with `./`, so
+     the form is never one a build resolved.
+   - **Horizon reads a local package as the sentinel.** `ScipSymbol.Global.isSentinelPackage`
+     is true of it (`PackageCoordinates.isLocal`), and every rule made for `. .` is asked
+     through that: the repository in `symbol_hash` and in `symbol_key`, the stop in
+     resolution, no `package` row, no alias. That is the whole server change.
+   - **The name is kept so that two modules of a repository are two packages.** The
+     package name is in the hash and in the key, so two modules' classes of one name are
+     two symbols, as they were under the coordinates the build stated.
+   - **The builds of one module share a local name**: the artifact's name without its
+     platform's and Scala version's suffix (`CrossBuild`), so `app_3`, `app_2.13` and
+     `app_sjs1_3` are `./maven/com.example/app`. A class of the sources they share is
+     then one symbol. Under their own names they would be two, and nothing could join
+     them, since a local package cannot be aliased.
+   - **It has no version.** Nothing outside the repository resolves into it by one, and
+     a version that changes with every commit would make every commit's symbols new rows.
    - **Which packages** is decided by definition occurrences in the indexes' documents:
      a package, at a version, some symbol of which a document defines. That is the rule
      ingest reads a snapshot's provided packages by. A `SymbolInformation` or an
@@ -90,16 +113,18 @@ on them being distinct, since the module is never published.
      occurrence, a symbol's own entry, its enclosing symbol, a relationship, a
      signature's occurrences, and the same fields of `external_symbols`. A symbol left
      under its old name would be another symbol than its own definition.
-   - Two symbols that become one are written once. Two builds of a library define one
-     class of a shared source under two package names (ADR 0049, 0051); as the sentinel
-     they are one symbol, with one occurrence for a range and roles and one entry
-     carrying the relationships of both.
+   - Two symbols that become one are written once. Two builds of a module define one
+     class of a shared source under two package names (ADR 0049, 0051); under their one
+     local name they are one symbol, with one occurrence for a range and roles and one
+     entry carrying the relationships of both.
    - A package of unknown version (`example.com/m .`) that the indexes define is made
-     local too. Its hash is already its repository's and its key is not.
+     local too (`./example.com/m .`). Its hash is already its repository's and its key is
+     not.
    - The indexes are read twice, the first time for what they define.
-   - **The CLI lists the packages it made local**, by name, on stderr. A definition
-     attributed to a dependency's package would make that package local, and navigation
-     into the dependency would stop with nothing else to show for it.
+   - **The CLI lists the packages it made local**, each with its local name, on stderr.
+     A definition attributed to a dependency's package would make that package local,
+     and navigation into the dependency would stop with nothing else to show for it; and
+     two packages listed under one local name are one package from then on.
    - The upload's dependency list (ADR 0036) and its stated aliases (ADR 0051) leave out
      a package that was made local: it is no longer a package.
    - **Refused for a release.** A release is kept for the packages it provides to
@@ -155,7 +180,8 @@ on them being distinct, since the module is never published.
     position needed before this.
   - `describe_symbol` by string no longer mixes the supertypes of a pull request, another
     version, or another repository with the ones of the definition it shows.
-  - An sbt service and a Gradle service that publish nothing are stored alike.
+  - A repository's modules keep their names: a class is its module's, and a symbol
+    string still says which module it is from.
 - **What gets harder**
   - **It is all or nothing.** A repository that publishes a library and also has the
     templated module cannot use the flag, and its copy of that package keeps joining
@@ -163,10 +189,22 @@ on them being distinct, since the module is never published.
     (ADR 0029), has to know whether the repository publishes.
   - **The flag on a repository that does publish cuts every link into it**, and nothing
     refuses it: the list on stderr is the only sign.
-  - **The package's name is gone from the symbol strings**, and with it from
-    `package_provided_by`. Two local packages of one repository that define the same
-    name are one symbol with two definitions, as two source sets of a sentinel
-    repository already are.
+  - **A second spelling of the sentinel.** Whatever recognises it has to ask
+    `isSentinelPackage` or `PackageCoordinates.isLocal`; a comparison with `.` misses a
+    local package.
+  - **Two modules that state the same coordinates are still one package**: two builds of
+    one repository indexed together, each with a module named alike. Nothing in the
+    index tells them apart.
+  - **The builds of one module are one package, read off a naming convention.** A class
+    that each platform defines in its own sources (`jvm/Platform.scala`,
+    `js/Platform.scala`) is one symbol with two definitions, and a module whose name
+    only looks like another's build (`tool_3` beside `tool`) is merged with it. The
+    CLI's list shows both.
+  - **A local package is not in `package_provided_by`**, and its version is gone from
+    the symbol strings.
+  - **A Gradle or Maven build that states no coordinates is unchanged**: its modules are
+    all `. .`, and two of them that define one name are still one symbol. The flag does
+    nothing for it, since it defines no package.
   - **A string of such a symbol needs `in`.** Without it the tools answer that the
     string does not say whose symbol it is.
   - **Snapshots indexed before the flag keep the old names.** A default branch's head is
@@ -182,7 +220,11 @@ on them being distinct, since the module is never published.
 - **Invariants**
   - What makes a package local is a definition occurrence in a document of the upload.
     Never a description, and never anything the server works out.
-  - After the rewrite no symbol of a local package is named anywhere in the index.
+  - After the rewrite no symbol is named under a package the indexes define: each is
+    under that package's local name.
+  - A local package is the sentinel to every rule. Anything new that treats the sentinel
+    specially asks `isSentinelPackage`, and so treats a local package the same.
+  - A local package's name is never compared with a published package's: `./x` is not `x`.
   - `symbol(text, in)` and a position in that snapshot answer alike.
   - Relationships are read from one snapshot, unless the symbol resolves nowhere.
   - Nothing detects that two repositories state the same coordinates, and nothing
@@ -203,6 +245,10 @@ on them being distinct, since the module is never published.
 
 ## As implemented
 
+- The form is `PackageCoordinates.LocalPrefix`, `isLocal` and `localName`, in `scip`:
+  `isSentinelPackage` and `classify` ask `isLocal`, and nothing else in the server
+  changed for it. `PackageAlias.wellFormed` and `createIndexUpload`'s validation refuse
+  a local name where they refused `.`.
 - The rewrite is `LocalPackages`, in `scip-index` beside `ScipIndexMerge`, which runs its
   first pass for a single index too when asked. `Renaming` is the walk over every place a
   document names a symbol, shared with the `local N` renumbering. `RawFrames` hands each
@@ -217,6 +263,10 @@ on them being distinct, since the module is never published.
   The symbol is then built with a `SymbolOrigin`, so no resolver learnt anything new.
 - `ResolvedDefinitionView` carries the symbol found and its repository's organization,
   which the relationships are read under and the origin of each related symbol is made of.
+- `Main.upload` is `horizon upload` over a client it is given, so that
+  `CliEndToEndSuite` runs the command itself: two services built from one template and
+  the repository of the model they generate from, uploaded, ingested and asked about
+  through the tools.
 - scip-java's dependency files do not list a build's own modules
   (`*.dependency-scopes.txt` has external dependencies only, and `DependencyLists` leaves
   a project's own output out of `*dependencies.txt`), so the filter on the dependency

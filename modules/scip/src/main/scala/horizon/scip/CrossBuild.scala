@@ -18,6 +18,8 @@ package horizon.scip
   * artifacts there are, and this says which of them are builds of one. The api reads it
   * too, to show an admin the builds of a library as one line, and for nothing else: an
   * approval is expanded by what the repositories have, not by what a name looks like.
+  * `PackageCoordinates.localName` reads it for a repository's own modules (ADR 0053),
+  * where the convention is the build's own: the builds of one module are one local package.
   */
 object CrossBuild {
 

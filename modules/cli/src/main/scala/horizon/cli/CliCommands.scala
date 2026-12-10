@@ -121,7 +121,7 @@ final case class UploadOptions(
       */
     aliasPaths: List[Path] = Nil,
     /** `--all-packages-local`: the repository publishes nothing, so every package its
-      * indexes define is uploaded as the sentinel package (ADR 0053).
+      * indexes define is uploaded as a local package (ADR 0053).
       */
     allPackagesLocal: Boolean = false
 ) {
@@ -409,9 +409,10 @@ object CliCommands {
           .flag(
             "all-packages-local",
             help = "This repository publishes nothing: upload every package its indexes " +
-              "define as the repository's own code, joined with no other repository's, as " +
-              "a build that states no coordinates is. Its symbols are then asked about " +
-              "with the repository named, or by position. Not for a release."
+              "define as the repository's own code, joined with no other repository's. " +
+              "Each is renamed (maven/g/app_3 becomes ./maven/g/app), so its modules stay " +
+              "apart. Its symbols are then asked about with the repository named, or by " +
+              "position. Not for a release."
           )
           .orFalse
 

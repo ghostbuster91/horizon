@@ -137,7 +137,12 @@ For a symbol referenced in snapshot `T`:
    repo-local and genuinely collides across repos — never join on it. Leaf
    repositories are the common case (§7), so this branch is hot, not exceptional.
    A build that states coordinates for code it never publishes gets here by its upload
-   saying so (`--all-packages-local`, ADR 0053), never by Horizon working it out.
+   saying so (`--all-packages-local`, ADR 0053), never by Horizon working it out. Its
+   packages arrive as **local packages**, `./<name>` with no version
+   (`./maven/com.example/app .`), and a local package is the sentinel in every rule here
+   and below: the repository is in its hash and its key, it is no `package` row, and
+   nothing joins on it. The name stays so that two modules of one repository are two
+   packages.
 3. **Exact match on `symbol_hash`**, across release snapshots and default-branch heads
    alike. This is the hot path and the expected outcome: one hash lookup, no ranking.
    A hit here is **precise** — right overload, right signature, by construction. A
@@ -561,7 +566,8 @@ type Query {
   repository(owner: String!, name: String!): Repository
   repositories(first: Int, after: String, query: String): RepositoryConnection!
   # A raw SCIP symbol string. With `in`, asked about in that repository's snapshot, as a
-  # position in one of its files asks (ADR 0053): what names a symbol of the sentinel.
+  # position in one of its files asks (ADR 0053): what names a symbol of the sentinel
+  # or of a local package.
   symbol(text: String!, in: SymbolRepositoryInput): Symbol
   # An admin's (ADR 0037): Maven libraries indexed code uses and nothing provides, and
   # the ones approved for indexing.
@@ -808,10 +814,10 @@ warn on an all-sentinel upload — that would fire on every service we have.
 every project, and a module many repositories declare from one template then has the same
 coordinates in each, over different code: real-looking coordinates that behave like the
 sentinel. `horizon upload --all-packages-local` says the repository publishes nothing, and
-the CLI writes every package its indexes define as the sentinel, so such a repository is
-the leaf the rest of this section describes. Horizon never infers it from two
-repositories providing one package: that is also what a library indexed from its jar and
-from its repository looks like.
+the CLI writes every package its indexes define as a local package (`./<name>`, §2 step
+2), so such a repository is the leaf the rest of this section describes, with its modules
+still told apart. Horizon never infers it from two repositories providing one package:
+that is also what a library indexed from its jar and from its repository looks like.
 
 Two requirements survive this, and the first becomes *more* important rather than less:
 

@@ -16,7 +16,7 @@ import com.google.protobuf.{
 }
 import org.scip_code.scip as wire
 
-import horizon.scip.ScipSymbol
+import horizon.scip.{PackageCoordinates, ScipSymbol}
 
 /** Writes the indexes of one job as one index (ADR 0049), filling in `Document.text` on the
   * way as [[ScipTextFill]] describes.
@@ -37,7 +37,7 @@ import horizon.scip.ScipSymbol
   *     without being interpreted.
   *   - The tracked files no index names, once, and which indexed files git does not track,
   *     asked of the whole checkout.
-  *   - With `allPackagesLocal`, every package the indexes define written as the sentinel
+  *   - With `allPackagesLocal`, every package the indexes define written as a local
   *     package ([[LocalPackages]], ADR 0053).
   *
   * What is kept of [[ScipTextFill]]'s promise: a document that needs neither a text, a new
@@ -68,8 +68,9 @@ object ScipIndexMerge {
   )
 
   /** What a merge wrote: the fill's totals, and the tool of each index, in the order the
-    * indexes were given, each once. `localPackages` is every package written as the
-    * sentinel, as `(name, version)`, sorted: empty unless the merge was asked to.
+    * indexes were given, each once. `localPackages` is every package written as a local
+    * one, as the `(name, version)` the indexes gave it, sorted: empty unless the merge was
+    * asked to.
     */
   final case class Result(
       summary: FillSummary,
@@ -85,7 +86,7 @@ object ScipIndexMerge {
     * `read` is not used, each index having its own ([[IndexPlacement.texts]]).
     *
     * `allPackagesLocal` says the repository publishes nothing (ADR 0053): every package a
-    * document of these indexes defines a symbol of is written as the sentinel package,
+    * document of these indexes defines a symbol of is written as a local package,
     * wherever one of its symbols is named.
     *
     * `out` is not closed; the caller owns it. It is flushed before returning.
@@ -154,7 +155,7 @@ object ScipIndexMerge {
   )
 
   /** What the first pass learnt: where each index is rooted, for each path more than one
-    * document names, how many do, and the packages to write as the sentinel (ADR 0053).
+    * document names, how many do, and the packages to write as local ones (ADR 0053).
     * Empty for a single index whose packages stay as they are, which is read once.
     */
   private final case class Scan(
@@ -775,16 +776,18 @@ private object Renaming {
       .build
 }
 
-/** The packages a repository that publishes nothing defines, written as the sentinel
-  * package (ADR 0053).
+/** The packages a repository that publishes nothing defines, written as local packages
+  * (ADR 0053).
   *
   * A build can state coordinates for code it never publishes: sbt does for every project,
   * and a module many repositories declare from one template then has the same coordinates
   * in each, over different code. Its symbols are the same strings everywhere, so Horizon
   * joins them. `horizon upload --all-packages-local` says the repository publishes
-  * nothing, and its symbols are then written as a repository's are that states no
-  * coordinates at all (notes §8): in the `. .` package, which is never joined across
-  * repositories (spec §2 step 2).
+  * nothing, and each of its packages is then written under its local name
+  * (`PackageCoordinates.localName`: `./maven/com.acme/app`), with no version. Horizon
+  * reads such a package as it reads the `. .` sentinel (notes §8), which is never joined
+  * across repositories (spec §2 step 2), and the name keeps two modules of the repository
+  * apart, where the sentinel alone would make one symbol of two classes of one name.
   *
   *   - **Which packages** is decided by the documents' definition occurrences alone, the
   *     rule ingest reads a snapshot's provided packages by: a package, at a version, some
@@ -794,16 +797,16 @@ private object Renaming {
   *   - **Which symbols** is every symbol of those packages, wherever one is named,
   *     `external_symbols` included: a symbol left under its old name would be another
   *     symbol than its own definition.
-  *   - Two symbols that become one (two builds of a library defining one class in a shared
-  *     source) are written once: one occurrence for a range, symbol and roles, one entry
-  *     with the relationships of both.
+  *   - The builds of one module share a local name, so two symbols that become one (two
+  *     builds defining one class in a shared source) are written once: one occurrence for
+  *     a range, symbol and roles, one entry with the relationships of both.
   */
 private object LocalPackages {
 
-  private val Sentinel: String = horizon.scip.PackageCoordinates.SentinelName
+  private val NoVersion: String = PackageCoordinates.SentinelName
 
   /** The packages `document` defines a symbol of, as `(name, version)`. Never the sentinel
-    * package, which is local already.
+    * package nor a local one, which are local already.
     */
   def defined(document: wire.Document): Set[(String, String)] =
     document.getOccurrencesList.asScala.iterator
@@ -814,8 +817,8 @@ private object LocalPackages {
       .map(symbol => (symbol.packageName, symbol.packageVersion))
       .toSet
 
-  /** `document` with every symbol of the `local` packages in the sentinel package; `None`
-    * when it names none of them, and is to be written as it arrived.
+  /** `document` with every symbol of the `local` packages under its package's local
+    * name; `None` when it names none of them, and is to be written as it arrived.
     */
   def localized(document: wire.Document, local: Set[(String, String)]): Option[wire.Document] =
     if local.isEmpty then None
@@ -846,20 +849,25 @@ private object LocalPackages {
       case _                                                           => None
     }
 
-  /** Each of `symbols` that belongs to a `local` package, with its name in the sentinel. */
+  /** Each of `symbols` that belongs to a `local` package, with what it is called there. A
+    * local package has no version: nothing outside its repository resolves into it by one,
+    * and without it a symbol is the same row from one commit to the next.
+    */
   private def moved(symbols: Iterator[String], local: Set[(String, String)]): Map[String, String] =
     symbols.distinct.flatMap { text =>
       global(text)
         .filter(symbol => local((symbol.packageName, symbol.packageVersion)))
-        .map(symbol => text -> symbol.under(Sentinel, Sentinel).text)
+        .map(symbol =>
+          text -> symbol.under(PackageCoordinates.localName(symbol.packageName), NoVersion).text
+        )
     }.toMap
 
-  /** `document` with each of the `sentinel` symbols written once where two became one. */
-  private def once(document: wire.Document, sentinel: Set[String]): wire.Document = {
+  /** `document` with each of the `local` symbols written once where two became one. */
+  private def once(document: wire.Document, local: Set[String]): wire.Document = {
     val (occurrences, _) = document.getOccurrencesList.asScala.foldLeft(
       (Vector.empty[wire.Occurrence], Set.empty[Either[wire.Occurrence, (ScipRange, String, Int)]])
     ) { case ((kept, seen), occurrence) =>
-      if !sentinel(occurrence.getSymbol) then (kept :+ occurrence, seen)
+      if !local(occurrence.getSymbol) then (kept :+ occurrence, seen)
       else {
         val identity = MergedDocument.identityOf(occurrence)
         if seen(identity) then (kept, seen) else (kept :+ occurrence, seen + identity)
@@ -868,7 +876,7 @@ private object LocalPackages {
     val (symbols, _) = document.getSymbolsList.asScala.foldLeft(
       (Vector.empty[wire.SymbolInformation], Map.empty[String, Int])
     ) { case ((kept, at), symbol) =>
-      at.get(symbol.getSymbol).filter(_ => sentinel(symbol.getSymbol)) match {
+      at.get(symbol.getSymbol).filter(_ => local(symbol.getSymbol)) match {
         case Some(index) =>
           (kept.updated(index, MergedDocument.withRelationshipsOf(kept(index), symbol)), at)
         case None =>

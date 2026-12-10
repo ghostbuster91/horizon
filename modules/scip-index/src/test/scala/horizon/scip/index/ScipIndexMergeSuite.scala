@@ -426,7 +426,7 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
       }
   }
 
-  test("all packages local: every package a document defines is written as the sentinel") {
+  test("all packages local: every package a document defines is written under its local name") {
     val gen      = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#"
     val method   = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#get()."
     val impl     = "scip-java maven maven/com.acme/service_3 0.1.0 acme/OrdersImpl#"
@@ -434,10 +434,10 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
     val shape    = "scip-smithy maven maven/com.acme/orders 2.4.0 orders/OrdersApi#"
     val library  = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
     val any      = "scip-java maven jdk 17 java/lang/Object#"
-    val localGen = "scip-java maven . . orders/OrdersApiGen#"
-    val localGet = "scip-java maven . . orders/OrdersApiGen#get()."
-    val localImp = "scip-java maven . . acme/OrdersImpl#"
-    val localIm2 = "scip-java maven . . acme/OrdersImpl#get()."
+    val localGen = "scip-java maven ./maven/com.acme/generated . orders/OrdersApiGen#"
+    val localGet = "scip-java maven ./maven/com.acme/generated . orders/OrdersApiGen#get()."
+    val localImp = "scip-java maven ./maven/com.acme/service . acme/OrdersImpl#"
+    val localIm2 = "scip-java maven ./maven/com.acme/service . acme/OrdersImpl#get()."
 
     val generated = document("gen/OrdersApiGen.scala", "scala").toBuilder
       .addOccurrences(occurrence(1, 6, 18, gen, roles = 1))
@@ -520,8 +520,11 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
         document("src/A.scala", "scala").toBuilder
           .setText("val a = 1\n")
           .addOccurrences(occurrence(1, 4, 11, library))
-          // Already local: the sentinel is not a package to name.
+          // Already local: neither the sentinel nor a local package is one to name.
           .addOccurrences(occurrence(2, 6, 7, "scip-java maven . . acme/A#", roles = 1))
+          .addOccurrences(
+            occurrence(3, 6, 7, "scip-java maven ./maven/com.acme/app . acme/B#", roles = 1)
+          )
           .addSymbols(information(library))
       )
       .addExternalSymbols(information(library))
@@ -536,7 +539,7 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
   test("all packages local: two builds' symbols for one definition are written once") {
     val shared3                                              = "scip-java maven maven/com.acme/lib_3 1.0 acme/Shared#"
     val shared2                                              = "scip-java maven maven/com.acme/lib_2.13 1.0 acme/Shared#"
-    val local                                                = "scip-java maven . . acme/Shared#"
+    val local                                                = "scip-java maven ./maven/com.acme/lib . acme/Shared#"
     val any                                                  = "scip-java maven jdk 17 java/lang/Object#"
     val other                                                = "scip-java maven jdk 17 java/io/Serializable#"
     def build(symbol: String, parent: String): wire.Document =
@@ -601,7 +604,38 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
     )
     mergeLocal(input("index.scip", twice, IndexPlacement("", nothing))).map { merged =>
       expect.same(List("A.java", "A.java"), paths(merged)) and
-        expect.same(Set("scip-java maven . . acme/A#"), symbolsNamed(merged.index))
+        expect.same(
+          Set("scip-java maven ./maven/com.acme/app . acme/A#"),
+          symbolsNamed(merged.index)
+        )
+    }
+  }
+
+  test("all packages local: two modules that define one name stay two symbols") {
+    // What the sentinel alone would merge: each service of a repository has its `Main`.
+    val api    = "scip-java maven maven/com.acme/api_3 1.0 acme/Main#"
+    val worker = "scip-java maven maven/com.acme/worker_3 1.0 acme/Main#"
+    val both   = index("scip-java", SourceRoot)(
+      document("api/Main.scala", "scala").toBuilder
+        .addOccurrences(occurrence(1, 7, 11, api, roles = 1))
+        .build,
+      document("worker/Main.scala", "scala").toBuilder
+        .addOccurrences(occurrence(1, 7, 11, worker, roles = 1))
+        .addOccurrences(occurrence(9, 2, 6, worker))
+        .build
+    )
+    mergeLocal(input("index.scip", both, IndexPlacement("", nothing))).map { merged =>
+      val named = merged.index.getDocumentsList.asScala.toList
+        .map(d =>
+          d.getRelativePath -> d.getOccurrencesList.asScala.toList.map(_.getSymbol).distinct
+        )
+      expect.same(
+        List(
+          "api/Main.scala"    -> List("scip-java maven ./maven/com.acme/api . acme/Main#"),
+          "worker/Main.scala" -> List("scip-java maven ./maven/com.acme/worker . acme/Main#")
+        ),
+        named
+      )
     }
   }
 

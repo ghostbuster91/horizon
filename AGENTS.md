@@ -140,7 +140,11 @@ scip  →  scipIndex  →  occurrenceBlob
   database or protobuf runtime. `ScipSymbol.Global.isRepoScoped` (the `. .` sentinel, or
   scip-go's real name with version `.`, ADR 0044) is what decides whether a symbol's
   exact hash needs its repository: ask it, not `isSentinelPackage`, before hashing a
-  symbol for a lookup by its string. The scheme is part of `symbol_key` (ADR 0048), so a
+  symbol for a lookup by its string. A **local package** (`./<name>`,
+  `PackageCoordinates.isLocal`, ADR 0053) is the sentinel with a name: `isSentinelPackage`
+  is true of it, so every rule written for the sentinel holds for it, and it has a name
+  only so that two modules of one repository are two packages. Recognise either through
+  those two, never by comparing a name with `.`. The scheme is part of `symbol_key` (ADR 0048), so a
   schema's shape and the class generated for it are two keys, and the key is computed
   here and nowhere else, migrations included. `SymbolKeys.keyUnder` and
   `ScipSymbol.Global.under` are a symbol under another name of its package (ADR 0051),
@@ -172,7 +176,8 @@ scip  →  scipIndex  →  occurrenceBlob
   the second's `local` symbols renumbered, and text filled in on the way (`ScipTextFill`
   is the same pass over one index). It refuses two tools, two languages or two texts for
   one path. With `allPackagesLocal` it also writes every package the indexes define as
-  the sentinel package (`LocalPackages`, ADR 0053): which packages is decided by
+  a local package (`LocalPackages`, ADR 0053; `PackageCoordinates.localName`, which gives
+  the builds of one module one name): which packages is decided by
   definition occurrences alone, and every symbol of them is renamed wherever one is
   named (`Renaming`), `external_symbols` included. Anything new in an index that names
   a symbol has to be added to that walk.
@@ -324,8 +329,8 @@ scip  →  scipIndex  →  occurrenceBlob
   package aliases the build's `*.aliases.txt` files and `--aliases` state
   (`PackageAliasFiles`, ADR 0051), and nothing if any index is refused.
   `--all-packages-local` says the repository publishes nothing (ADR 0053): the merge
-  writes its packages as the sentinel, the CLI lists them, and leaves them out of the
-  dependency list and the aliases it sends. It is refused for a release. `horizon indexed
+  writes its packages as local ones, the CLI lists them with their local names, and
+  leaves them out of the dependency list and the aliases it sends. It is refused for a release. `horizon indexed
   --packages` or `--release-version` asks `markRelease` instead of `isIndexed`
   (`ReleasePackages`, ADR 0050). In an Actions `pull_request` job it also refuses a checkout that is the job's
   merge commit, or that is not the head commit the event payload names: the server cannot
@@ -554,7 +559,7 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   relationships from the snapshot its `definition` resolved to
   (`SymbolResolver.relationshipsQuery`), from every snapshot only when it resolves nowhere.
   Nothing detects two repositories stating the same coordinates: an upload says its
-  packages are its own (`--all-packages-local`), and they arrive as the sentinel.
+  packages are its own (`--all-packages-local`), and they arrive as local packages.
 - **A symbol may be named only to a viewer who could read it off a file**: a `ready`
   snapshot they can read defines it, or references it (`SymbolVisibility`, used by
   `symbol(text)` and `searchSymbols`). The second is how a symbol of code Horizon has not

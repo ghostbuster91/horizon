@@ -257,8 +257,8 @@ final case class ImplementationsArgs(
 
 /** `symbol(text, in)`. With `in`, the symbol is asked about in a repository (ADR 0053), as
   * a position in one of its files asks: its definition there wins, and a symbol that means
-  * something only inside a repository (the sentinel package's, a package of unknown
-  * version's) can be named at all.
+  * something only inside a repository (the sentinel package's, a local package's, a
+  * package of unknown version's) can be named at all.
   */
 final case class SymbolArgs(text: String, in: Option[SymbolRepositoryInput] = None)
 

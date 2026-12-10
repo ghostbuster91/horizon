@@ -45,7 +45,9 @@ object ScipSymbol {
     def coordinates: PackageCoordinates =
       PackageCoordinates.classify(packageName, packageVersion)
 
-    /** True when the indexer could not attribute this symbol to a package (notes §8).
+    /** True when the indexer could not attribute this symbol to a package (notes §8), or
+      * the package is one its repository's upload made local (`./<name>`, ADR 0053). Either
+      * way the symbol is its repository's own, and nothing outside it names it.
       *
       * Keyed on the **name** alone, not on `name == "." && version == "."`. A symbol with
       * no package name is not globally joinable whatever its version says, and the
@@ -53,7 +55,7 @@ object ScipSymbol {
       * link, whereas treating a repo-local symbol as joinable sends the user into another
       * team's service (spec §7, requirement 1). So the looser test is the safe one.
       */
-    def isSentinelPackage: Boolean = packageName == PackageCoordinates.SentinelName
+    def isSentinelPackage: Boolean = PackageCoordinates.isLocal(packageName)
 
     /** A package with a name and no version: `scip-go gomod example.com/m . …`, which
       * scip-go writes for a module it cannot version (indexed outside git, or a dependency

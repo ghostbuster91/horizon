@@ -277,7 +277,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
   }
 
   test(
-    "--all-packages-local writes the packages the index defines as the sentinel, and names them"
+    "--all-packages-local writes the packages the index defines as local ones, and names them"
   ) {
     checkout.use { case (repo, _) =>
       val own                                                                = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#"
@@ -321,7 +321,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
           val document =
             wire.Index.parseFrom(ByteArrayInputStream(bytes)).getDocumentsList.asScala.head
           expect.same(
-            List("scip-java maven . . orders/OrdersApiGen#", library),
+            List("scip-java maven ./maven/com.acme/generated . orders/OrdersApiGen#", library),
             document.getOccurrencesList.asScala.toList.map(_.getSymbol)
           ) and
             expect.same(Vector("maven/com.acme/generated_3" -> "0.1.0"), merged.localPackages) and
@@ -329,7 +329,7 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
               List(
                 "--all-packages-local: 1 package(s) uploaded as this repository's own code, " +
                   "joined with no other repository's:",
-                "  local: maven/com.acme/generated_3 0.1.0"
+                "  local: maven/com.acme/generated_3 0.1.0, as ./maven/com.acme/generated"
               ),
               IndexFill.describeLocal(merged.localPackages)
             )

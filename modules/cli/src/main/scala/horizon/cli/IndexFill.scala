@@ -7,6 +7,7 @@ import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
 import fs2.io.file.{Files, Path}
 
+import horizon.scip.PackageCoordinates
 import horizon.scip.index.{
   FillSummary,
   ScipIndexMerge,
@@ -27,8 +28,8 @@ object IndexFill {
 
   /** What [[merged]] wrote: the one index to upload, what the fill did, and the tool of
     * each index given, as `(name, version)`, in the order given and each once.
-    * `localPackages` is every package written as the sentinel, as `(name, version)` (ADR
-    * 0053): empty unless the upload said that all of them are local.
+    * `localPackages` is every package written as a local one, as the `(name, version)`
+    * its index gave it (ADR 0053): empty unless the upload said that all of them are local.
     */
   final case class MergedIndex(
       path: Path,
@@ -43,7 +44,7 @@ object IndexFill {
     * or that cannot be placed or merged fails this, before anything is uploaded.
     *
     * `allPackagesLocal` is `--all-packages-local` (ADR 0053): the packages the indexes
-    * define are written as the sentinel package.
+    * define are written as local packages.
     */
   def merged(
       indexes: NonEmptyList[IndexArgument],
@@ -140,9 +141,10 @@ object IndexFill {
   }
 
   /** What the CI log should say about `--all-packages-local` (ADR 0053): every package
-    * that was made local, by name. They are listed, since a package that should not be
-    * here (a dependency's, which a misattributed definition made the index define) is
-    * navigation into that dependency silently lost.
+    * that was made local, and the name it has now. They are listed, since a package that
+    * should not be here (a dependency's, which a misattributed definition made the index
+    * define) is navigation into that dependency silently lost, and two packages under one
+    * local name are one package from here on.
     */
   def describeLocal(packages: Vector[(String, String)]): List[String] =
     if packages.isEmpty then
@@ -152,7 +154,9 @@ object IndexFill {
     else
       s"--all-packages-local: ${packages.size} package(s) uploaded as this repository's own " +
         "code, joined with no other repository's:" ::
-        packages.toList.map((name, version) => s"  local: $name $version")
+        packages.toList.map((name, version) =>
+          s"  local: $name $version, as ${PackageCoordinates.localName(name)}"
+        )
 
   private def requireIndex(index: Path): IO[Unit] =
     Files[IO].isRegularFile(index).flatMap { exists =>

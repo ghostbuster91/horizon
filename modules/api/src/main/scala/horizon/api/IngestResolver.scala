@@ -188,10 +188,12 @@ object IngestResolver {
   val MaxUntrackedPaths: Int = 200_000
 
   /** A name or version that could never be a `package` row's: empty, the `.` sentinel
-    * (notes §8), overlong, or carrying control characters.
+    * (notes §8) or a local package's name (ADR 0053), overlong, or carrying control
+    * characters.
     */
   private def invalidCoordinate(value: String, maxLength: Int): Boolean =
-    value.isEmpty || value == "." || value.length > maxLength || value.exists(_.isControl)
+    value.isEmpty || horizon.scip.PackageCoordinates.isLocal(value) ||
+      value.length > maxLength || value.exists(_.isControl)
 
   private def validateCreateInput(input: CreateIndexUploadInput): IO[Unit] =
     for {

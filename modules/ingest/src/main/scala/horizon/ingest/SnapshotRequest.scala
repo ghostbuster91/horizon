@@ -114,8 +114,8 @@ final case class PackageAlias(
   /** The pair as `snapshot_package_alias` stores it: smaller name first. */
   def pair: (String, String) = PackageAlias.ordered(name, alias)
 
-  /** Two different names, neither the sentinel package's, which cannot be named in one
-    * (notes §8): it is not a package.
+  /** Two different names, neither the sentinel package's nor a local package's (ADR
+    * 0053), which cannot be named in one (notes §8): it is not a package.
     */
   def wellFormed: Boolean =
     name != alias && PackageAlias.named(name) && PackageAlias.named(alias) &&
@@ -138,7 +138,8 @@ object PackageAlias {
     then (one, other)
     else (other, one)
 
-  private def named(field: String): Boolean = field.nonEmpty && field != "."
+  private def named(field: String): Boolean =
+    field.nonEmpty && !horizon.scip.PackageCoordinates.isLocal(field)
 }
 
 /** A package a build resolved (ADR 0036), as a `package` row names it:

@@ -384,7 +384,7 @@ object CliEndToEndSuite extends SimpleIOSuite {
     // What every service's build states for the module it declares from the template.
     val Templated =
       "scip-java maven maven/com.acme/generated-models_3 0.1.0 orders/v1/OrdersApiGen#"
-    val LocalGen                       = "scip-java maven . . orders/v1/OrdersApiGen#"
+    val LocalGen                       = "scip-java maven ./maven/com.acme/generated-models . orders/v1/OrdersApiGen#"
     val Functor                        = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
     def shape(version: String): String =
       s"scip-smithy maven maven/com.acme/orders $version orders/v1/OrdersApi#"
@@ -417,9 +417,11 @@ object CliEndToEndSuite extends SimpleIOSuite {
         .build
 
     // A service: the templated module, generated from the schema version the service pins
-    // (the bridge's edge, ADR 0048), and the service's own class implementing it.
+    // (the bridge's edge, ADR 0048), the service's own class implementing it, and a second
+    // module of the build with a class of the same name, which implements nothing.
     def service(name: String, schema: String): wire.Index = {
-      val impl = s"scip-java maven maven/com.acme/${name}_3 0.1.0 acme/OrdersImpl#"
+      val impl  = s"scip-java maven maven/com.acme/${name}_3 0.1.0 acme/OrdersImpl#"
+      val tools = s"scip-java maven maven/com.acme/$name-tools_3 0.1.0 acme/OrdersImpl#"
       index("scip-java")(
         wire.Document.newBuilder
           .setRelativePath("gen/OrdersApiGen.scala")
@@ -432,9 +434,16 @@ object CliEndToEndSuite extends SimpleIOSuite {
           .addOccurrences(occurrence(impl, 3, 6, roles = 1))
           .addOccurrences(occurrence(Templated, 3, 30))
           .addOccurrences(occurrence(Functor, 5, 10))
-          .addSymbols(implementing(impl, Templated))
+          .addSymbols(implementing(impl, Templated)),
+        wire.Document.newBuilder
+          .setRelativePath("tools/OrdersImpl.scala")
+          .setLanguage("scala")
+          .addOccurrences(occurrence(tools, 1, 6, roles = 1))
       )
     }
+    // What the two classes of one name are called once their packages are local.
+    def localImpl(module: String): String =
+      s"scip-java maven ./maven/com.acme/$module . acme/OrdersImpl#"
     // The model's own repository publishes it, and uploads without the flag.
     val models = index("scip-smithy")(
       wire.Document.newBuilder
@@ -565,6 +574,8 @@ object CliEndToEndSuite extends SimpleIOSuite {
         ofGenA     <- tools.findImplementations(100, Some(LocalGen), inA)
         usesA      <- tools.findReferences(100, Some(LocalGen), inA)
         ofFunctor  <- tools.findReferences(100, Some(Functor))
+        ownImpl    <- tools.describeSymbol(Some(localImpl("service-a")), inA)
+        toolsImpl  <- tools.describeSymbol(Some(localImpl("service-a-tools")), inA)
         stored     <- resources.pool.use { session =>
                     for {
                       ours <- session.unique(
@@ -618,6 +629,15 @@ object CliEndToEndSuite extends SimpleIOSuite {
           expect.same(List(shape("2.4.0")), describedA.supertypes.map(_.symbol)) and
           expect.same(List(genB), places(describedB.definitions)) and
           expect.same(List(shape("1.9.0")), describedB.supertypes.map(_.symbol)) and
+          // Two modules of one repository with a class of one name: two symbols, each with
+          // its own definition and its own supertypes.
+          expect.same(List(implA), places(ownImpl.definitions)) and
+          expect.same(List(LocalGen), ownImpl.supertypes.map(_.symbol)) and
+          expect.same(
+            List(("acme/service-a", "tools/OrdersImpl.scala")),
+            places(toolsImpl.definitions)
+          ) and
+          expect.same(Nil, toolsImpl.supertypes.map(_.symbol)) and
           // Its string alone does not say whose it is, and the templated name names nothing.
           expect(
             alone.left.exists {
