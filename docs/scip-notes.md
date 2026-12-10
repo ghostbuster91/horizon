@@ -532,9 +532,11 @@ apart after the fact.
 
 - `is_implementation` for supertypes
 - `is_implementation + is_reference` for method overrides
-- plus **aggregator-synthesized inverse edges** (`computeInverseReferences`, on by
-  default, `--no-emit-inverse-relationships` to disable), giving
-  `overridden → [overriders]`
+- plus, when asked for, **aggregator-synthesized inverse edges**
+  (`computeInverseReferences`), giving `overridden → [overriders]`. Upstream writes them
+  unless told not to (`--no-emit-inverse-relationships` on `aggregate`,
+  `--aggregate-no-emit-inverse-relationships` on `index`). Our fork writes them only when
+  told to, `index-artifact` and the Bazel path included, since 2026-12-10.
 
 Excluded from the inverse pass: symbols of kind
 `Class/Enum/Interface/Type/Object/PackageObject`, locals, and anything ending in
@@ -545,6 +547,16 @@ Excluded from the inverse pass: symbols of kind
 
 So find-implementations works. `SymbolInformation.enclosing_symbol` is populated
 **only for `local N` symbols**.
+
+**Design consequence.** An index Horizon ingests must be aggregated without the inverse
+edges. One has the flags of the override it mirrors (`is_implementation` and
+`is_reference`) and sits on the overridden method's own `SymbolInformation`, so nothing
+tells it from an override, and Horizon stores every edge it is given. With them
+`Repo#find().` lists `InMemoryRepo#find().` among what it overrides (`describe_symbol`'s
+`supertypes`), and find-implementations of `InMemoryRepo#find().` answers `Repo#find().`.
+Horizon never needed them: `Symbol.implementations` reads the forward edge by its target.
+A snapshot ingested from an index that has them keeps them until its commit is indexed
+again. The fixture `java-common.index.scip` was aggregated with them.
 
 ## 14. `SymbolInformation` fields we do get
 

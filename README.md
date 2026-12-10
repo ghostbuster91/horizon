@@ -156,6 +156,11 @@ the commit checked out in the workspace, on Actions and everywhere else: the ind
 built from that checkout. A `refs/tags/*` ref is uploaded as a `release` snapshot.
 `--wait` blocks until the index is ingested and fails the step if ingest fails.
 
+Index without scip-java's inverse relationships. Our fork leaves them out; with upstream,
+run `scip-java index --aggregate-no-emit-inverse-relationships`. An index that has them
+lists a method's overriders as what it overrides, and Horizon stores what the index says
+([scip-notes §13](docs/scip-notes.md#13-relationships-are-populated-and-usable)).
+
 An Actions job can upload only the commit and ref it ran for: Horizon compares the upload
 with the OIDC token's `sha` and `ref` claims, so leave `--commit` and `--ref` at their
 defaults (ADR 0025). A job that checked out some other commit than the one it was started
