@@ -99,6 +99,13 @@ object LspServerSuite extends SimpleIOSuite {
           SnapshotFiles.Found(Sha, Map("src/Lib.scala" -> FileText("object Lib\n", Some("Scala"))))
         else SnapshotFiles.NoSnapshot
       )
+    def findFiles(
+        repo: RepoSlug,
+        revision: Option[String],
+        query: String,
+        first: Int
+    ): IO[Option[SnapshotPaths]] =
+      IO.pure(Option.when(revision.isEmpty)(SnapshotPaths(Sha, List("src/Lib.scala"))))
   }
 
   private val Api = FixedApi(Duration.Zero)
@@ -355,6 +362,47 @@ object LspServerSuite extends SimpleIOSuite {
           ),
           result(files).downField("files").focus
         )
+    }
+  }
+
+  test(
+    "horizon/findFiles finds files by path, answers null for a snapshot Horizon lacks, and a refused query is invalid params"
+  ) {
+    session { editor =>
+      for {
+        _     <- editor.request(1, "initialize", Initialize)
+        found <- editor.request(
+                   2,
+                   "horizon/findFiles",
+                   """{"repository":"acme/lib","query":"Lib"}"""
+                 )
+        absent <- editor.request(
+                    3,
+                    "horizon/findFiles",
+                    """{"repository":"acme/lib","query":"Lib","revision":"v1"}"""
+                  )
+        short <- editor.request(4, "horizon/findFiles", """{"repository":"acme/lib","query":"L"}""")
+        _     <- editor.send("""{"jsonrpc":"2.0","id":5,"method":"shutdown"}""") *> editor.reply(5)
+        _     <- editor.send("""{"jsonrpc":"2.0","method":"exit"}""")
+      } yield (found, absent, short)
+    }.map { case ((found, absent, short), _) =>
+      expect.same(
+        Some(
+          Json.obj(
+            "commit" -> Json.fromString(Sha),
+            "files"  -> Json.arr(
+              Json.obj(
+                "uri"  -> Json.fromString(InLib),
+                "path" -> Json.fromString("src/Lib.scala")
+              )
+            ),
+            "truncated" -> Json.False
+          )
+        ),
+        result(found).focus
+      ) and
+        expect.same(Some(Json.Null), result(absent).focus) and
+        expect.same(Some(-32602), short.hcursor.downField("error").get[Int]("code").toOption)
     }
   }
 

@@ -48,6 +48,7 @@ service HorizonLanguageServer {
         ListAncestors
         SearchText
         ReadFiles
+        FindFiles
     ]
 }
 
@@ -355,4 +356,70 @@ structure ReadFilesFile {
     languageId: String
 
     error: String
+}
+
+/// `horizon/findFiles { repository, query, ... } → { commit, files, truncated } | null`: the files of
+/// one snapshot whose path contains `query`, case-insensitively, shortest paths first, what
+/// the `find_files` tool answers, for an editor. The snapshot is named as
+/// `horizon/readFiles` names one: by any revision, or none for the default branch's head —
+/// in a workspace's own repository, the newest indexed ancestor of its `HEAD`. `null` is no
+/// such repository or snapshot. Only the files Horizon has are known.
+@jsonRpcRequest("horizon/findFiles")
+operation FindFiles {
+    input := {
+        @jsonRpcPayload
+        @required
+        params: FindFilesParams
+    }
+
+    output := {
+        @jsonRpcPayload
+        @required
+        @nullable
+        result: FindFilesResult
+    }
+}
+
+structure FindFilesParams {
+    /// `owner/name`.
+    @required
+    repository: String
+
+    /// Part of the path, at least 2 characters.
+    @required
+    query: String
+
+    /// A commit SHA, branch or tag.
+    revision: String
+
+    /// How many files, at most 200. 50 when absent.
+    limit: Integer
+}
+
+structure FindFilesResult {
+    /// The commit searched.
+    @required
+    commit: String
+
+    @required
+    files: FindFilesFiles
+
+    /// More files matched than `limit`. At a `limit` of 200 Horizon cannot say, and a full
+    /// list counts as cut short.
+    @required
+    truncated: Boolean
+}
+
+list FindFilesFiles {
+    member: FindFilesFile
+}
+
+structure FindFilesFile {
+    /// `horizon://owner/name@commit/path`, what `horizon/readFile` opens.
+    @required
+    uri: String
+
+    /// From the repository root.
+    @required
+    path: String
 }

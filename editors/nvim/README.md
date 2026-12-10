@@ -91,3 +91,12 @@ Log in once with `horizon login --url https://horizon.example.com`.
   `HEAD`. Each answer is `{ uri, commit, text, languageId }` or `{ error }`, in the order
   asked. `require("horizon").request(method, params, handler)` sends any other Horizon
   request, starting the server if none runs.
+- `:HorizonFiles {owner/name} {query}` lists the files of a repository whose path contains
+  the query, shortest paths first, into the quickfix list: `:HorizonFiles acme/billing
+  application.conf`. It searches the repository's default branch, or, in your own
+  repository, the newest indexed ancestor of `HEAD`. In a `horizon://` buffer,
+  `:HorizonFiles {query}` searches that buffer's repository at its commit. It lists 50
+  files, or as many as its count, at most 200: `:200HorizonFiles {query}`. When more files
+  match than are listed, a message says so: give more of the path, or a count. From Lua,
+  `require("horizon").find_files("owner/name", query, { revision = "v1.2.0", limit = 200 })`
+  takes a branch, tag or commit as well.

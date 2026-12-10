@@ -168,6 +168,15 @@ Decisions made while building it, within the scope above:
   whether to leave out its own repository (`excludeRepository`). A file named with no
   revision in the workspace's repository is read at the newest indexed ancestor of `HEAD`,
   as the tools do.
+- **So does finding a file by its path.** `horizon/findFiles` answers what the `find_files`
+  tool does (`Snapshot.files`, `LspQueries.Files`): the files of one snapshot whose path
+  contains a query, each with the `horizon:` URI that opens it. The snapshot is named as
+  `horizon/readFiles` names one, the workspace's own repository at its indexed ancestor
+  included, and a repository or snapshot Horizon lacks is `null`, as for
+  `horizon/listFiles`. `Snapshot.files` does not say whether more matched than it
+  returned, so `Navigator` asks for one more than the editor's limit and answers
+  `truncated`; at the API's ceiling of 200 there is no one more to ask for, and a full
+  list counts as cut short. The `find_files` tool answers `truncated` the same way.
 - **A request waiting on Horizon shows progress.** A request takes a second or two, and
   nothing in the editor said so. After 150 ms, `LspServer` creates a work-done token
   (`window/workDoneProgress/create`, for an editor that declares `window.workDoneProgress`)

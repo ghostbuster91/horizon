@@ -465,20 +465,28 @@ object AgentTools {
                  .raiseError[IO, Unit]
                  .whenA(query.trim.length < 2)
           answer <- answering(repo, revision)
-          data   <- graphql.run(
+          wanted  = limit.max(1).min(PageSize)
+          // One more than wanted, where the API gives as many: it does not say whether
+          // more matched, and the one more does.
+          data <- graphql.run(
                     McpQueries.Files,
                     JsonObject(
                       "owner"    -> repo.owner.asJson,
                       "name"     -> repo.name.asJson,
                       "revision" -> answer.revision.asJson,
                       "query"    -> query.trim.asJson,
-                      "first"    -> limit.max(1).min(PageSize).asJson
+                      "first"    -> (wanted + 1).min(PageSize).asJson
                     )
                   )
           snapshot <- snapshotOf(data, repository, answer.revision)
           commit   <- decode[String](snapshot.downField("commitSha"))
           paths    <- decode[List[String]](snapshot.downField("files"))
-        } yield FindFilesOutput(commit, paths)
+        } yield FindFilesOutput(
+          commit,
+          paths.take(wanted),
+          // A full page at the API's ceiling may be all there is; that cannot be told.
+          truncated = paths.size > wanted || paths.size >= PageSize
+        )
 
       def listSnapshots(repository: String, limit: Int): IO[ListSnapshotsOutput] =
         for {

@@ -49,6 +49,22 @@ final case class OpenedFile(uri: String, commit: String, text: String, languageI
 /** The answer for one [[FileRequest]]: the file, or why it was not read. */
 final case class FileAnswer(repository: String, path: String, outcome: Either[String, OpenedFile])
 
+/** `horizon/findFiles` as the editor asked it: the repository as `owner/name`, defaults unfilled. */
+final case class FileSearchRequest(
+    repository: String,
+    query: String,
+    revision: Option[String],
+    limit: Option[Int]
+)
+
+/** A file found by its path: `uri` is the `horizon:` document it is. */
+final case class FoundFile(uri: String, path: String)
+
+/** What `horizon/findFiles` found, and the commit it searched. `truncated` says more files
+  * matched than were asked for.
+  */
+final case class FoundFiles(commit: String, files: List[FoundFile], truncated: Boolean)
+
 /** A request the editor got wrong, as opposed to one Horizon could not answer. */
 final case class InvalidParams(message: String) extends RuntimeException(message)
 
@@ -216,10 +232,8 @@ final class Navigator private (
   ): IO[NonEmptyList[(Int, FileAnswer)]] = {
     val repo = group.head.repo
     for {
-      revision <- group.head.revision.fold(
-                    workspaces.find(_.slug.sameAs(repo)).flatTraverse(snapshotOf)
-                  )(rev => IO.pure(Some(rev)))
-      found <- api.files(repo, revision, group.toList.map(_.path).distinct)
+      revision <- revisionOf(repo, group.head.revision)
+      found    <- api.files(repo, revision, group.toList.map(_.path).distinct)
       // Each by the slug it was asked by, which is the URI `horizon/readFile` gets back.
       _ <- found match {
              case SnapshotFiles.Found(commit, texts) =>
@@ -234,6 +248,47 @@ final class Navigator private (
            }
     } yield group.map(want => want.index -> Navigator.answer(want, revision, found))
   }
+
+  /** `horizon/findFiles`: the files of one snapshot whose path contains the query, shortest
+    * paths first, each by the URI that opens it, and whether more matched than the limit.
+    * The snapshot is the one `readFiles` reads for the same repository and revision. `None`
+    * is no such repository or snapshot.
+    */
+  def findFiles(request: FileSearchRequest): IO[Option[FoundFiles]] =
+    for {
+      repo <- Navigator.slugOrFail(request.repository)
+      query = request.query.trim
+      _    <- IO.raiseWhen(query.length < Navigator.MinFileQuery)(
+             InvalidParams(s"the query must be at least ${Navigator.MinFileQuery} characters")
+           )
+      revision <- revisionOf(repo, request.revision.flatMap(Navigator.nonBlank))
+      limit     = request.limit
+                .getOrElse(Navigator.DefaultFoundFiles)
+                .max(1)
+                .min(Navigator.MaxFoundFiles)
+      // One more than wanted, where Horizon gives as many: Horizon does not say whether
+      // more matched, and the one more does.
+      found <- api.findFiles(repo, revision, query, (limit + 1).min(Navigator.MaxFoundFiles))
+    } yield found.map(snapshot =>
+      FoundFiles(
+        snapshot.commitSha,
+        snapshot.paths
+          .take(limit)
+          .map(path =>
+            FoundFile(HorizonUri(repo, snapshot.commitSha.toLowerCase, path).render, path)
+          ),
+        // A full list at the ceiling may be all there is; that cannot be told from here.
+        truncated = snapshot.paths.size > limit || snapshot.paths.size >= Navigator.MaxFoundFiles
+      )
+    )
+
+  /** The revision to ask Horizon for: the one asked, else for a workspace's own repository
+    * the newest indexed ancestor of its `HEAD`, else none, the default branch's head.
+    */
+  private def revisionOf(repo: RepoSlug, asked: Option[String]): IO[Option[String]] =
+    asked.fold(workspaces.find(_.slug.sameAs(repo)).flatTraverse(snapshotOf))(rev =>
+      IO.pure(Some(rev))
+    )
 
   private def outside(
       workspace: WorkspaceRepo,
@@ -366,6 +421,13 @@ object Navigator {
   val MaxReadFiles: Int = 100
 
   private val MaxReadGroups: Int = 4
+
+  /** The API's `Snapshot.files` floor: a shorter query finds nothing there. */
+  private val MinFileQuery: Int      = 2
+  private val DefaultFoundFiles: Int = 50
+
+  /** The API's `Snapshot.files` ceiling. */
+  private val MaxFoundFiles: Int = 200
 
   /** A [[FileRequest]] that names a repository and a path, with its place in the request. */
   private final case class Wanted(

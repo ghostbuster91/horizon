@@ -278,6 +278,27 @@ object LspServer {
         )
           .adaptError(invalidParams)
           .map(answers => ReadFilesOutput(ReadFilesResult(answers.map(fileOf))))
+
+      def findFiles(params: FindFilesParams): IO[FindFilesOutput] =
+        asking("finding files", None)(
+          _.findFiles(
+            FileSearchRequest(params.repository, params.query, params.revision, params.limit)
+          )
+        )
+          .adaptError(invalidParams)
+          .map(found =>
+            FindFilesOutput(
+              Nullable.fromOption(
+                found.map(files =>
+                  FindFilesResult(
+                    files.commit,
+                    files.files.map(file => FindFilesFile(file.uri, file.path)),
+                    files.truncated
+                  )
+                )
+              )
+            )
+          )
     }
 
   /** LSP's work-done progress for a request waiting on Horizon, which takes a second or two:

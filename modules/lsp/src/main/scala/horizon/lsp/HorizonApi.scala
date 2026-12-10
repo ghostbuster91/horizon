@@ -67,6 +67,9 @@ enum SnapshotFiles {
   case Found(commitSha: String, files: Map[String, FileText])
 }
 
+/** Paths of one snapshot, from the repository root, and the commit it is of. */
+final case class SnapshotPaths(commitSha: String, paths: List[String])
+
 /** A list drained across pages, up to a cap: `truncated` says whether the cap cut it short. */
 final case class Drained(locations: List[RemoteLocation], truncated: Boolean)
 
@@ -102,6 +105,17 @@ trait HorizonApi[F[_]] {
 
   /** `paths` of `repo` at `revision`, or at its default branch's head for none. */
   def files(repo: RepoSlug, revision: Option[String], paths: List[String]): F[SnapshotFiles]
+
+  /** Up to `first` files of `repo` at `revision`, or at its default branch's head for none,
+    * whose path contains `query`, shortest paths first. `None` is no such repository or
+    * snapshot.
+    */
+  def findFiles(
+      repo: RepoSlug,
+      revision: Option[String],
+      query: String,
+      first: Int
+  ): F[Option[SnapshotPaths]]
 }
 
 object HorizonApi {
@@ -314,6 +328,23 @@ object HorizonApi {
             }
           }
         }
+
+      def findFiles(
+          repo: RepoSlug,
+          revision: Option[String],
+          query: String,
+          first: Int
+      ): IO[Option[SnapshotPaths]] =
+        run(
+          LspQueries.Files,
+          JsonObject(
+            "owner"    -> repo.owner.asJson,
+            "name"     -> repo.name.asJson,
+            "revision" -> revision.asJson,
+            "query"    -> query.asJson,
+            "first"    -> first.asJson
+          )
+        ).flatMap(d => decodeAt[SnapshotPaths](at(d, "repository", "snapshot")))
     }
 
   private def repoRef(repo: RepoSlug): Json =
@@ -342,6 +373,9 @@ object HorizonApi {
     Decoder.forProduct3("path", "language", "text")(
       (path: String, language: Option[String], text: String) => path -> FileText(text, language)
     )
+
+  private given Decoder[SnapshotPaths] =
+    Decoder.forProduct2("commitSha", "files")(SnapshotPaths.apply)
 
   private given Decoder[TextHit] =
     Decoder.forProduct7("repoOwner", "repoName", "path", "commitSha", "line", "column", "snippet")(

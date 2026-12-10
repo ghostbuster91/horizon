@@ -253,9 +253,10 @@ scip  →  scipIndex  →  occurrenceBlob
   never ends in one, so each parser refuses the other's. `horizon/listAncestors` takes
   either and lists every directory above it in one request (`Snapshot.trees`, one SQL
   statement), which is how an editor shows a file in its repository's tree; an editor
-  must not walk down with one `horizon/listFiles` per directory. `horizon/searchText` and
-  `horizon/readFiles` are the `search_text` and `read_files` tools for an editor, answering
-  with `horizon:` URIs; a request the editor got wrong is `InvalidParams` (`-32602`). Any
+  must not walk down with one `horizon/listFiles` per directory. `horizon/searchText`,
+  `horizon/readFiles` and `horizon/findFiles` are the `search_text`, `read_files` and
+  `find_files` tools for an editor, answering with `horizon:` URIs; a request the editor
+  got wrong is `InvalidParams` (`-32602`). Any
   request still waiting on Horizon after 150 ms reports LSP work-done progress
   (`LspServer.WorkProgress`), beside the request and never holding it up.
 - **`api-client`** — what `lsp` and `mcp` share: `GraphQLClient` (persisted-query requests

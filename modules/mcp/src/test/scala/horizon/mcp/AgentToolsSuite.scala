@@ -382,9 +382,18 @@ object AgentToolsSuite extends SimpleIOSuite {
           |  {"commitSha":"t1","ref":"refs/tags/v1","kind":"RELEASE","indexedAt":null}]}}}""".stripMargin
     }
     val tools = AgentTools.instance(api, Some(checkout))
-    (tools.findFiles("acme/billing", " Util ", 50, None), tools.listSnapshots("acme/billing", 20))
-      .mapN { (files, snapshots) =>
-        expect.same(("h1", List("Util.java", "src/Util.java")), (files.commit, files.paths)) and
+    (
+      tools.findFiles("acme/billing", " Util ", 50, None),
+      tools.findFiles("acme/billing", "Util", 1, None),
+      tools.listSnapshots("acme/billing", 20)
+    )
+      .mapN { (files, cut, snapshots) =>
+        expect.same(
+          ("h1", List("Util.java", "src/Util.java"), false),
+          (files.commit, files.paths, files.truncated)
+        ) and
+          // One more than the limit was asked for, which says more matched.
+          expect.same((List("Util.java"), true), (cut.paths, cut.truncated)) and
           expect.same(Some("h1"), snapshots.checkoutCommit) and
           expect.same(
             List(

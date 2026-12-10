@@ -168,6 +168,24 @@ object NavigatorSuite extends SimpleIOSuite {
           case _                                      => SnapshotFiles.NoSnapshot
         }
       }
+
+    /** The same snapshots as `files`, each with two paths, one that needs encoding. */
+    def findFiles(
+        repo: RepoSlug,
+        revision: Option[String],
+        query: String,
+        first: Int
+    ): IO[Option[SnapshotPaths]] =
+      record(
+        Call("findFiles", Some(DocumentRef(repo, revision.getOrElse("-"), query)), first, None)
+      ).as {
+        val paths = List("src/Lib.scala", "src/my dir/A+1.scala").take(first)
+        (repo, revision) match {
+          case (r, None) if r.sameAs(Library)         => Some(SnapshotPaths(Snapshot, paths))
+          case (Workspace, Some(sha)) if indexed(sha) => Some(SnapshotPaths(sha, paths))
+          case _                                      => None
+        }
+      }
   }
 
   private def setup(indexed: Checkout => Set[String])(
@@ -459,5 +477,62 @@ object NavigatorSuite extends SimpleIOSuite {
         List(Call("searchText", None, 200, Some(Workspace)), Call("searchText", None, 50, None)),
         recorded
       )
+  }
+
+  test(
+    "findFiles names each file by the URI that opens it, the workspace's at its indexed ancestor, and checks the request"
+  ) {
+    setup(co => Set(co.indexed)) { (co, nav, calls, _) =>
+      for {
+        library  <- nav.findFiles(FileSearchRequest(" acme/lib ", " Lib ", Some(" "), Some(1000)))
+        own      <- nav.findFiles(FileSearchRequest("acme/app", "src", None, None))
+        absent   <- nav.findFiles(FileSearchRequest("acme/lib", "Lib", Some("v9"), None))
+        cut      <- nav.findFiles(FileSearchRequest("acme/lib", "Lib", None, Some(1)))
+        exact    <- nav.findFiles(FileSearchRequest("acme/lib", "Lib", None, Some(2)))
+        short    <- nav.findFiles(FileSearchRequest("acme/lib", " L ", None, None)).attempt
+        badRepo  <- nav.findFiles(FileSearchRequest("acme", "Lib", None, None)).attempt
+        recorded <- calls.get
+      } yield {
+        def found(repo: RepoSlug, commit: String): Option[FoundFiles] =
+          Some(
+            FoundFiles(
+              commit,
+              List(
+                FoundFile(HorizonUri(repo, commit, "src/Lib.scala").render, "src/Lib.scala"),
+                FoundFile(
+                  s"horizon://${repo.owner}/${repo.name}@$commit/src/my%20dir/A%2B1.scala",
+                  "src/my dir/A+1.scala"
+                )
+              ),
+              truncated = false
+            )
+          )
+        expect.same(found(Library, Snapshot), library) and
+          expect.same(found(Workspace, co.indexed), own) and
+          expect.same(None, absent) and
+          // One more than the limit is asked, which says whether more matched.
+          expect.same(
+            found(Library, Snapshot).map(all =>
+              all.copy(files = all.files.take(1), truncated = true)
+            ),
+            cut
+          ) and
+          expect.same(found(Library, Snapshot), exact) and
+          expect(short.left.exists(_.isInstanceOf[InvalidParams])) and
+          expect(badRepo.left.exists(_.isInstanceOf[InvalidParams])) and
+          // The query trimmed, the limit capped or defaulted and one more asked for up to
+          // Horizon's ceiling, and nothing asked for a request refused.
+          expect.same(
+            List(
+              Call("findFiles", Some(DocumentRef(Library, "-", "Lib")), 200, None),
+              Call("findFiles", Some(DocumentRef(Workspace, co.indexed, "src")), 51, None),
+              Call("findFiles", Some(DocumentRef(Library, "v9", "Lib")), 51, None),
+              Call("findFiles", Some(DocumentRef(Library, "-", "Lib")), 2, None),
+              Call("findFiles", Some(DocumentRef(Library, "-", "Lib")), 3, None)
+            ),
+            recorded.filter(_.name == "findFiles")
+          )
+      }
+    }
   }
 }

@@ -188,6 +188,23 @@ object LspQueries {
       |}""".stripMargin
   )
 
+  /** `horizon/findFiles`: the files of one snapshot whose path contains `query`, the
+    * snapshot named by any revision or none (the default branch's head), and the commit
+    * that names.
+    */
+  val Files: PersistedQuery = PersistedQuery(
+    "Files",
+    """query Files($owner: String!, $name: String!, $revision: String, $query: String!,
+      |  $first: Int) {
+      |  repository(owner: $owner, name: $name) {
+      |    snapshot(revision: $revision) {
+      |      commitSha
+      |      files(query: $query, first: $first)
+      |    }
+      |  }
+      |}""".stripMargin
+  )
+
   val all: List[PersistedQuery] =
     List(
       Viewer,
@@ -201,6 +218,7 @@ object LspQueries {
       Hover,
       SearchSymbols,
       SearchText,
-      FileTexts
+      FileTexts,
+      Files
     )
 }

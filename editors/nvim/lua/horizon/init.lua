@@ -13,7 +13,10 @@
 --
 -- `:HorizonSearch[!] {text}` searches every repository's default branch for the text (a
 -- regex with `!`) into the quickfix list; `search_text` and `read_files` are the requests
--- behind it, for pickers and the like.
+-- behind it, for pickers and the like. `:HorizonFiles {owner/name} {query}` lists a
+-- repository's files whose path contains the query (`find_files`); in a `horizon://`
+-- buffer, `:HorizonFiles {query}` searches that buffer's repository at its commit. It lists
+-- 50 files, or as many as its count: `:200HorizonFiles {query}`.
 --
 -- A URI ending in a slash is a directory of that commit, shown as a tree: `-` in a file
 -- opens the directory it is in and `-` again its parent, keeping what was expanded; `<CR>`
@@ -1040,6 +1043,101 @@ function M.read_files(files, handler)
   end)
 end
 
+-- `horizon/findFiles`: the files of `repository` (`owner/name`) whose path contains `query`,
+-- shortest paths first, into the quickfix list. `opts` are the request's other parameters:
+-- `revision` (a branch, tag or commit; none is the default branch, or in your own
+-- repository the newest indexed ancestor of HEAD) and `limit` (50, at most 200). A message
+-- says when more files matched than are listed.
+function M.find_files(repository, query, opts)
+  local params = vim.tbl_extend("force", opts or {}, { repository = repository, query = query })
+  M.request("horizon/findFiles", params, function(err, result)
+    if err then
+      vim.notify(
+        "horizon: finding files failed: " .. (err.message or "no answer"),
+        vim.log.levels.ERROR
+      )
+      return
+    end
+    -- `null`: Horizon has no such repository, or no snapshot of it there.
+    if type(result) ~= "table" then
+      vim.notify(
+        "horizon: no snapshot of "
+          .. repository
+          .. (params.revision and (" at " .. params.revision) or ""),
+        vim.log.levels.WARN
+      )
+      return
+    end
+    local items = {}
+    for _, file in ipairs(type(result.files) == "table" and result.files or {}) do
+      if
+        type(file) == "table"
+        and type(file.uri) == "string"
+        and vim.startswith(file.uri, SCHEME)
+      then
+        -- A file, not a line of it: with a line, reading the buffer in would count as
+        -- deleting the line the entry is on.
+        items[#items + 1] = {
+          filename = file.uri,
+          valid = 1,
+          text = type(file.path) == "string" and file.path or "",
+        }
+      end
+    end
+    vim.fn.setqflist({}, " ", { title = "Horizon files: " .. query, items = items })
+    if #items == 0 then
+      vim.notify(
+        "horizon: no file of " .. repository .. " has " .. query .. " in its path",
+        vim.log.levels.INFO
+      )
+      return
+    end
+    if result.truncated then
+      vim.notify(
+        "horizon: showing the first "
+          .. #items
+          .. " files; more match, so give more of the path, or a count (:200HorizonFiles)",
+        vim.log.levels.INFO
+      )
+    end
+    vim.cmd.copen()
+  end)
+end
+
+-- The repository (`owner/name`) and commit a `horizon://` URI names, or nothing for any
+-- other buffer name.
+local function snapshot_of(uri)
+  local owner, name, commit = uri:match("^horizon://([^/]+)/([^/@]+)@(%x+)/")
+  if not owner then
+    return nil
+  end
+  return vim.uri_decode(owner) .. "/" .. vim.uri_decode(name), commit
+end
+
+-- `:HorizonFiles {owner/name} {query}`, or with the query alone the repository of the
+-- current `horizon://` buffer, at its commit. A count is how many files to list:
+-- `:200HorizonFiles {query}`.
+local function find_files_command(args)
+  local repository, revision = args.fargs[1], nil
+  local query = table.concat(args.fargs, " ", 2)
+  if query == "" then
+    query = args.fargs[1]
+    repository, revision = snapshot_of(vim.api.nvim_buf_get_name(0))
+    if not repository then
+      vim.notify(
+        "horizon: name the repository to search: :HorizonFiles owner/name " .. query,
+        vim.log.levels.ERROR
+      )
+      return
+    end
+  end
+  M.find_files(repository, query, {
+    revision = revision,
+    -- Only a count that was typed: none leaves the limit to Horizon.
+    limit = args.range > 0 and args.count > 0 and args.count or nil,
+  })
+end
+
 -- Horizon's `$/progress` as a progress message (Neovim 0.12's `nvim_echo` kind), by token.
 local progress_messages = {}
 
@@ -1086,6 +1184,18 @@ function M.setup(opts)
   vim.api.nvim_create_user_command("HorizonSearch", function(args)
     M.search_text(args.args, { regex = args.bang })
   end, { nargs = "+", bang = true, desc = "horizon: search text across repositories (! for a regex)" })
+
+  vim.api.nvim_create_user_command(
+    "HorizonFiles",
+    find_files_command,
+    -- `addr = "other"`: the count is a number of files, not a line of the buffer.
+    {
+      nargs = "+",
+      range = 0,
+      addr = "other",
+      desc = "horizon: find a repository's files by part of their path (a count is the limit)",
+    }
+  )
 
   vim.api.nvim_create_autocmd("FileType", {
     group = group,

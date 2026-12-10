@@ -445,8 +445,19 @@ object McpEndToEndSuite extends IOSuite {
       s"""{"repository":"$Org/billing","query":"util"}"""
     )
       .map(out =>
-        expect.same(List(UtilPath), out.paths) and expect.same(billing.commitSha, out.commit)
+        expect.same(List(UtilPath), out.paths) and
+          expect.same(billing.commitSha, out.commit) and
+          expect(!out.truncated)
       )
+  }
+
+  test("find_files says when more files matched than the limit") { agents =>
+    ok[FindFilesOutput](
+      agents.human,
+      "find_files",
+      s"""{"repository":"$Org/billing","query":".java","limit":1}"""
+    )
+      .map(out => expect.same(1, out.paths.size) and expect(out.truncated))
   }
 
   test("list_snapshots lists a release with its tag, and the commit a checkout is answered from") {

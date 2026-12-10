@@ -28,7 +28,8 @@ return function(tree, files)
   files = files or {}
 
   -- The listings asked for, in order: `listFiles <directory>` and `listAncestors <uri>`,
-  -- each relative to the root.
+  -- each relative to the root, and `findFiles <repository> <query> <revision or ->`, with
+  -- ` limit <n>` when one was asked.
   local asked = {}
 
   function h.asked()
@@ -77,6 +78,36 @@ return function(tree, files)
     return { directories = directories }, nil
   end
 
+  -- The files of `o/r` whose path contains the query, in path order and up to `limit`, at
+  -- the revision asked or else at the root's commit; `null` for any other repository.
+  local function found(params)
+    asked[#asked + 1] = ("findFiles %s %s %s"):format(
+      params.repository,
+      params.query,
+      params.revision or "-"
+    ) .. (params.limit and (" limit " .. params.limit) or "")
+    if params.repository ~= "o/r" then
+      return vim.NIL, nil
+    end
+    local paths = {}
+    for directory, entries in pairs(DIRECTORIES) do
+      for _, entry in ipairs(entries) do
+        local path = directory .. entry[1]
+        if not entry[2] and path:lower():find(params.query:lower(), 1, true) then
+          paths[#paths + 1] = path
+        end
+      end
+    end
+    table.sort(paths)
+    local found_files = {}
+    for index, path in ipairs(paths) do
+      if index <= (params.limit or 50) then
+        found_files[#found_files + 1] = { uri = ROOT .. path, path = path }
+      end
+    end
+    return { commit = "abc", files = found_files, truncated = #paths > #found_files }, nil
+  end
+
   -- A server for `vim.lsp.start`'s `cmd` as a function: an RPC client of Neovim's own.
   local next_id = 0
   local function fake_server(_)
@@ -95,6 +126,8 @@ return function(tree, files)
           local path = params.uri:sub(#ROOT + 1)
           local file = files[path]
           result = file or { text = FILE_TEXT .. "\n", languageId = "scala" }
+        elseif method == "horizon/findFiles" then
+          result, err = found(params)
         elseif method == "shutdown" then
           result = vim.NIL
         end

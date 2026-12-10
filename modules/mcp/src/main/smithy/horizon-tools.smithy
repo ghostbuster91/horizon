@@ -491,6 +491,12 @@ operation FindFiles {
         /// Paths from the repository root.
         @required
         paths: Strings
+
+        /// True when more files matched than `limit`, so a file missing from `paths` may
+        /// still exist: use a longer part of the path. At a `limit` of 200 a full list is
+        /// reported as truncated, since it cannot be told whether more matched.
+        @required
+        truncated: Boolean
     }
 }
 
