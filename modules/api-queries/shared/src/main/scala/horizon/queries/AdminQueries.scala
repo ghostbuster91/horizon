@@ -1,8 +1,9 @@
 package horizon.queries
 
 /** Every query the admin panel sends (ADR 0041), registered by the api next to
-  * [[LspQueries]] and checked against the schema by the same test, under the same rule: a
-  * query that has shipped is never edited, a new one is added.
+  * [[LspQueries]] and checked against the schema by the same test. A query is edited in
+  * place when what it asks changes (ADR 0053); the panel takes its hashes from the api it
+  * is served by (ADR 0042), so the two never disagree.
   *
   * Each is refused to anyone but an admin by its resolver (ADR 0037), not by being here:
   * being persisted only spares the panel the ad-hoc rate limit.

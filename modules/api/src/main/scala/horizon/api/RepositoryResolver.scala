@@ -1,6 +1,7 @@
 package horizon.api
 
 import cats.effect.IO
+import cats.syntax.all.*
 import skunk.codec.all.*
 import skunk.implicits.*
 import zio.query.ZQuery
@@ -65,6 +66,26 @@ object RepositoryResolver {
             Pagination.pageInfo(page, hasMore, args.after)(_.id.value)
           )
         }
+    }
+
+  /** The snapshot of `owner/name` at `revision`, as `repository { snapshot }` finds it,
+    * for a caller that needs the row and not the GraphQL type: nothing for a repository
+    * the viewer cannot read, the same as for one that is not there.
+    */
+  def snapshotAt(
+      owner: String,
+      name: String,
+      revision: Option[String],
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[SnapshotRow]] =
+    ViewerContext.access.flatMap { access =>
+      ZQuery.fromZIO(
+        Bridge.task(
+          fetchOne(env, owner, name)
+            .map(_.filter(row => access.allows(row.id, row.visibility)))
+            .flatMap(_.flatTraverse(fetchSnapshot(env, _, revision)))
+        )(using env.resources.runner)
+      )
     }
 
   private def fetchOne(env: Env, owner: String, name: String): IO[Option[RepoRow]] =

@@ -426,6 +426,185 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
       }
   }
 
+  test("all packages local: every package a document defines is written as the sentinel") {
+    val gen      = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#"
+    val method   = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#get()."
+    val impl     = "scip-java maven maven/com.acme/service_3 0.1.0 acme/OrdersImpl#"
+    val implGet  = "scip-java maven maven/com.acme/service_3 0.1.0 acme/OrdersImpl#get()."
+    val shape    = "scip-smithy maven maven/com.acme/orders 2.4.0 orders/OrdersApi#"
+    val library  = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
+    val any      = "scip-java maven jdk 17 java/lang/Object#"
+    val localGen = "scip-java maven . . orders/OrdersApiGen#"
+    val localGet = "scip-java maven . . orders/OrdersApiGen#get()."
+    val localImp = "scip-java maven . . acme/OrdersImpl#"
+    val localIm2 = "scip-java maven . . acme/OrdersImpl#get()."
+
+    val generated = document("gen/OrdersApiGen.scala", "scala").toBuilder
+      .addOccurrences(occurrence(1, 6, 18, gen, roles = 1))
+      .addOccurrences(occurrence(2, 6, 9, method, roles = 1))
+      // The bridge's edge (ADR 0048): to a shape of a dependency's model.
+      .addSymbols(information(gen, relatesTo = List(shape, any)))
+      .addSymbols(information(method, enclosing = gen))
+      .build
+    val service = document("src/OrdersImpl.scala", "scala").toBuilder
+      .addOccurrences(occurrence(1, 6, 16, impl, roles = 1))
+      .addOccurrences(occurrence(1, 25, 37, gen))
+      .addOccurrences(occurrence(2, 6, 9, implGet, roles = 1))
+      .addOccurrences(occurrence(3, 4, 11, library))
+      .addOccurrences(occurrence(4, 2, 3, "local 0", roles = 1))
+      .addSymbols(information(impl, relatesTo = List(gen)))
+      .addSymbols(
+        information(implGet, relatesTo = List(method), enclosing = impl).toBuilder
+          .setSignatureDocumentation(
+            wire.Signature.newBuilder.addOccurrences(occurrence(0, 0, 12, gen))
+          )
+          .build
+      )
+      // Described here, defined nowhere in the index: a dependency's.
+      .addSymbols(information(library))
+      .build
+    val only = wire.Index.newBuilder
+      .setMetadata(metadata("scip-java", SourceRoot))
+      .addDocuments(generated)
+      .addDocuments(service)
+      .addExternalSymbols(information(gen, relatesTo = List(shape)))
+      .addExternalSymbols(information(library, relatesTo = List(any)))
+      .build
+      .toByteArray
+
+    mergeLocal(input("index.scip", only, IndexPlacement("", nothing))).map { merged =>
+      val documents                                             = merged.index.getDocumentsList.asScala.toList
+      val written                                               = documents.map(d => d.getRelativePath -> d).toMap
+      def relations(path: String, symbol: String): List[String] =
+        written(path).getSymbolsList.asScala.toList
+          .filter(_.getSymbol == symbol)
+          .flatMap(_.getRelationshipsList.asScala.toList.map(_.getSymbol))
+
+      expect.same(
+        Vector("maven/com.acme/generated_3" -> "0.1.0", "maven/com.acme/service_3" -> "0.1.0"),
+        merged.result.localPackages
+      ) and
+        // Nothing is left under either package's name, and nothing else moved.
+        expect.same(
+          Set(localGen, localGet, localImp, localIm2, shape, library, any, "local 0"),
+          symbolsNamed(merged.index)
+        ) and
+        expect.same(
+          List(localImp -> 1, localGen -> 0, localIm2 -> 1, library -> 0, "local 0" -> 1),
+          written("src/OrdersImpl.scala").getOccurrencesList.asScala.toList
+            .map(o => o.getSymbol -> o.getSymbolRoles)
+        ) and
+        // An edge inside the repository keeps both ends; one to a dependency keeps its target.
+        expect.same(List(localGen), relations("src/OrdersImpl.scala", localImp)) and
+        expect.same(List(localGet), relations("src/OrdersImpl.scala", localIm2)) and
+        expect.same(List(shape, any), relations("gen/OrdersApiGen.scala", localGen)) and
+        expect.same(
+          List(localGen),
+          written("src/OrdersImpl.scala").getSymbolsList.asScala.toList
+            .filter(_.getSymbol == localIm2)
+            .flatMap(_.getSignatureDocumentation.getOccurrencesList.asScala.map(_.getSymbol))
+        ) and
+        expect.same(
+          List(localGen -> List(shape), library -> List(any)),
+          merged.index.getExternalSymbolsList.asScala.toList
+            .map(s => s.getSymbol -> s.getRelationshipsList.asScala.toList.map(_.getSymbol))
+        )
+    }
+  }
+
+  test("all packages local: an index that defines nothing comes out byte for byte") {
+    val library = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
+    val only    = wire.Index.newBuilder
+      .setMetadata(metadata("scip-java", SourceRoot))
+      .addDocuments(
+        document("src/A.scala", "scala").toBuilder
+          .setText("val a = 1\n")
+          .addOccurrences(occurrence(1, 4, 11, library))
+          // Already local: the sentinel is not a package to name.
+          .addOccurrences(occurrence(2, 6, 7, "scip-java maven . . acme/A#", roles = 1))
+          .addSymbols(information(library))
+      )
+      .addExternalSymbols(information(library))
+      .build
+      .toByteArray
+    mergeLocal(input("index.scip", only, IndexPlacement("", nothing))).map { merged =>
+      expect(merged.bytes.sameElements(only)) and
+        expect.same(Vector.empty[(String, String)], merged.result.localPackages)
+    }
+  }
+
+  test("all packages local: two builds' symbols for one definition are written once") {
+    val shared3                                              = "scip-java maven maven/com.acme/lib_3 1.0 acme/Shared#"
+    val shared2                                              = "scip-java maven maven/com.acme/lib_2.13 1.0 acme/Shared#"
+    val local                                                = "scip-java maven . . acme/Shared#"
+    val any                                                  = "scip-java maven jdk 17 java/lang/Object#"
+    val other                                                = "scip-java maven jdk 17 java/io/Serializable#"
+    def build(symbol: String, parent: String): wire.Document =
+      document("shared/Shared.scala", "scala").toBuilder
+        .addOccurrences(occurrence(1, 6, 12, symbol, roles = 1))
+        .addOccurrences(occurrence(5, 2, 8, symbol))
+        .addSymbols(information(symbol, relatesTo = List(parent)))
+        .build
+    // One index that holds both builds' symbols in one document, as scip-java's aggregator
+    // writes a source two platforms share, and the same two builds as two indexes.
+    val aggregated = document("shared/Shared.scala", "scala").toBuilder
+      .addAllOccurrences(build(shared3, any).getOccurrencesList)
+      .addAllOccurrences(build(shared2, other).getOccurrencesList)
+      .addAllSymbols(build(shared3, any).getSymbolsList)
+      .addAllSymbols(build(shared2, other).getSymbolsList)
+      .build
+    def check(merged: Merged) = {
+      val document = merged.index.getDocumentsList.asScala.toList.head
+      expect.same(1, merged.index.getDocumentsCount) and
+        expect.same(
+          List(local -> 1, local -> 0),
+          document.getOccurrencesList.asScala.toList.map(o => o.getSymbol -> o.getSymbolRoles)
+        ) and
+        expect.same(
+          List(local -> List(any, other)),
+          document.getSymbolsList.asScala.toList
+            .map(s => s.getSymbol -> s.getRelationshipsList.asScala.toList.map(_.getSymbol))
+        ) and
+        expect.same(
+          Vector("maven/com.acme/lib_2.13" -> "1.0", "maven/com.acme/lib_3" -> "1.0"),
+          merged.result.localPackages
+        )
+    }
+    for {
+      one <- mergeLocal(
+               input(
+                 "index.scip",
+                 index("scip-java", SourceRoot)(aggregated),
+                 IndexPlacement("", nothing)
+               )
+             )
+      two <- mergeLocal(
+               input(
+                 "3.scip",
+                 index("scip-java", SourceRoot)(build(shared3, any)),
+                 IndexPlacement("", nothing)
+               ),
+               input(
+                 "2.13.scip",
+                 index("scip-java", SourceRoot)(build(shared2, other)),
+                 IndexPlacement("", nothing)
+               )
+             )
+    } yield check(one) and check(two)
+  }
+
+  test("all packages local: one index that names a path twice still writes two documents") {
+    val symbol = "scip-java maven maven/com.acme/app 1.0 acme/A#"
+    val twice  = index("scip-java", SourceRoot)(
+      document("A.java").toBuilder.addOccurrences(occurrence(1, 6, 7, symbol, roles = 1)).build,
+      document("A.java").toBuilder.addOccurrences(occurrence(9, 6, 7, symbol)).build
+    )
+    mergeLocal(input("index.scip", twice, IndexPlacement("", nothing))).map { merged =>
+      expect.same(List("A.java", "A.java"), paths(merged)) and
+        expect.same(Set("scip-java maven . . acme/A#"), symbolsNamed(merged.index))
+    }
+  }
+
   /** What a merge wrote, and the paths [[SourceTexts.unindexed]] was asked with. */
   private final case class Merged(
       bytes: Array[Byte],
@@ -439,6 +618,28 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
     merged.index.getDocumentsList.asScala.toList.map(_.getRelativePath)
 
   private def merge(first: ScipIndexMerge.Input, rest: ScipIndexMerge.Input*): IO[Merged] =
+    merging(allPackagesLocal = false)(first, rest*)
+
+  /** A merge for a repository that publishes nothing (ADR 0053). */
+  private def mergeLocal(first: ScipIndexMerge.Input, rest: ScipIndexMerge.Input*): IO[Merged] =
+    merging(allPackagesLocal = true)(first, rest*)
+
+  /** Every symbol the merged index names, anywhere. */
+  private def symbolsNamed(index: wire.Index): Set[String] = {
+    def of(symbol: wire.SymbolInformation): List[String] =
+      symbol.getSymbol :: symbol.getEnclosingSymbol ::
+        symbol.getRelationshipsList.asScala.toList.map(_.getSymbol) :::
+        symbol.getSignatureDocumentation.getOccurrencesList.asScala.toList.map(_.getSymbol)
+    val documents = index.getDocumentsList.asScala.toList.flatMap { document =>
+      document.getOccurrencesList.asScala.toList.map(_.getSymbol) :::
+        document.getSymbolsList.asScala.toList.flatMap(of)
+    }
+    (documents ::: index.getExternalSymbolsList.asScala.toList.flatMap(of)).filter(_.nonEmpty).toSet
+  }
+
+  private def merging(
+      allPackagesLocal: Boolean
+  )(first: ScipIndexMerge.Input, rest: ScipIndexMerge.Input*): IO[Merged] =
     Ref.of[IO, Option[Set[String]]](None).flatMap { asked =>
       val checkout = new SourceTexts[IO] {
         override def read(relativePath: String): IO[SourceLookup] =
@@ -449,8 +650,14 @@ object ScipIndexMergeSuite extends SimpleIOSuite {
       }
       val out = ByteArrayOutputStream()
       for {
-        result <- ScipIndexMerge.merge(NonEmptyList(first, rest.toList), out, SourceRoot, checkout)
-        named  <- asked.get
+        result <- ScipIndexMerge.merge(
+                    NonEmptyList(first, rest.toList),
+                    out,
+                    SourceRoot,
+                    checkout,
+                    allPackagesLocal
+                  )
+        named <- asked.get
       } yield Merged(out.toByteArray, result, named)
     }
 

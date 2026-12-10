@@ -1004,4 +1004,177 @@ object NavigationApiSuite extends SimpleIOSuite {
         expect(capped.errors.exists(_.toString.contains("at most")), capped.errors.toString)
     }
   }
+
+  test("a symbol named by its string has the relationships of the snapshot it resolved to") {
+    // ADR 0053. Two services build a module from one template, under the same coordinates,
+    // each generating it from the schema version it pins. Their symbols are one string.
+    val gen     = "scip-java maven maven/com.tmpl/generated_3 0.1.0 orders/OrdersApiGen#"
+    val shape24 = "scip-smithy maven maven/com.tmpl/orders 2.4.0 orders/OrdersApi#"
+    val shape19 = "scip-smithy maven maven/com.tmpl/orders 1.9.0 orders/OrdersApi#"
+    val draft   = "scip-smithy maven maven/com.tmpl/orders 3.0.0 orders/OrdersApi#"
+    // Defined nowhere: all there is to say of it is what the indexes that use it state.
+    val outside = "scip-java maven maven/com.tmpl/outside 1.0.0 out/Outside#"
+
+    database.withConnection { conn =>
+      val rows = Rows(conn)
+      val a    = rows.repo("tmpl-org", "service-a", "public")
+      val b    = rows.repo("tmpl-org", "service-b", "public")
+      val sA   = rows.snapshot(a, commitSha = Rows.sha(2101))
+      // A pull request of service-a's, which moves it to a schema nobody has released.
+      val sPr = rows.snapshot(a, commitSha = Rows.sha(2102), ref = "refs/pull/7/merge")
+      // Indexed last: the default branch's head the exact step takes.
+      val sB = rows.snapshot(b, commitSha = Rows.sha(2103))
+
+      val idGen = rows.symbol(gen, a)
+      val id24  = rows.symbol(shape24, a)
+      val id19  = rows.symbol(shape19, a)
+      val idDr  = rows.symbol(draft, a)
+      val idOut = rows.symbol(outside, a)
+      val dA    = rows.document(sA, "a/OrdersApiGen.scala")
+      val dPr   = rows.document(sPr, "a/OrdersApiGen.scala")
+      val dB    = rows.document(sB, "b/OrdersApiGen.scala")
+
+      rows.definition(idGen, sA, dA)
+      rows.definition(idGen, sPr, dPr)
+      rows.definition(idGen, sB, dB)
+      rows.relationship(sA, idGen, id24, flags = 2)
+      rows.relationship(sPr, idGen, idDr, flags = 2)
+      rows.relationship(sB, idGen, id19, flags = 2)
+
+      rows.posting(idOut, dA, sA, a)
+      rows.posting(idOut, dB, sB, b)
+      rows.relationship(sA, idOut, id24, flags = 2)
+      rows.relationship(sB, idOut, id19, flags = 2)
+    }
+
+    val fields = "definition { repoName path } relationships { symbol { text } }"
+    for {
+      store <- InMemoryObjectStore.create
+      res   <- withEnv(store) { env =>
+               execute(
+                 env,
+                 s"""{
+                    |  bare: symbol(text: "$gen") { $fields }
+                    |  inA: symbol(text: "$gen", in: { owner: "tmpl-org", name: "service-a" }) { $fields }
+                    |  inPr: symbol(
+                    |    text: "$gen"
+                    |    in: { owner: "tmpl-org", name: "service-a", revision: "refs/pull/7/merge" }
+                    |  ) { $fields }
+                    |  undefined: symbol(text: "$outside") { $fields }
+                    |}""".stripMargin
+               )
+             }
+    } yield {
+      val s                                                            = res.toResponseValue.toString
+      def answer(repo: String, path: String, targets: String*): String =
+        s""""definition":{"repoName":"$repo","path":"$path"},"relationships":[""" +
+          targets.map(text => s"""{"symbol":{"text":"$text"}}""").mkString(",") + "]"
+      expect(res.errors.isEmpty, res.errors.toString) and
+        // One provider's definition with that provider's supertype, not the three snapshots'.
+        expect(
+          s.contains(s""""bare":{${answer("service-b", "b/OrdersApiGen.scala", shape19)}}"""),
+          s
+        ) and
+        expect(
+          s.contains(s""""inA":{${answer("service-a", "a/OrdersApiGen.scala", shape24)}}"""),
+          s
+        ) and
+        expect(
+          s.contains(s""""inPr":{${answer("service-a", "a/OrdersApiGen.scala", draft)}}"""),
+          s
+        ) and
+        expect(
+          s.contains(s""""undefined":{"definition":null,"relationships":[""") &&
+            s.contains(shape24) && s.contains(shape19),
+          s
+        )
+    }
+  }
+
+  test("symbol(text, in) names a repository's own symbol, in a repository the viewer can read") {
+    // ADR 0053: the sentinel package's symbols are one string in every repository that
+    // publishes nothing, and each repository's is another symbol.
+    val util    = "scip-java maven . . com/app/Util#"
+    val handler = "scip-java maven . . com/app/Handler#"
+
+    database.withConnection { conn =>
+      val rows   = Rows(conn)
+      val one    = rows.repo("leaf-in-org", "one", "public")
+      val two    = rows.repo("leaf-in-org", "two", "public")
+      val hidden = rows.repo("leaf-in-org", "hidden", "private")
+      val sOne   = rows.snapshot(one, commitSha = Rows.sha(2201))
+      val sTag   = rows.snapshot(
+        one,
+        commitSha = Rows.sha(2202),
+        kind = "release",
+        ref = "refs/tags/v1"
+      )
+      val sTwo    = rows.snapshot(two, commitSha = Rows.sha(2203))
+      val sHidden = rows.snapshot(hidden, commitSha = Rows.sha(2204))
+
+      val uOne = rows.symbol(util, one)
+      val uTwo = rows.symbol(util, two)
+      rows.definition(uOne, sOne, rows.document(sOne, "one/Util.java"))
+      rows.definition(uOne, sTag, rows.document(sTag, "tagged/Util.java"))
+      rows.definition(uTwo, sTwo, rows.document(sTwo, "two/Util.java"))
+      rows.definition(
+        rows.symbol(util, hidden),
+        sHidden,
+        rows.document(sHidden, "hidden/Util.java")
+      )
+      // Each repository's `Handler` extends its own `Util`.
+      val hOne = rows.symbol(handler, one)
+      val hTwo = rows.symbol(handler, two)
+      rows.definition(hOne, sOne, rows.document(sOne, "one/Handler.java"))
+      rows.definition(hTwo, sTwo, rows.document(sTwo, "two/Handler.java"))
+      rows.relationship(sOne, hOne, uOne, flags = 2)
+      rows.relationship(sTwo, hTwo, uTwo, flags = 2)
+    }
+
+    def in(name: String, revision: String = ""): String = {
+      val at = if revision.isEmpty then "" else s""", revision: "$revision""""
+      s"""in: { owner: "leaf-in-org", name: "$name"$at }"""
+    }
+    val fields =
+      "definition { path } definitions { path } implementations(first: 10) { nodes { path } }"
+    for {
+      store <- InMemoryObjectStore.create
+      res   <- withEnv(store) { env =>
+               execute(
+                 env,
+                 s"""{
+                    |  bare: symbol(text: "$util") { text }
+                    |  one: symbol(text: "$util", ${in("one")}) { $fields }
+                    |  two: symbol(text: "$util", ${in("two")}) { $fields }
+                    |  tagged: symbol(text: "$util", ${in("one", "v1")}) { definition { path } }
+                    |  hidden: symbol(text: "$util", ${in("hidden")}) { text }
+                    |  nowhere: symbol(text: "$util", ${in("no-such-repository")}) { text }
+                    |  unindexed: symbol(text: "$util", ${in("one", "no-such-branch")}) { text }
+                    |  local: symbol(text: "local 3", ${in("one")}) { text }
+                    |}""".stripMargin
+               )
+             }
+    } yield {
+      val s = res.toResponseValue.toString
+      expect(res.errors.isEmpty, res.errors.toString) and
+        expect(s.contains(""""bare":null"""), s) and
+        expect(
+          s.contains(
+            """"one":{"definition":{"path":"one/Util.java"},"definitions":[{"path":"one/Util.java"},{"path":"tagged/Util.java"}],"implementations":{"nodes":[{"path":"one/Handler.java"}]}}"""
+          ),
+          s
+        ) and
+        expect(
+          s.contains(
+            """"two":{"definition":{"path":"two/Util.java"},"definitions":[{"path":"two/Util.java"}],"implementations":{"nodes":[{"path":"two/Handler.java"}]}}"""
+          ),
+          s
+        ) and
+        expect(s.contains(""""tagged":{"definition":{"path":"tagged/Util.java"}}"""), s) and
+        expect(s.contains(""""hidden":null"""), s) and
+        expect(s.contains(""""nowhere":null"""), s) and
+        expect(s.contains(""""unindexed":null"""), s) and
+        expect(s.contains(""""local":null"""), s)
+    }
+  }
 }

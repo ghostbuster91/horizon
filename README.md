@@ -271,6 +271,28 @@ any index is missing or refused, nothing is uploaded. Two jobs that each upload 
 language replace each other's snapshot, and `--tool` is gone: upgrade the CLI with the
 server.
 
+#### A repository that publishes nothing
+
+sbt gives every project coordinates, published or not. A module that many repositories
+declare from one template, a code-generation subproject for one, then has the same
+coordinates in each of them over different code, and Horizon joins what are unrelated
+classes of one name. A repository that publishes nothing says so
+([ADR 0053](docs/adr/0053-a-repository-that-publishes-nothing-says-so.md)):
+
+```sh
+horizon upload --index index.scip --all-packages-local --wait
+```
+
+Every package the index defines is then uploaded as that repository's own code, as a
+build that states no coordinates is: navigation inside the repository and into its
+dependencies is unchanged, and nothing in another repository is joined with it. The CLI
+lists the packages it made local. Do not pass it for a repository that publishes
+anything, since every link into that repository stops; it is refused for a release.
+
+A symbol of such a repository is the same string in every one of them, so asking about
+it by its string names the repository: `in` on `describe_symbol`, `find_references` and
+`find_implementations` (`--in-repository owner/name` on the command line).
+
 #### One package under several names
 
 A library built for two Scala versions or two platforms publishes the same code as
@@ -514,6 +536,7 @@ them.
 ```sh
 horizon mcp search_symbols Greeter                # find the SCIP symbol string by name
 horizon mcp find_references 'semanticdb maven maven/com.acme/mylib 1.2.3 com/acme/Greeter#greet().'
+horizon mcp describe_symbol 'scip-java maven . . com/acme/Main#' --in-repository acme/billing
 horizon mcp symbols_at acme/billing src/main/java/com/acme/Main.java 12
 horizon mcp read_file acme/mylib src/main/java/com/acme/Greeter.java | jq -r .content
 horizon mcp read_files '[{"repository":"acme/mylib","path":"src/main/java/com/acme/Greeter.java"},

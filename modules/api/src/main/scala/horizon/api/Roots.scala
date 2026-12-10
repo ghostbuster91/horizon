@@ -120,39 +120,64 @@ object Roots {
     * (local to a referencing snapshot) does not apply with no snapshot to be local *to*.
     * The owning repo for a sentinel-package hash is unknowable here (there is no
     * occurrence to have found it in), so this only ever resolves the non-sentinel,
-    * globally-joinable case — which is the only case a standalone symbol string lookup
-    * could mean anyway (spec §2, §7 requirement 1: a sentinel symbol is only ever
+    * globally-joinable case (spec §2, §7 requirement 1: a sentinel symbol is only ever
     * meaningful relative to the snapshot that referenced it). A package of unknown version
     * is hashed with its repository too (`ScipSymbol.Global.isRepoScoped`), and is just as
     * unreachable from its string alone.
+    *
+    * `symbol(text, in)` names the repository (ADR 0053), and is then what a position in
+    * one of its files is: the snapshot `in` names is the symbol's origin, so its definition
+    * there wins (step 1), its relationships are that snapshot's, and a repository-scoped
+    * symbol is hashed with the repository and found. A repository or a revision the viewer
+    * cannot read answers null, as a symbol they cannot read does.
     */
   private def symbolQuery(
       args: SymbolArgs,
       env: Env
-  ): ZQuery[ViewerContext, Throwable, Option[Symbol]] = {
-    val hash = ScipSymbol.parse(args.text) match {
-      case Right(global: ScipSymbol.Global) if !global.isRepoScoped =>
-        Some(SymbolKeys.symbolHash(global, RepoId(0L)))
-      case _ => None
-    }
-    hash match {
-      case None       => ZQuery.succeed(None)
-      case Some(hash) =>
-        // Spec §5: never confirm the existence of a symbol that lives exclusively in
-        // snapshots the viewer cannot read, or that are not ready.
-        ViewerContext.access.flatMap { access =>
-          ZQuery
-            .fromZIO(
-              Bridge.task(isVisibleSymbol(env, access, hash))(using env.resources.runner)
+  ): ZQuery[ViewerContext, Throwable, Option[Symbol]] =
+    args.in match {
+      case None =>
+        ScipSymbol.parse(args.text) match {
+          case Right(global: ScipSymbol.Global) if !global.isRepoScoped =>
+            visibleSymbol(
+              SymbolHandle.Global(SymbolKeys.symbolHash(global, RepoId(0L)), args.text, None),
+              env
             )
-            .map {
-              case true =>
-                Some(SymbolResolver.build(SymbolHandle.Global(hash, args.text, None), env))
-              case false => None
+          case _ => ZQuery.succeed(None)
+        }
+      case Some(in) =>
+        ScipSymbol.parse(args.text) match {
+          case Right(global: ScipSymbol.Global) =>
+            RepositoryResolver.snapshotAt(in.owner, in.name, in.revision, env).flatMap {
+              case None           => ZQuery.succeed(None)
+              case Some(snapshot) =>
+                val origin = SymbolOrigin(snapshot.id, snapshot.repoId, snapshot.repoOrg, None)
+                visibleSymbol(
+                  SymbolHandle.Global(
+                    SymbolKeys.symbolHash(global, snapshot.repoId),
+                    args.text,
+                    Some(origin)
+                  ),
+                  env
+                )
             }
+          // A `local N` means something inside one document only (notes §7).
+          case _ => ZQuery.succeed(None)
         }
     }
-  }
+
+  /** Spec §5: never confirm the existence of a symbol that lives exclusively in snapshots
+    * the viewer cannot read, or that are not ready.
+    */
+  private def visibleSymbol(
+      handle: SymbolHandle.Global,
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, Option[Symbol]] =
+    ViewerContext.access.flatMap { access =>
+      ZQuery
+        .fromZIO(Bridge.task(isVisibleSymbol(env, access, handle.hash))(using env.resources.runner))
+        .map(Option.when(_)(SymbolResolver.build(handle, env)))
+    }
 
   private def isVisibleSymbol(env: Env, access: RepoAccess, hash: Digest128): IO[Boolean] =
     env.resources.pool.use(session =>

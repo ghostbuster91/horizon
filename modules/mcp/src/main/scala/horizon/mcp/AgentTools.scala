@@ -91,19 +91,21 @@ object AgentTools {
 
       def describeSymbol(
           symbol: Option[String],
+          in: Option[SymbolScope],
           at: Option[FilePosition]
       ): IO[DescribeSymbolOutput] =
-        target(symbol, at)
+        target(symbol, in, at)
           .flatMap(symbolOf(_, McpQueries.Symbol, McpQueries.SymbolAt, JsonObject.empty))
           .flatMap(decode[DescribeSymbolOutput])
 
       def findReferences(
           limit: Int,
           symbol: Option[String],
+          in: Option[SymbolScope],
           at: Option[FilePosition],
           excludeRepository: Option[String]
       ): IO[FindReferencesOutput] =
-        (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
+        (target(symbol, in, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
           val cap = limit.max(1).min(MaxLocations)
           // Resolve checkout ancestry, file text, and line map once before paginating so
           // multi-page walks do not repeat JGit/GraphQL/HistogramDiff work per page.
@@ -170,10 +172,11 @@ object AgentTools {
       def findImplementations(
           limit: Int,
           symbol: Option[String],
+          in: Option[SymbolScope],
           at: Option[FilePosition],
           excludeRepository: Option[String]
       ): IO[FindImplementationsOutput] =
-        (target(symbol, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
+        (target(symbol, in, at), exclusion(excludeRepository)).flatMapN { (named, exclude) =>
           val cap = limit.max(1).min(MaxLocations)
           resolveTarget(named).flatMap { resolved =>
             def loop(
@@ -580,7 +583,12 @@ object AgentTools {
 
       private def resolveTarget(named: Target): IO[ResolvedTarget] =
         named match {
-          case Target.Text(symbol)       => IO.pure(ResolvedTarget.Text(symbol))
+          case Target.Text(symbol, None)                   => IO.pure(ResolvedTarget.Text(symbol, None))
+          case Target.Text(symbol, Some((repo, revision))) =>
+            // As for `at`: in the checkout's repository, its newest indexed commit.
+            answering(repo, revision).map(answer =>
+              ResolvedTarget.Text(symbol, Some((repo, answer.revision)))
+            )
           case Target.At(repo, position) =>
             answering(repo, position.revision).flatMap { answer =>
               answer.checkout match {
@@ -606,10 +614,24 @@ object AgentTools {
           variables: JsonObject
       ): IO[ACursor] =
         resolved match {
-          case ResolvedTarget.Text(symbol) =>
+          case ResolvedTarget.Text(symbol, in) =>
             graphql
-              .run(byText, variables.add("text", symbol.asJson))
-              .flatMap(data => at(data, "symbol").liftTo[IO](unknownSymbol(symbol)))
+              .run(
+                byText,
+                variables
+                  .add("text", symbol.asJson)
+                  .add(
+                    "in",
+                    in.fold(Json.Null)((repo, revision) =>
+                      Json.obj(
+                        "owner"    -> repo.owner.asJson,
+                        "name"     -> repo.name.asJson,
+                        "revision" -> revision.asJson
+                      )
+                    )
+                  )
+              )
+              .flatMap(data => at(data, "symbol").liftTo[IO](unknownSymbol(symbol, in)))
           case ResolvedTarget.At(repo, revision, position, line0) =>
             symbolAt(byPosition, variables, repo, revision, position, line0)
         }
@@ -757,17 +779,29 @@ object AgentTools {
   private def exclusion(repository: Option[String]): IO[Option[RepoSlug]] =
     repository.traverse(slug)
 
-  /** How a tool call names its symbol: exactly one of `symbol` and `at`. */
+  /** How a tool call names its symbol: exactly one of `symbol` and `at`. A `symbol` may
+    * come with the repository, and the revision of it, that it is asked about in.
+    */
   private enum Target {
-    case Text(symbol: String)
+    case Text(symbol: String, in: Option[(RepoSlug, Option[String])])
     case At(repo: RepoSlug, position: FilePosition)
   }
 
-  private def target(symbol: Option[String], at: Option[FilePosition]): IO[Target] =
+  private def target(
+      symbol: Option[String],
+      in: Option[SymbolScope],
+      at: Option[FilePosition]
+  ): IO[Target] =
     (symbol.map(_.trim).filter(_.nonEmpty), at) match {
-      case (Some(text), None)     => IO.pure(Target.Text(text))
+      case (Some(text), None) =>
+        in.traverse(scope =>
+          slug(scope.repository).map(_ -> scope.revision.map(_.trim).filter(_.nonEmpty))
+        ).map(Target.Text(text, _))
       case (None, Some(position)) =>
         for {
+          _ <- ToolInputError(
+                 "in goes with symbol: at already names its repository"
+               ).raiseError[IO, Unit].whenA(in.isDefined)
           repo <- slug(position.repository)
           _    <- ToolInputError("at.line and at.column must be 1 or more")
                  .raiseError[IO, Unit]
@@ -791,12 +825,22 @@ object AgentTools {
       "path"     -> path.stripPrefix("/").asJson
     )
 
-  private def unknownSymbol(symbol: String): ToolInputError =
+  private def unknownSymbol(
+      symbol: String,
+      in: Option[(RepoSlug, Option[String])]
+  ): ToolInputError =
     ToolInputError(
-      if isUnpublished(symbol) then
-        s"$symbol belongs to a repository that publishes no package, or to a package indexed without a version, so it cannot be looked up by its string alone; pass at instead: the repository, path, line and column of a place it occurs, as symbols_at or search_symbols's definition give them"
-      else
-        s"no symbol $symbol is indexed where you can see it; search_symbols finds symbols by name, symbols_at reads them off a line"
+      in match {
+        case Some((repo, revision)) =>
+          val where = revision.fold(repo.render)(rev => s"${repo.render} at $rev")
+          s"no symbol $symbol is indexed in $where where you can see it: the repository " +
+            "has no indexed snapshot there, or does not have that symbol; list_snapshots " +
+            "shows its indexed commits, symbols_at reads a symbol off a line of a file"
+        case None if isUnpublished(symbol) =>
+          s"$symbol belongs to a repository that publishes no package, or to a package indexed without a version, so its string alone does not say which repository's symbol it is; pass in with it (the repository it came from, as the location it came with names it), or at: the repository, path, line and column of a place it occurs"
+        case None =>
+          s"no symbol $symbol is indexed where you can see it; search_symbols finds symbols by name, symbols_at reads them off a line"
+      }
     )
 
   /** A symbol of a repository without package coordinates: `scheme manager . . descriptors`
@@ -964,7 +1008,7 @@ object AgentTools {
     * the exclusive 0-based end character is the inclusive 1-based end column.
     */
   private enum ResolvedTarget {
-    case Text(symbol: String)
+    case Text(symbol: String, in: Option[(RepoSlug, Option[String])])
     case At(repo: RepoSlug, revision: Option[String], position: FilePosition, line0: Int)
   }
 

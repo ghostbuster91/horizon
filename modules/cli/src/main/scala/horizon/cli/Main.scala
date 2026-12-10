@@ -106,9 +106,15 @@ object Main
                      kind = options.kind,
                      tools = index.tools.map(ToolInfo.apply),
                      gheToken = options.gheToken,
-                     dependencies = dependencies.map(_.dependencies),
+                     // Neither list names a package that was made local (ADR 0053): it is
+                     // no longer a package, so nothing depends on it and it has no alias.
+                     dependencies = dependencies.map(
+                       _.dependencies.filterNot(d => index.localPackages((d.name, d.version)))
+                     ),
                      untrackedPaths = index.untrackedPaths,
-                     packageAliases = aliases.aliases
+                     packageAliases = aliases.aliases.filterNot(alias =>
+                       index.localNames(alias.name) || index.localNames(alias.alias)
+                     )
                    )
                  )
                }
@@ -222,13 +228,17 @@ object Main
     * `untrackedPaths` is the indexed files git does not track (ADR 0046), which the fill
     * asks git for: `None` without a fill, which is "not known", not "none". `tools` is the
     * tool of each `--index`, as `(name, version)`, in the order given and each once (ADR
-    * 0049).
+    * 0049). `localPackages` is what `--all-packages-local` made local, as `(name,
+    * version)` (ADR 0053).
     */
   private final case class Uploadable(
       path: Path,
       untrackedPaths: Option[Vector[String]],
-      tools: Vector[(String, String)]
-  )
+      tools: Vector[(String, String)],
+      localPackages: Set[(String, String)] = Set.empty
+  ) {
+    def localNames: Set[String] = localPackages.map(_._1)
+  }
 
   /** The index to send: the job's indexes as one, each rebased onto the source root (ADR
     * 0049), filled in from the checkout (ADR 0014), with the commit's other tracked files
@@ -239,7 +249,8 @@ object Main
     * indexer wrote it, byte for byte, unless it was given a directory (`--index
     * <file>=<directory>`), which asks for its paths to be rewritten. Several are still
     * merged and rebased, since an upload is one index, and only their text and the other
-    * tracked files are left out.
+    * tracked files are left out. `--all-packages-local` always rewrites the index (ADR
+    * 0053), with or without its text.
     *
     * Any index that is missing, unreadable or refused fails here, before anything is sent
     * (ADR 0049 decision 5).
@@ -249,7 +260,9 @@ object Main
       root: Path,
       commit: String
   ): Resource[IO, Uploadable] =
-    if !options.fillText && options.indexes.tail.isEmpty && options.indexes.head.root.isEmpty then
+    if !options.fillText && !options.allPackagesLocal && options.indexes.tail.isEmpty &&
+      options.indexes.head.root.isEmpty
+    then
       Resource
         .eval(IndexFill.tools(options.indexes))
         .map(Uploadable(options.indexes.head.path, None, _))
@@ -258,14 +271,25 @@ object Main
         checkout <- Resource.eval(CheckoutSources.instance(root, commit))
         merged   <- IndexFill.merged(
                     options.indexes,
-                    if options.fillText then checkout else checkout.withoutText
+                    if options.fillText then checkout else checkout.withoutText,
+                    options.allPackagesLocal
                   )
         _ <- Resource.eval(
                IO.whenA(options.fillText)(
                  IndexFill.describe(merged.summary).traverse_(Console[IO].errorln(_))
                )
              )
-      } yield Uploadable(merged.path, merged.summary.untracked, merged.tools)
+        _ <- Resource.eval(
+               IO.whenA(options.allPackagesLocal)(
+                 IndexFill.describeLocal(merged.localPackages).traverse_(Console[IO].errorln(_))
+               )
+             )
+      } yield Uploadable(
+        merged.path,
+        merged.summary.untracked,
+        merged.tools,
+        merged.localPackages.toSet
+      )
 
   private def resolveUploadToken(
       explicit: Option[String],

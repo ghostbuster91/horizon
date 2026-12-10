@@ -254,7 +254,18 @@ final case class ImplementationsArgs(
     /** Leaves out implementations defined in this repository, before paging. */
     excludeRepository: Option[RepositoryRefInput] = None
 )
-final case class SymbolArgs(text: String)
+
+/** `symbol(text, in)`. With `in`, the symbol is asked about in a repository (ADR 0053), as
+  * a position in one of its files asks: its definition there wins, and a symbol that means
+  * something only inside a repository (the sentinel package's, a package of unknown
+  * version's) can be named at all.
+  */
+final case class SymbolArgs(text: String, in: Option[SymbolRepositoryInput] = None)
+
+/** The repository a symbol is asked about in, and the snapshot of it: `revision` as
+  * `Repository.snapshot` reads one, the default branch's head without it.
+  */
+final case class SymbolRepositoryInput(owner: String, name: String, revision: Option[String])
 
 /** `includeUndefined` also returns symbols no indexed snapshot defines (the JDK's, a
   * third-party library's) when a snapshot the viewer can read references them. Off unless

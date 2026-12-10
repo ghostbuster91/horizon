@@ -302,7 +302,73 @@ object McpEndToEndSuite extends IOSuite {
       "describe_symbol",
       s"""{"symbol":${json(SentinelFormat)}}"""
     )
-      .map(out => expect(out.left.exists(_.contains("symbols_at")), out.toString))
+      .map(out => expect(out.left.exists(_.contains("pass in with it")), out.toString))
+  }
+
+  /** `in` for a fixture repository, at its default branch. */
+  private def in(repo: RepoFixture): String = s"""{"repository":"$Org/${repo.name}"}"""
+
+  test("a sentinel symbol's string, with the repository it is in, is that repository's symbol") {
+    agents =>
+      // ADR 0053: billing and shipping each have a `Util#format()`, one string, two symbols.
+      def described(repo: RepoFixture): IO[DescribeSymbolOutput] =
+        ok[DescribeSymbolOutput](
+          agents.human,
+          "describe_symbol",
+          s"""{"symbol":${json(SentinelFormat)},"in":${in(repo)}}"""
+        )
+      def references(repo: RepoFixture): IO[FindReferencesOutput] =
+        ok[FindReferencesOutput](
+          agents.human,
+          "find_references",
+          s"""{"symbol":${json(SentinelFormat)},"in":${in(repo)}}"""
+        )
+      for {
+        inBilling    <- described(billing)
+        inShipping   <- described(shipping)
+        billingRefs  <- references(billing)
+        shippingRefs <- references(shipping)
+        elsewhere    <- call[DescribeSymbolOutput](
+                       agents.human,
+                       "describe_symbol",
+                       s"""{"symbol":${json(SentinelFormat)},"in":${in(consumer)}}"""
+                     )
+        nobody <- call[DescribeSymbolOutput](
+                    agents.anonymous,
+                    "describe_symbol",
+                    s"""{"symbol":${json(SentinelFormat)},"in":${in(billing)}}"""
+                  )
+      } yield expect.same(
+        Some(location(billing, billingUtil, billingUtilFormat)),
+        inBilling.definition
+      ) and
+        expect.same(
+          List(location(billing, billingUtil, billingUtilFormat)),
+          inBilling.definitions
+        ) and
+        expect.same(
+          Some(location(shipping, shippingUtil, shippingUtilFormat)),
+          inShipping.definition
+        ) and
+        expect.same(
+          List(location(billing, billingMain, billingFormatCall)),
+          billingRefs.locations
+        ) and
+        expect.same(2, shippingRefs.totalCount) and
+        expect(shippingRefs.locations.forall(_.repository == s"$Org/shipping")) and
+        // A repository that has no such symbol, and a caller who cannot read the one that has.
+        expect(elsewhere.left.exists(_.contains(s"in $Org/consumer")), elsewhere.toString) and
+        expect(nobody.isLeft, nobody.toString)
+  }
+
+  test("in a checkout, `in` its repository asks the checkout's newest indexed commit") { agents =>
+    ok[DescribeSymbolOutput](
+      agents.inBilling,
+      "describe_symbol",
+      s"""{"symbol":${json(SentinelFormat)},"in":${in(billing)}}"""
+    ).map(out =>
+      expect.same(Some(location(billing, billingUtil, billingUtilFormat)), out.definition)
+    )
   }
 
   /** `at` for a fixture mention: the position of its first character, 1-based. */

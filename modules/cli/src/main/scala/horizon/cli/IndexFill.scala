@@ -27,17 +27,28 @@ object IndexFill {
 
   /** What [[merged]] wrote: the one index to upload, what the fill did, and the tool of
     * each index given, as `(name, version)`, in the order given and each once.
+    * `localPackages` is every package written as the sentinel, as `(name, version)` (ADR
+    * 0053): empty unless the upload said that all of them are local.
     */
-  final case class MergedIndex(path: Path, summary: FillSummary, tools: Vector[(String, String)])
+  final case class MergedIndex(
+      path: Path,
+      summary: FillSummary,
+      tools: Vector[(String, String)],
+      localPackages: Vector[(String, String)] = Vector.empty
+  )
 
   /** `indexes` as one index over `checkout`, deleted when the resource is released.
     *
     * All of them or nothing (ADR 0049 decision 5): an index that is missing, unreadable,
     * or that cannot be placed or merged fails this, before anything is uploaded.
+    *
+    * `allPackagesLocal` is `--all-packages-local` (ADR 0053): the packages the indexes
+    * define are written as the sentinel package.
     */
   def merged(
       indexes: NonEmptyList[IndexArgument],
-      checkout: CheckoutSources
+      checkout: CheckoutSources,
+      allPackagesLocal: Boolean = false
   ): Resource[IO, MergedIndex] =
     for {
       _      <- Resource.eval(indexes.traverse_(index => requireIndex(index.path)))
@@ -53,10 +64,16 @@ object IndexFill {
                     },
                     os,
                     checkout.projectRoot,
-                    checkout.files
+                    checkout.files,
+                    allPackagesLocal
                   )
                 })
-    } yield MergedIndex(out, result.summary, result.tools.map(tool => (tool.name, tool.version)))
+    } yield MergedIndex(
+      out,
+      result.summary,
+      result.tools.map(tool => (tool.name, tool.version)),
+      result.localPackages
+    )
 
   /** The filled copy of the one index of a plain directory (`horizon indexer`, ADR 0037),
     * deleted when the resource is released. The index stays as it is rooted, and
@@ -121,6 +138,21 @@ object IndexFill {
     )
     (totals :: (missing ++ refused).toList) ++ (unindexed :: untracked.toList) ++ merged.toList
   }
+
+  /** What the CI log should say about `--all-packages-local` (ADR 0053): every package
+    * that was made local, by name. They are listed, since a package that should not be
+    * here (a dependency's, which a misattributed definition made the index define) is
+    * navigation into that dependency silently lost.
+    */
+  def describeLocal(packages: Vector[(String, String)]): List[String] =
+    if packages.isEmpty then
+      List(
+        "--all-packages-local: the indexes define no package, so nothing was made local."
+      )
+    else
+      s"--all-packages-local: ${packages.size} package(s) uploaded as this repository's own " +
+        "code, joined with no other repository's:" ::
+        packages.toList.map((name, version) => s"  local: $name $version")
 
   private def requireIndex(index: Path): IO[Unit] =
     Files[IO].isRegularFile(index).flatMap { exists =>

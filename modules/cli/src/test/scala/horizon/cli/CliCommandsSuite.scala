@@ -581,6 +581,38 @@ object CliCommandsSuite extends SimpleIOSuite {
     )
   }
 
+  pureTest("upload takes --all-packages-local, off by default, and never for a release") {
+    def local(args: String*): Either[String, Boolean] =
+      CliCommands.command
+        .parse(
+          List(
+            "upload",
+            "--url",
+            "https://horizon.example.com",
+            "--index",
+            "index.scip",
+            "--repo",
+            "acme/widgets"
+          ) ++ args
+        )
+        .left
+        .map(_.toString)
+        .flatMap {
+          case CliCommand.Upload(options) => Right(options.allPackagesLocal)
+          case other                      => Left(s"not an upload: $other")
+        }
+    expect.all(
+      local("--ref", "refs/heads/main") == Right(false),
+      local("--ref", "refs/heads/main", "--all-packages-local") == Right(true),
+      local("--ref", "refs/pull/7/merge", "--all-packages-local") == Right(true),
+      // A tag is a release, and so is a branch uploaded as one.
+      local("--ref", "refs/tags/v1.0.0", "--all-packages-local").left
+        .exists(_.contains("does not go with a release")),
+      local("--ref", "refs/heads/main", "--kind", "release", "--all-packages-local").isLeft,
+      local("--ref", "refs/tags/v1.0.0") == Right(false)
+    )
+  }
+
   pureTest("mcp with no tool is the server") {
     expect.same(Right(CliCommand.Mcp(None)), mcp())
   }

@@ -32,9 +32,11 @@ object AgentServer {
       |Symbols are named by SCIP symbol strings, e.g.
       |`semanticdb maven maven/org.scala-sbt/zinc_2.13 2.1.0 sbt/internal/inc/Incremental#`.
       |Get one from search_symbols (by name) or symbols_at (off a line of a file), then pass
-      |it, unchanged, to describe_symbol, find_references or find_implementations. Symbols
-      |whose package name or version is `.` (a repository that publishes no package, a module
-      |indexed without a version) are named by a place they occur (`at`) instead.
+      |it, unchanged, to describe_symbol, find_references or find_implementations. A symbol
+      |whose package name or version is `.` (the code of a repository that publishes no
+      |package, a module indexed without a version) is one repository's own, and the same
+      |string is another symbol in another repository: pass the repository it came from as
+      |`in` with it, or name it by a place it occurs (`at`).
       |
       |Repositories are `owner/name`. Lines and columns are numbered from 1, ranges include
       |both ends. A location's `commit` is the indexed commit it belongs to: pass it as

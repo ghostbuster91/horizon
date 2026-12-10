@@ -29,7 +29,13 @@ import horizon.scip.{Digest128, RepoId}
   * join, per spec §5's "filtering happens in SQL, not after".
   */
 final case class ResolvedDefinitionView(
+    /** The symbol this definition is of: the one asked for, or, for an answer through a
+      * copy, an alias or another version, the symbol found in its place. Its relationships
+      * are read from [[snapshotId]] under this id (ADR 0053).
+      */
+    symbolId: SymbolId,
     repoId: RepoId,
+    repoOrg: String,
     snapshotId: SnapshotId,
     documentId: DocumentId,
     startLine: Int,
@@ -116,7 +122,9 @@ object DefinitionDataSource {
   )
 
   private final case class Found(
+      symbolId: SymbolId,
       repoId: RepoId,
+      repoOrg: String,
       snapshotId: SnapshotId,
       documentId: DocumentId,
       startLine: Int,
@@ -128,7 +136,9 @@ object DefinitionDataSource {
   ) {
     def toView(precision: GqlResolutionPrecision): ResolvedDefinitionView =
       ResolvedDefinitionView(
+        symbolId,
         repoId,
+        repoOrg,
         snapshotId,
         documentId,
         startLine,
@@ -223,9 +233,10 @@ object DefinitionDataSource {
 
   private object Statements {
     private val foundDecoder: skunk.Decoder[Found] =
-      (Codecs.repoId *: Codecs.snapshotId *: Codecs.documentId *: int4 *: int4 *: int4 *: int4 *:
-        _text *: text.opt).map { case (repo, snapshot, document, sl, sc, el, ec, docs, sig) =>
-        Found(repo, snapshot, document, sl, sc, el, ec, docs.flattenTo(Vector), sig)
+      (Codecs.symbolId *: Codecs.repoId *: text *: Codecs.snapshotId *: Codecs.documentId *:
+        int4 *: int4 *: int4 *: int4 *: _text *: text.opt).map {
+        case (symbol, repo, org, snapshot, document, sl, sc, el, ec, docs, sig) =>
+          Found(symbol, repo, org, snapshot, document, sl, sc, el, ec, docs.flattenTo(Vector), sig)
       }
 
     def meta(size: Int): skunk.Query[List[SymbolId], (SymbolId, Meta)] =
@@ -239,8 +250,8 @@ object DefinitionDataSource {
         size: Int
     ): skunk.Query[(SnapshotId, List[SymbolId], RepoAccess), (SymbolId, Found)] =
       sql"""SELECT DISTINCT ON (d.symbol_id)
-                   d.symbol_id, r.id, d.snapshot_id, d.document_id, d.sl, d.sc, d.el, d.ec,
-                   d.documentation, d.signature_text
+                   d.symbol_id, d.symbol_id, r.id, r.ghe_org, d.snapshot_id, d.document_id,
+                   d.sl, d.sc, d.el, d.ec, d.documentation, d.signature_text
               FROM definition d
               JOIN snapshot s ON s.id = d.snapshot_id
               JOIN repo r ON r.id = s.repo_id
@@ -252,8 +263,8 @@ object DefinitionDataSource {
 
     def exact(size: Int): skunk.Query[(List[SymbolId], RepoAccess), (SymbolId, Found)] =
       sql"""SELECT DISTINCT ON (d.symbol_id)
-                   d.symbol_id, r.id, d.snapshot_id, d.document_id, d.sl, d.sc, d.el, d.ec,
-                   d.documentation, d.signature_text
+                   d.symbol_id, d.symbol_id, r.id, r.ghe_org, d.snapshot_id, d.document_id,
+                   d.sl, d.sc, d.el, d.ec, d.documentation, d.signature_text
               FROM definition d
               JOIN snapshot s ON s.id = d.snapshot_id
               JOIN repo r ON r.id = s.repo_id
@@ -274,10 +285,11 @@ object DefinitionDataSource {
     def approximate(
         size: Int
     ): skunk.Query[(List[Digest128], RepoAccess), (Digest128, (String, Found))] =
-      sql"""SELECT symbol_key, pkg_version, repo_id, snapshot_id, document_id,
-                   sl, sc, el, ec, documentation, signature_text
+      sql"""SELECT symbol_key, pkg_version, symbol_id, repo_id, repo_org, snapshot_id,
+                   document_id, sl, sc, el, ec, documentation, signature_text
               FROM (SELECT DISTINCT ON (sym.id)
-                           sym.symbol_key, sym.pkg_version, r.id AS repo_id, d.snapshot_id,
+                           sym.symbol_key, sym.pkg_version, sym.id AS symbol_id,
+                           r.id AS repo_id, r.ghe_org AS repo_org, d.snapshot_id,
                            d.document_id, d.sl, d.sc, d.el, d.ec, d.documentation,
                            d.signature_text, s.indexed_at
                       FROM symbol sym

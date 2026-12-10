@@ -1,8 +1,9 @@
 package horizon.queries
 
 /** Every query `horizon mcp` sends (ADR 0011), registered by the api next to
-  * [[LspQueries]] and checked against the schema by the same test. The same rule applies:
-  * a query that has shipped is never edited, a new one is added.
+  * [[LspQueries]] and checked against the schema by the same test. A query is edited in
+  * place when what it asks changes (ADR 0053): a `horizon` older than the api then has to
+  * be upgraded, and is told so.
   *
   * Unlike the editor's, these are keyed by symbol rather than by position wherever they
   * can be: an agent finds a symbol by name or reads it off a line (`McpOccurrences`), then
@@ -96,8 +97,8 @@ object McpQueries {
 
   val Symbol: PersistedQuery = PersistedQuery(
     "McpSymbol",
-    s"""query McpSymbol($$text: String!) {
-       |  symbol(text: $$text) { ...SymbolFields }
+    s"""query McpSymbol($$text: String!, $$in: SymbolRepositoryInput) {
+       |  symbol(text: $$text, in: $$in) { ...SymbolFields }
        |}
        |$SymbolFields
        |$LocationFields""".stripMargin
@@ -112,8 +113,8 @@ object McpQueries {
 
   val References: PersistedQuery = PersistedQuery(
     "McpReferences",
-    s"""query McpReferences($$text: String!$PageVariables) {
-       |  symbol(text: $$text) $ReferencesSelection
+    s"""query McpReferences($$text: String!, $$in: SymbolRepositoryInput$PageVariables) {
+       |  symbol(text: $$text, in: $$in) $ReferencesSelection
        |}
        |$LocationFields""".stripMargin
   )
@@ -126,8 +127,8 @@ object McpQueries {
 
   val Implementations: PersistedQuery = PersistedQuery(
     "McpImplementations",
-    s"""query McpImplementations($$text: String!$PageVariables) {
-       |  symbol(text: $$text) $ImplementationsSelection
+    s"""query McpImplementations($$text: String!, $$in: SymbolRepositoryInput$PageVariables) {
+       |  symbol(text: $$text, in: $$in) $ImplementationsSelection
        |}
        |$LocationFields""".stripMargin
   )

@@ -2,7 +2,10 @@ package horizon.queries
 
 /** Every query the browser extension (ADR 0035) and Horizon's viewer (ADR 0047) send,
   * registered by the api next to [[LspQueries]] and checked against the schema by the same
-  * test, under the same rule: a query that has shipped is never edited, a new one is added.
+  * test. A query is edited in place when what it asks changes (ADR 0053). Both clients
+  * take their hashes from the api (ADR 0042), so an edit never leaves one without its
+  * query; an installed extension still reads the answer as the query it was built with
+  * shaped it, so a field it reads is not taken out from under it.
   *
   * A file view on GHE asks the editor's questions about a token, so `definition`, `hover`
   * and `references` were first the editor's own queries. What only the page needs is every

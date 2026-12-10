@@ -202,8 +202,16 @@ private enum RawFrame {
   * Any field that is neither `metadata` nor `documents` goes straight from `source` to
   * `sink` through an `UnknownFieldSet`, which writes back the tag and value it read. The two
   * fields the fill cares about come back as bytes; the caller writes them back.
+  *
+  * `externalSymbol`, when there is one, is given each of `external_symbols` as bytes and
+  * answers the bytes to write for it (ADR 0053): the one field copied here that names
+  * symbols.
   */
-private final class RawFrames(source: CodedInputStream, sink: CodedOutputStream) {
+private final class RawFrames(
+    source: CodedInputStream,
+    sink: CodedOutputStream,
+    externalSymbol: Option[Array[Byte] => Array[Byte]] = None
+) {
 
   def next: IO[RawFrame] =
     IO.blocking(scan()).adaptError { case failure: InvalidProtocolBufferException =>
@@ -229,7 +237,13 @@ private final class RawFrames(source: CodedInputStream, sink: CodedOutputStream)
             )
           case Frames.MetadataField  => Some(RawFrame.Metadata(source.readByteArray()))
           case Frames.DocumentsField => Some(RawFrame.Document(source.readByteArray()))
-          case _                     =>
+          case Frames.ExternalSymbolsField
+              if externalSymbol.isDefined && wireType == WireFormat.WIRETYPE_LENGTH_DELIMITED =>
+            externalSymbol.foreach(rewritten =>
+              sink.writeByteArray(fieldNumber, rewritten(source.readByteArray()))
+            )
+            None
+          case _ =>
             // `skipField(tag, sink)` would do this in one call, but is deprecated in favour
             // of exactly this. Either way the value is re-encoded as it was read.
             val field = UnknownFieldSet.newBuilder

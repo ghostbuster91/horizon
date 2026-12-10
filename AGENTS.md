@@ -171,7 +171,11 @@ scip  →  scipIndex  →  occurrenceBlob
   (`IndexPlacement`), a path two indexes of one tool name written as one document with
   the second's `local` symbols renumbered, and text filled in on the way (`ScipTextFill`
   is the same pass over one index). It refuses two tools, two languages or two texts for
-  one path.
+  one path. With `allPackagesLocal` it also writes every package the indexes define as
+  the sentinel package (`LocalPackages`, ADR 0053): which packages is decided by
+  definition occurrences alone, and every symbol of them is renamed wherever one is
+  named (`Renaming`), `external_symbols` included. Anything new in an index that names
+  a symbol has to be added to that walk.
 - **`occurrence-blob`** — Horizon's own persisted formats (tier 2 below): a document's
   occurrences re-encoded against a per-document symbol dictionary, scodec, zstd-compressed;
   and `SourceText`, a document's text as a plain zstd frame, with the git blob sha and
@@ -232,8 +236,9 @@ scip  →  scipIndex  →  occurrenceBlob
 - **`api`** — Caliban GraphQL over http4s-ember. See "The API module" below.
 - **`api-queries`** — `LspQueries`, `McpQueries`, `BrowserQueries`, `AdminQueries`: the GraphQL text of
   every query a client sends by hash. Dependency-free; `api` registers them as its persisted
-  queries and a test checks each against the schema. Editing a shipped query changes its
-  hash, which breaks installed clients, so add a new query instead. Built for the JVM and
+  queries and a test checks each against the schema. Editing a query changes its hash, so
+  a `horizon` older than the api has to be upgraded and is told so; that is accepted, and
+  a query is edited in place, with no copy kept beside it (ADR 0053). Built for the JVM and
   for Scala.js (`shared/`, `jvm/`, `js/`): the text is shared, and only the JVM hashes
   (`PersistedQuery.hash`). The web clients take the api's hashes from
   `GET /api/persisted-queries` (`PersistedQueryRoutes`, over `Main.RegisteredQueries`,
@@ -272,7 +277,9 @@ scip  →  scipIndex  →  occurrenceBlob
   `McpQueries` persisted queries and converts Horizon's 0-based, end-exclusive ranges to the
   tools' 1-based, inclusive ones. `Checkout` is the git repository `horizon mcp` started in:
   calls about it with no `revision` are answered from its newest indexed ancestor, with the
-  lines of `at`/`symbols_at` translated through `LineMap`. `horizon mcp <tool>` makes one call from
+  lines of `at`/`symbols_at` translated through `LineMap`. A symbol is named by its string
+  (`symbol`), with the repository it is asked about in (`in`, ADR 0053) when the string is
+  one repository's own, or by a place it occurs (`at`). `horizon mcp <tool>` makes one call from
   the command line: `cli`'s `McpToolCommands` derives a decline subcommand per tool from the
   tool's input schema (`McpServer.tools`), so a new tool needs no CLI change. `lsp` and `mcp` share one jsonrpclib (0.2) and smithy4s
   (0.19) on the CLI classpath, so they move together.
@@ -312,7 +319,10 @@ scip  →  scipIndex  →  occurrenceBlob
   checkout. It takes `--index` once per indexer (`IndexArgument`, `<file>[=<directory>]`)
   and sends one merged index (`IndexFill.merged`, ADR 0049), with each one's tool, the
   package aliases the build's `*.aliases.txt` files and `--aliases` state
-  (`PackageAliasFiles`, ADR 0051), and nothing if any index is refused. `horizon indexed
+  (`PackageAliasFiles`, ADR 0051), and nothing if any index is refused.
+  `--all-packages-local` says the repository publishes nothing (ADR 0053): the merge
+  writes its packages as the sentinel, the CLI lists them, and leaves them out of the
+  dependency list and the aliases it sends. It is refused for a release. `horizon indexed
   --packages` or `--release-version` asks `markRelease` instead of `isIndexed`
   (`ReleasePackages`, ADR 0050). In an Actions `pull_request` job it also refuses a checkout that is the job's
   merge commit, or that is not the head commit the event payload names: the server cannot
@@ -534,6 +544,14 @@ runs (ADR 0032). On the `Task` side, log through `Log.instance[Task]` over
   `ViewerLayer` resolves it once per request: the viewer's private repo ids, from GHE's
   `/user/repos` cached per user in `auth.RepoGrants`, failing closed. Every new statement
   over repo data must use the fragment, and every `DataSource` request carries `access`.
+- **A symbol named by its string is asked about in one snapshot or in none** (ADR 0053).
+  `symbol(text, in)` names a repository and a revision: that snapshot is the symbol's
+  `SymbolOrigin`, as a document is for a symbol reached by position, and a
+  repository-scoped symbol is hashed with it. `symbol(text)` has none, and reads
+  relationships from the snapshot its `definition` resolved to
+  (`SymbolResolver.relationshipsQuery`), from every snapshot only when it resolves nowhere.
+  Nothing detects two repositories stating the same coordinates: an upload says its
+  packages are its own (`--all-packages-local`), and they arrive as the sentinel.
 - **A symbol may be named only to a viewer who could read it off a file**: a `ready`
   snapshot they can read defines it, or references it (`SymbolVisibility`, used by
   `symbol(text)` and `searchSymbols`). The second is how a symbol of code Horizon has not

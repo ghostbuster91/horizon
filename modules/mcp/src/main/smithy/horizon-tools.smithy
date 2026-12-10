@@ -112,18 +112,26 @@ operation SearchText {
 
 /// Describe a symbol: its signature, documentation, the package it belongs to, where it is
 /// defined (more than one place when several indexed versions define it), and what it
-/// implements or overrides. Name the symbol either by its SCIP symbol string (`symbol`) or
-/// by a place it occurs (`at`); give exactly one.
+/// implements or overrides. Name the symbol either by its SCIP symbol string (`symbol`,
+/// with `in` when the string means something only inside one repository) or by a place it
+/// occurs (`at`); give exactly one of `symbol` and `at`.
 @mcpTool(name: "describe_symbol")
 @readonly
 operation DescribeSymbol {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
-        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
-        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
-        /// without a version) and symbols local to a function cannot be named this way: use
-        /// `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
+        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
+        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
+        /// module indexed without a version) is one repository's own: the same string is
+        /// another symbol in another repository, so give `in` with it. A symbol local to a
+        /// function (`local 3`) cannot be named this way: use `at`.
         symbol: String
+
+        /// The repository to describe `symbol` in. Needed when the symbol's package name or
+        /// version is `.`. For any other symbol it is optional, and the answer is then the
+        /// symbol as that repository's code has it: its own definition of the symbol if it
+        /// has one, with that definition's signature and supertypes.
+        in: SymbolScope
 
         /// A place the symbol occurs, as read_file and symbols_at number it.
         at: FilePosition
@@ -154,8 +162,9 @@ operation DescribeSymbol {
         definitions: Locations
 
         /// What this symbol implements or overrides, one level up: a class's superclass
-        /// and interfaces, the methods a method overrides. Describe one in turn to walk
-        /// further up; find_implementations walks down.
+        /// and interfaces, the methods a method overrides, as the code `definition` points
+        /// at declares them. Describe one in turn to walk further up; find_implementations
+        /// walks down.
         @required
         supertypes: RelatedSymbols
     }
@@ -165,18 +174,25 @@ operation DescribeSymbol {
 /// files with a count per file, and the exact locations. Use it to find the callers of an
 /// API in other repositories before changing it. Each repository is searched as its
 /// default branch has it: code that is only on another branch or in an open pull request
-/// is not included. Name the symbol either by its SCIP symbol
-/// string (`symbol`) or by a place it occurs (`at`); give exactly one.
+/// is not included. Name the symbol either by its SCIP symbol string (`symbol`, with `in`
+/// when the string means something only inside one repository) or by a place it occurs
+/// (`at`); give exactly one of `symbol` and `at`.
 @mcpTool(name: "find_references")
 @readonly
 operation FindReferences {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
-        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
-        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
-        /// without a version) and symbols local to a function cannot be named this way: use
-        /// `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
+        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
+        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
+        /// module indexed without a version) is one repository's own: the same string is
+        /// another symbol in another repository, so give `in` with it. A symbol local to a
+        /// function (`local 3`) cannot be named this way: use `at`.
         symbol: String
+
+        /// The repository `symbol` belongs to. Needed when the symbol's package name or
+        /// version is `.`: its references are then that repository's alone. It changes
+        /// nothing for any other symbol, whose references are found in every repository.
+        in: SymbolScope
 
         /// A place the symbol occurs, as read_file and symbols_at number it.
         at: FilePosition
@@ -209,17 +225,27 @@ operation FindReferences {
 
 /// Find the implementations of an interface, trait, abstract class or method across all
 /// repositories you can see: subclasses, implementing classes and overriding methods, at
-/// any depth. describe_symbol's `supertypes` goes the other way. Name the symbol either by
-/// its SCIP symbol string (`symbol`) or by a place it occurs (`at`); give exactly one.
+/// any depth. describe_symbol's `supertypes` goes the other way. Each location names the
+/// repository its implementation is in: two repositories that publish no package can each
+/// have an implementation of the same name, and they are two entries. Name the symbol
+/// either by its SCIP symbol string (`symbol`, with `in` when the string means something
+/// only inside one repository) or by a place it occurs (`at`); give exactly one of `symbol`
+/// and `at`.
 @mcpTool(name: "find_implementations")
 @readonly
 operation FindImplementations {
     input := {
-        /// A SCIP symbol string, as search_symbols and symbols_at return it. Symbols whose
-        /// package name or version is `.` (`scip-java maven . . ...`, a repository that
-        /// publishes no package; `scip-go gomod example.com/m . ...`, a module indexed
-        /// without a version) cannot be named this way: use `at` for those.
+        /// A SCIP symbol string, as search_symbols and symbols_at return it. A symbol whose
+        /// package name or version is `.` (`scip-java maven . . ...`, the code of a
+        /// repository that publishes no package; `scip-go gomod example.com/m . ...`, a
+        /// module indexed without a version) is one repository's own: the same string is
+        /// another symbol in another repository, so give `in` with it.
         symbol: String
+
+        /// The repository `symbol` belongs to. Needed when the symbol's package name or
+        /// version is `.`: its implementations are then that repository's alone. It
+        /// changes nothing for any other symbol.
+        in: SymbolScope
 
         /// A place the symbol occurs, as read_file and symbols_at number it.
         at: FilePosition
@@ -664,6 +690,18 @@ list Snapshots {
 enum SnapshotKind {
     BRANCH_HEAD = "branch_head"
     RELEASE = "release"
+}
+
+/// The repository a symbol named by its string is asked about in.
+structure SymbolScope {
+    /// The repository, `owner/name`: the `repository` of the location the symbol came with.
+    @required
+    repository: String
+
+    /// A commit SHA, branch or tag: the `commit` of the location the symbol came with.
+    /// Omitted, the repository's default branch, or in the repository you are working in,
+    /// the newest indexed commit of your checkout.
+    revision: String
 }
 
 /// A place in an indexed file where a symbol occurs: any column of the symbol's name.

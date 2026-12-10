@@ -133,10 +133,42 @@ object SymbolResolver {
       implementations = args => ImplementationsResolver.forGlobal(global, args, env),
       relationships = metaQuery(global, env).flatMap {
         case None      => ZQuery.succeed(Nil)
-        case Some(row) => SymbolQueries.relationshipsOf(row.id, global.origin, env)
+        case Some(row) => relationshipsQuery(row, global.origin, definitionQ, env)
       }
     )
   }
+
+  /** What a symbol implements, overrides or refers to, as one snapshot says it (ADR 0053).
+    *
+    * Reached from a snapshot, that snapshot. Named by its string alone, the snapshot its
+    * `definition` resolved to, under the symbol found there: the signature and the
+    * documentation are that definition's, and the relationships have to be the same
+    * code's. Adding up every snapshot's instead blends what a pull request, another
+    * version, or another repository that states the same coordinates says of the symbol.
+    *
+    * Only a symbol that resolves nowhere is still answered from every snapshot the viewer
+    * can read: nothing defines it, so all there is to read is what the indexes that
+    * reference it state about it (`external_symbols`, ADR 0045).
+    */
+  private def relationshipsQuery(
+      row: SymbolMetaRow,
+      origin: Option[SymbolOrigin],
+      definition: ZQuery[ViewerContext, Throwable, Option[ResolvedDefinitionView]],
+      env: Env
+  ): ZQuery[ViewerContext, Throwable, List[Relationship]] =
+    origin match {
+      case Some(_) => SymbolQueries.relationshipsOf(row.id, origin, env)
+      case None    =>
+        definition.flatMap {
+          case None        => SymbolQueries.relationshipsOf(row.id, None, env)
+          case Some(found) =>
+            SymbolQueries.relationshipsOf(
+              found.symbolId,
+              Some(SymbolOrigin(found.snapshotId, found.repoId, found.repoOrg, None)),
+              env
+            )
+        }
+    }
 
   private def fromLocal(local: SymbolHandle.Local, env: Env): Symbol = {
     val info = local.info

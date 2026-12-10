@@ -58,6 +58,7 @@ This directory records the architectural decisions made in Horizon — the conte
 | [0050](0050-a-snapshot-can-be-a-head-and-a-release.md) | A snapshot can be a branch's head and a release | Accepted |
 | [0051](0051-package-aliases.md) | A repository says which package names are one package | Accepted |
 | [0052](0052-approving-an-artifact-approves-its-other-builds.md) | Approving an artifact approves its other builds | Accepted |
+| [0053](0053-a-repository-that-publishes-nothing-says-so.md) | A repository that publishes nothing says so, and a symbol can be asked about in a repository | Accepted |
 
 ## Conventions
 

@@ -16,7 +16,8 @@ import horizon.mcp.tools.{
   RelatedSymbol,
   ResolvedVersion,
   SnapshotInfo,
-  SnapshotKind
+  SnapshotKind,
+  SymbolScope
 }
 
 object AgentToolsSuite extends SimpleIOSuite {
@@ -97,8 +98,10 @@ object AgentToolsSuite extends SimpleIOSuite {
     }
     val api = StubGraphQL { case ("McpReferences", vars) => page(str(vars, "after")) }
     for {
-      all <- AgentTools.instance(api, None).findReferences(100, Some(Zinc), None, Some("sbt/io"))
-      two <- AgentTools.instance(api, None).findReferences(2, Some(Zinc), None, None)
+      all <- AgentTools
+               .instance(api, None)
+               .findReferences(100, Some(Zinc), excludeRepository = Some("sbt/io"))
+      two <- AgentTools.instance(api, None).findReferences(2, Some(Zinc))
     } yield expect.same(3, all.locations.size) and
       expect(!all.truncated) and
       expect.same(List("A.scala", "B.scala"), all.files.map(_.path)) and
@@ -121,7 +124,7 @@ object AgentToolsSuite extends SimpleIOSuite {
           )}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}}""".stripMargin
     }
     val position = FilePosition("acme/billing", "Main.java", 5, 10)
-    AgentTools.instance(api, None).findReferences(100, None, Some(position), None).map { out =>
+    AgentTools.instance(api, None).findReferences(100, at = Some(position)).map { out =>
       expect.same(List(Location("sbt/zinc", "A.scala", "abc", 2, 5, 2, 15)), out.locations)
     }
   }
@@ -132,7 +135,7 @@ object AgentToolsSuite extends SimpleIOSuite {
     }
     AgentTools
       .instance(api, None)
-      .describeSymbol(None, Some(FilePosition("acme/billing", "Main.java", 1, 1)))
+      .describeSymbol(at = Some(FilePosition("acme/billing", "Main.java", 1, 1)))
       .attempt
       .map {
         case Left(ToolInputError(message)) => expect(message.contains("symbols_at"))
@@ -144,8 +147,8 @@ object AgentToolsSuite extends SimpleIOSuite {
     val tools    = AgentTools.instance(StubGraphQL.none, None)
     val position = FilePosition("acme/billing", "Main.java", 1, 1)
     (
-      tools.describeSymbol(None, None).attempt,
-      tools.findImplementations(10, Some(Zinc), Some(position), None).attempt
+      tools.describeSymbol().attempt,
+      tools.findImplementations(10, Some(Zinc), at = Some(position)).attempt
     ).mapN {
       case (Left(ToolInputError(neither)), Left(ToolInputError(both))) =>
         expect(neither.contains("at")) and expect(both.contains("not both"))
@@ -153,19 +156,91 @@ object AgentToolsSuite extends SimpleIOSuite {
     }
   }
 
-  test("an unpublished repository's symbol string points at the position form") {
+  test("an unpublished repository's symbol string alone points at in, and at the position form") {
     val api = StubGraphQL { case ("McpSymbol", _) => """{"symbol":null}""" }
     AgentTools.instance(api, None).describeSymbol(Some(Sentinel)).attempt.map {
       case Left(ToolInputError(message)) =>
-        expect(message.contains("publishes no package")) and expect(message.contains("at"))
+        expect(message.contains("publishes no package")) and
+          expect(message.contains("pass in with it")) and
+          expect(message.contains("or at:"))
       case other => failure(s"expected a ToolInputError, got $other")
+    }
+  }
+
+  test("a symbol is asked about in the repository and revision `in` names") {
+    def asked(vars: JsonObject): Option[(String, String, Option[String])] =
+      vars("in").flatMap(_.asObject).flatMap { in =>
+        (str(in, "owner"), str(in, "name"))
+          .mapN((owner, name) => (owner, name, str(in, "revision")))
+      }
+    val described =
+      s"""{"symbol":{"text":"$Sentinel","displayName":"format","kind":null,"signature":null,
+         |  "documentation":[],"package":null,"definition":${location("Util.java", 3)},
+         |  "resolution":"EXACT","definitions":[${location("Util.java", 3)}],
+         |  "relationships":[]}}""".stripMargin
+    val api = StubGraphQL {
+      case ("McpSymbol", vars)
+          if str(vars, "text").contains(Sentinel) &&
+            asked(vars).contains(("acme", "billing", Some("v1"))) =>
+        described
+      case ("McpReferences", vars) if asked(vars).contains(("acme", "billing", None)) =>
+        """{"symbol":{"references":{"totalCount":0,"groups":[],"nodes":[],
+          |  "pageInfo":{"hasNextPage":false,"endCursor":null}}}}""".stripMargin
+      // With no `in`, the variable is sent as null: the query is one query either way.
+      case ("McpImplementations", vars) if vars("in").exists(_.isNull) =>
+        """{"symbol":{"implementations":{"nodes":[],
+          |  "pageInfo":{"hasNextPage":false,"endCursor":null}}}}""".stripMargin
+    }
+    val tools = AgentTools.instance(api, None)
+    for {
+      symbol <- tools.describeSymbol(Some(Sentinel), Some(SymbolScope("acme/billing", Some("v1"))))
+      refs   <- tools.findReferences(10, Some(Sentinel), Some(SymbolScope("acme/billing")))
+      impls  <- tools.findImplementations(10, Some(Zinc))
+    } yield expect.same(Sentinel, symbol.symbol) and
+      expect.same(0, refs.totalCount) and
+      expect.same(Nil, impls.locations)
+  }
+
+  test("in the checkout's repository, `in` with no revision is the checkout's indexed commit") {
+    val api = StubGraphQL {
+      case ("McpNearestSnapshot", _) => """{"repository":{"nearestSnapshot":{"commitSha":"h1"}}}"""
+      case ("McpReferences", vars)
+          if vars("in").flatMap(_.asObject).flatMap(str(_, "revision")).contains("h1") =>
+        """{"symbol":{"references":{"totalCount":4,"groups":[],"nodes":[],
+          |  "pageInfo":{"hasNextPage":false,"endCursor":null}}}}""".stripMargin
+    }
+    AgentTools
+      .instance(api, Some(checkout))
+      .findReferences(10, Some(Sentinel), Some(SymbolScope("acme/billing")))
+      .map(out => expect.same(4, out.totalCount))
+  }
+
+  test("a symbol that is not in the repository `in` names says so, and `in` goes with symbol") {
+    val api   = StubGraphQL { case ("McpSymbol", _) => """{"symbol":null}""" }
+    val tools = AgentTools.instance(api, None)
+    val in    = Some(SymbolScope("acme/billing", Some("v1")))
+    (
+      tools.describeSymbol(Some(Sentinel), in).attempt,
+      tools.describeSymbol(Some(Sentinel), Some(SymbolScope("billing"))).attempt,
+      tools.describeSymbol(None, in, Some(FilePosition("acme/billing", "Main.java", 1, 1))).attempt
+    ).mapN {
+      case (
+            Left(ToolInputError(missing)),
+            Left(ToolInputError(malformed)),
+            Left(ToolInputError(both))
+          ) =>
+        expect(missing.contains("in acme/billing at v1")) and
+          expect(missing.contains("list_snapshots")) and
+          expect(malformed.contains("owner/name")) and
+          expect(both.contains("in goes with symbol"))
+      case other => failure(s"expected three ToolInputErrors, got $other")
     }
   }
 
   test("find_references refuses a malformed repository to exclude") {
     AgentTools
       .instance(StubGraphQL.none, None)
-      .findReferences(10, Some(Zinc), None, Some("zinc"))
+      .findReferences(10, Some(Zinc), excludeRepository = Some("zinc"))
       .attempt
       .map {
         case Left(ToolInputError(message)) => expect(message.contains("owner/name"))
@@ -291,7 +366,7 @@ object AgentToolsSuite extends SimpleIOSuite {
   test("in the checkout's repository, at is the checkout's line") {
     AgentTools
       .instance(billing, Some(checkout))
-      .findReferences(10, None, Some(FilePosition("acme/billing", "Main.java", 5, 5)), None)
+      .findReferences(10, at = Some(FilePosition("acme/billing", "Main.java", 5, 5)))
       .map(out => expect.same(0, out.totalCount))
   }
 
@@ -442,7 +517,7 @@ object AgentToolsSuite extends SimpleIOSuite {
             }
       out <- AgentTools
                .instance(api, Some(checkout))
-               .findReferences(5, None, Some(FilePosition("acme/billing", "Main.java", 5, 5)), None)
+               .findReferences(5, at = Some(FilePosition("acme/billing", "Main.java", 5, 5)))
       recorded <- calls.get
     } yield expect.all(
       recorded.count(_._1 == "McpNearestSnapshot") == 1,

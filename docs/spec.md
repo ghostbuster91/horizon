@@ -136,6 +136,8 @@ For a symbol referenced in snapshot `T`:
 2. **Stop on the sentinel.** If the package is `. .` *(notes §8)*, the symbol is
    repo-local and genuinely collides across repos — never join on it. Leaf
    repositories are the common case (§7), so this branch is hot, not exceptional.
+   A build that states coordinates for code it never publishes gets here by its upload
+   saying so (`--all-packages-local`, ADR 0053), never by Horizon working it out.
 3. **Exact match on `symbol_hash`**, across release snapshots and default-branch heads
    alike. This is the hot path and the expected outcome: one hash lookup, no ranking.
    A hit here is **precise** — right overload, right signature, by construction. A
@@ -150,6 +152,11 @@ For a symbol referenced in snapshot `T`:
    result **approximate**: it may carry a drifted signature or a renumbered overload, or
    be another build, and the API says so rather than passing it off as exact.
 5. **Filter by the viewer's ACL** (§5).
+
+A symbol named by its string has no `T`, so step 1 does not apply, and a sentinel symbol
+cannot be found at all: its hash has its repository in it. `symbol(text, in)` names the
+repository, and the snapshot it names is then `T` (ADR 0053). Its relationships are read
+from one snapshot too: `T`, or with no `T` the snapshot the definition resolved to.
 
 Nothing survives ⇒ `definition: null`. Note that this is indistinguishable, from the
 client's side, between "not indexed", "misconfigured build", and "you can't see it" —
@@ -553,7 +560,9 @@ type Query {
   viewer: User!
   repository(owner: String!, name: String!): Repository
   repositories(first: Int, after: String, query: String): RepositoryConnection!
-  symbol(text: String!): Symbol                        # raw SCIP symbol string
+  # A raw SCIP symbol string. With `in`, asked about in that repository's snapshot, as a
+  # position in one of its files asks (ADR 0053): what names a symbol of the sentinel.
+  symbol(text: String!, in: SymbolRepositoryInput): Symbol
   # An admin's (ADR 0037): Maven libraries indexed code uses and nothing provides, and
   # the ones approved for indexing.
   unindexedArtifacts(query: String, first: Int): [UnindexedArtifact!]!
@@ -649,6 +658,9 @@ type Symbol {
 }
 
 input RepositoryRefInput { owner: String!  name: String! }   # case-insensitive
+# `Query.symbol`'s `in`: a repository, and the snapshot of it as `Repository.snapshot`
+# reads `revision`, the default branch's head without one.
+input SymbolRepositoryInput { owner: String!  name: String!  revision: String }
 
 # DOCUMENT and REPOSITORY are answered from the snapshot the question is asked in.
 # ORGANIZATION and GLOBAL count each repository once, from its default branch's head:
@@ -791,6 +803,15 @@ else still works:
 
 So Horizon does **not** treat a high sentinel ratio as an error, and must not reject or
 warn on an all-sentinel upload — that would fire on every service we have.
+
+**A build can state coordinates for code it never publishes** (ADR 0053). sbt does for
+every project, and a module many repositories declare from one template then has the same
+coordinates in each, over different code: real-looking coordinates that behave like the
+sentinel. `horizon upload --all-packages-local` says the repository publishes nothing, and
+the CLI writes every package its indexes define as the sentinel, so such a repository is
+the leaf the rest of this section describes. Horizon never infers it from two
+repositories providing one package: that is also what a library indexed from its jar and
+from its repository looks like.
 
 Two requirements survive this, and the first becomes *more* important rather than less:
 

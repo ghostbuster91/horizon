@@ -119,7 +119,11 @@ final case class UploadOptions(
     /** `--aliases`: files stating which package names are one package (ADR 0051), beside
       * the `*.aliases.txt` found where the dependency lists are.
       */
-    aliasPaths: List[Path] = Nil
+    aliasPaths: List[Path] = Nil,
+    /** `--all-packages-local`: the repository publishes nothing, so every package its
+      * indexes define is uploaded as the sentinel package (ADR 0053).
+      */
+    allPackagesLocal: Boolean = false
 ) {
 
   /** Which commit to upload: `--commit`, or what the checkout and the job say. */
@@ -400,6 +404,17 @@ object CliCommands {
           )
           .orFalse
 
+      val allPackagesLocal =
+        Opts
+          .flag(
+            "all-packages-local",
+            help = "This repository publishes nothing: upload every package its indexes " +
+              "define as the repository's own code, joined with no other repository's, as " +
+              "a build that states no coordinates is. Its symbols are then asked about " +
+              "with the repository named, or by position. Not for a release."
+          )
+          .orFalse
+
       val core =
         (
           uploadUrl,
@@ -427,39 +442,49 @@ object CliCommands {
           uploadPullRequest,
           uploadEventPath,
           uploadDependencies,
-          uploadAliases
+          uploadAliases,
+          allPackagesLocal
         ).tupled
 
-      (core, authAndWait, sources).mapN {
+      (core, authAndWait, sources).tupled.mapValidated {
         case (
               (u, idx, rp, branch, sha, rf, maybeKind),
               (tok, ghe, aud, waitFlag, poll, timeout),
-              (root, noFill, jobSha, pull, payload, deps, aliases)
+              (root, noFill, jobSha, pull, payload, deps, aliases, local)
             ) =>
           val resolvedKind = kindOf(maybeKind, rf)
-          CliCommand.Upload(
-            UploadOptions(
-              url = u,
-              indexes = idx,
-              repo = rp,
-              defaultBranch = branch,
-              commit = sha,
-              ref = rf,
-              kind = resolvedKind,
-              token = tok,
-              gheToken = ghe,
-              oidcAudience = aud,
-              waitForReady = waitFlag,
-              pollInterval = poll,
-              waitTimeout = timeout,
-              sourceRoot = root,
-              fillText = !noFill,
-              jobCommit = jobSha,
-              pullRequest = pull,
-              eventPath = payload,
-              dependencyPaths = deps,
-              aliasPaths = aliases
-            )
+          Validated.condNel(
+            !(local && resolvedKind == SnapshotKind.Release),
+            CliCommand.Upload(
+              UploadOptions(
+                url = u,
+                indexes = idx,
+                repo = rp,
+                defaultBranch = branch,
+                commit = sha,
+                ref = rf,
+                kind = resolvedKind,
+                token = tok,
+                gheToken = ghe,
+                oidcAudience = aud,
+                waitForReady = waitFlag,
+                pollInterval = poll,
+                waitTimeout = timeout,
+                sourceRoot = root,
+                fillText = !noFill,
+                jobCommit = jobSha,
+                pullRequest = pull,
+                eventPath = payload,
+                dependencyPaths = deps,
+                aliasPaths = aliases,
+                allPackagesLocal = local
+              )
+            ),
+            // A release is kept for the packages it provides (ADR 0050), and this one
+            // would provide none.
+            "--all-packages-local does not go with a release: a repository that publishes " +
+              "nothing has no release for another to resolve into. Upload its branches only, " +
+              "or drop the flag if it does publish."
           )
       }
     }

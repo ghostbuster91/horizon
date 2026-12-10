@@ -276,6 +276,73 @@ object CheckoutSourcesSuite extends SimpleIOSuite {
     }
   }
 
+  test(
+    "--all-packages-local writes the packages the index defines as the sentinel, and names them"
+  ) {
+    checkout.use { case (repo, _) =>
+      val own                                                                = "scip-java maven maven/com.acme/generated_3 0.1.0 orders/OrdersApiGen#"
+      val library                                                            = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
+      def occurrence(symbol: String, line: Int, roles: Int): wire.Occurrence =
+        wire.Occurrence.newBuilder
+          .setSymbol(symbol)
+          .setSymbolRoles(roles)
+          .setSingleLineRange(
+            wire.SingleLineRange.newBuilder.setLine(line).setStartCharacter(0).setEndCharacter(1)
+          )
+          .build
+      val index = wire.Index.newBuilder
+        .setMetadata(
+          wire.Metadata.newBuilder
+            .setProjectRoot(repo.toNioPath.toUri.toString)
+            .setToolInfo(wire.ToolInfo.newBuilder.setName("scip-java").setVersion("1"))
+        )
+        .addDocuments(
+          document("src/A.java").toBuilder
+            .addOccurrences(occurrence(own, 0, roles = 1))
+            .addOccurrences(occurrence(library, 1, roles = 0))
+        )
+        .build
+      Files[IO].tempFile.use { indexFile =>
+        for {
+          _ <- fs2.Stream
+                 .emits(index.toByteArray.toSeq)
+                 .through(Files[IO].writeAll(indexFile))
+                 .compile
+                 .drain
+          sources <- CheckoutSources.instance(repo, noCommit)
+          // With and without the checkout's text: the flag rewrites the index either way.
+          results <- List(sources, sources.withoutText).traverse { from =>
+                       IndexFill.merged(only(indexFile), from, allPackagesLocal = true).use {
+                         merged =>
+                           Files[IO].readAll(merged.path).compile.to(Array).map(_ -> merged)
+                       }
+                     }
+        } yield forEach(results) { (bytes, merged) =>
+          val document =
+            wire.Index.parseFrom(ByteArrayInputStream(bytes)).getDocumentsList.asScala.head
+          expect.same(
+            List("scip-java maven . . orders/OrdersApiGen#", library),
+            document.getOccurrencesList.asScala.toList.map(_.getSymbol)
+          ) and
+            expect.same(Vector("maven/com.acme/generated_3" -> "0.1.0"), merged.localPackages) and
+            expect.same(
+              List(
+                "--all-packages-local: 1 package(s) uploaded as this repository's own code, " +
+                  "joined with no other repository's:",
+                "  local: maven/com.acme/generated_3 0.1.0"
+              ),
+              IndexFill.describeLocal(merged.localPackages)
+            )
+        } and expect.same(
+          "class A {}\n", {
+            val (bytes, _) = results.head
+            wire.Index.parseFrom(ByteArrayInputStream(bytes)).getDocumentsList.asScala.head.getText
+          }
+        ) and expect(IndexFill.describeLocal(Vector.empty).head.contains("define no package"))
+      }
+    }
+  }
+
   test("the temporary index is deleted afterwards") {
     checkout.use { case (repo, _) =>
       val index = wire.Index.newBuilder

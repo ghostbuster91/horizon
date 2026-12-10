@@ -4,12 +4,15 @@ import java.time.Instant
 
 import scala.concurrent.duration.*
 
+import cats.data.NonEmptyList
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import fs2.Chunk
 import fs2.io.file.Files
 import org.http4s.client.Client
 import org.http4s.server.Router
 import org.http4s.{Method, Request, Response, Status, Uri}
+import org.scip_code.scip as wire
 import scodec.bits.ByteVector
 import skunk.codec.all.*
 import skunk.implicits.*
@@ -19,8 +22,11 @@ import zio.{Runtime, Task, Unsafe}
 
 import horizon.api.http.GraphQLRoutes
 import horizon.api.{ApiHarness, Env}
+import horizon.client.GraphQLClient
 import horizon.db.{Sessions, SnapshotKind, Visibility}
 import horizon.ingest.{IngestWorker, PackageAlias, ReleaseClaim, ResolvedDependency}
+import horizon.mcp.tools.SymbolScope
+import horizon.mcp.{AgentTools, ToolInputError}
 import horizon.objects.InMemoryObjectStore
 import horizon.scip.index.{Fixtures, ToolInfo}
 
@@ -364,6 +370,235 @@ object CliEndToEndSuite extends SimpleIOSuite {
             _.unique(sql"SELECT visibility FROM repo WHERE ghe_name = 'manual'".query(text))
           )
       } yield expect.all(polled.isReady, recorded == "public")
+    }
+  }
+
+  test(
+    "repositories that state the same coordinates and upload with --all-packages-local are each their own"
+  ) {
+    // ADR 0053, end to end: the CLI's merge over a real index file, the upload, the real
+    // worker, and the tools asking by hash through the api, as a signed-in human.
+    val harness =
+      ApiHarness.create("cli_e2e_local_packages", ApiHarness.gheSaying(Visibility.Internal))
+
+    // What every service's build states for the module it declares from the template.
+    val Templated =
+      "scip-java maven maven/com.acme/generated-models_3 0.1.0 orders/v1/OrdersApiGen#"
+    val LocalGen                       = "scip-java maven . . orders/v1/OrdersApiGen#"
+    val Functor                        = "scip-java maven maven/org.typelevel/cats-core_3 2.13.0 cats/Functor#"
+    def shape(version: String): String =
+      s"scip-smithy maven maven/com.acme/orders $version orders/v1/OrdersApi#"
+
+    def occurrence(symbol: String, line: Int, start: Int, roles: Int = 0): wire.Occurrence =
+      wire.Occurrence.newBuilder
+        .setSymbol(symbol)
+        .setSymbolRoles(roles)
+        .setSingleLineRange(
+          wire.SingleLineRange.newBuilder
+            .setLine(line)
+            .setStartCharacter(start)
+            .setEndCharacter(start + 6)
+        )
+        .build
+    def implementing(symbol: String, parent: String): wire.SymbolInformation =
+      wire.SymbolInformation.newBuilder
+        .setSymbol(symbol)
+        .addRelationships(wire.Relationship.newBuilder.setSymbol(parent).setIsImplementation(true))
+        .build
+    def index(tool: String)(documents: wire.Document.Builder*): wire.Index =
+      documents
+        .foldLeft(
+          wire.Index.newBuilder.setMetadata(
+            wire.Metadata.newBuilder
+              .setProjectRoot("file:///ci/checkout/")
+              .setToolInfo(wire.ToolInfo.newBuilder.setName(tool).setVersion("1"))
+          )
+        )(_.addDocuments(_))
+        .build
+
+    // A service: the templated module, generated from the schema version the service pins
+    // (the bridge's edge, ADR 0048), and the service's own class implementing it.
+    def service(name: String, schema: String): wire.Index = {
+      val impl = s"scip-java maven maven/com.acme/${name}_3 0.1.0 acme/OrdersImpl#"
+      index("scip-java")(
+        wire.Document.newBuilder
+          .setRelativePath("gen/OrdersApiGen.scala")
+          .setLanguage("scala")
+          .addOccurrences(occurrence(Templated, 2, 6, roles = 1))
+          .addSymbols(implementing(Templated, shape(schema))),
+        wire.Document.newBuilder
+          .setRelativePath("src/OrdersImpl.scala")
+          .setLanguage("scala")
+          .addOccurrences(occurrence(impl, 3, 6, roles = 1))
+          .addOccurrences(occurrence(Templated, 3, 30))
+          .addOccurrences(occurrence(Functor, 5, 10))
+          .addSymbols(implementing(impl, Templated))
+      )
+    }
+    // The model's own repository publishes it, and uploads without the flag.
+    val models = index("scip-smithy")(
+      wire.Document.newBuilder
+        .setRelativePath("model/orders.smithy")
+        .setLanguage("smithy")
+        .addOccurrences(occurrence(shape("2.4.0"), 4, 8, roles = 1))
+    )
+
+    harness.withResources { resources =>
+      val env = Env.live(resources)
+      for {
+        mounted <- runZio(
+                     GraphQLRoutes.build(
+                       resources,
+                       env,
+                       GraphQLRoutes.DefaultApiPath,
+                       persistedQueries = horizon.api.Main.PersistedQueries
+                     )
+                   )
+        repositories      = List("service-a", "service-b", "models")
+        (_, uploadToken) <- resources.pool.use { session =>
+                              val admin = AdminSql.sql(session)
+                              repositories.traverse_(admin.registerRepo("acme", _, "main")) *>
+                                admin.issueToken("ci", repositories.map(RepoSlug("acme", _)), None)
+                            }
+        client   = localClient(mounted, harness.objects)
+        uploader = UploadClient.instance(client)
+        base     = Uri.unsafeFromString("https://horizon.local")
+        endpoint = UploadClient.graphqlEndpoint(base)
+        // What `horizon upload` does with its index before sending it.
+        upload = (repo: String, commit: String, built: wire.Index, local: Boolean) =>
+                   Files[IO].tempDirectory.use { root =>
+                     val file = root / "index.scip"
+                     for {
+                       _ <- fs2.Stream
+                              .chunk(Chunk.array(built.toByteArray))
+                              .through(Files[IO].writeAll(file))
+                              .compile
+                              .drain
+                       checkout <- CheckoutSources.instance(root, commit)
+                       sent     <- IndexFill
+                                 .merged(
+                                   NonEmptyList.one(IndexArgument(file, None)),
+                                   checkout.withoutText,
+                                   allPackagesLocal = local
+                                 )
+                                 .use { merged =>
+                                   uploader
+                                     .upload(
+                                       UploadRequest(
+                                         endpoint = endpoint,
+                                         bearerToken = uploadToken,
+                                         indexPath = merged.path,
+                                         org = "acme",
+                                         name = repo,
+                                         defaultBranch = "main",
+                                         commitSha = commit,
+                                         ref = "refs/heads/main",
+                                         kind = SnapshotKind.BranchHead,
+                                         tools = merged.tools.map(ToolInfo.apply),
+                                         gheToken = Some("ghp_ci")
+                                       )
+                                     )
+                                     .map(_ -> merged.localPackages)
+                                 }
+                     } yield sent
+                   }
+        (jobA, localA) <- upload("service-a", "a" * 40, service("service-a", "2.4.0"), true)
+        (jobB, localB) <- upload("service-b", "b" * 40, service("service-b", "1.9.0"), true)
+        (jobM, localM) <- upload("models", "e" * 40, models, false)
+        worker          = IngestWorker.instance(resources.pool, harness.objects, "cli-local-packages")
+        _              <- worker.runOnce.replicateA_(3)
+        jobs           <- List(jobA, jobB, jobM).traverse(job =>
+                  uploader.pollUntilDone(
+                    endpoint,
+                    uploadToken,
+                    job.id,
+                    10.millis,
+                    5.seconds,
+                    _ => IO.unit
+                  )
+                )
+        reader <- resources.pool
+                    .use { session =>
+                      horizon.auth.AppUsers.sql(session).upsert(9L, "reader").flatMap { userId =>
+                        horizon.auth.UserSessions
+                          .sql(session, resources.sessionCipher)
+                          .create(userId, "ghu_reader", Nil, 1.day)
+                      }
+                    }
+                    .map(_.bearerValue)
+        tools = AgentTools.instance(GraphQLClient.instance(client, base, Some(reader)), None)
+        inA   = Some(SymbolScope("acme/service-a"))
+        inB   = Some(SymbolScope("acme/service-b"))
+
+        describedA <- tools.describeSymbol(Some(LocalGen), inA)
+        describedB <- tools.describeSymbol(Some(LocalGen), inB)
+        alone      <- tools.describeSymbol(Some(LocalGen)).attempt
+        templated  <- tools.describeSymbol(Some(Templated)).attempt
+        ofShape    <- tools.findImplementations(100, Some(shape("2.4.0")))
+        ofGenA     <- tools.findImplementations(100, Some(LocalGen), inA)
+        usesA      <- tools.findReferences(100, Some(LocalGen), inA)
+        ofFunctor  <- tools.findReferences(100, Some(Functor))
+        stored     <- resources.pool.use { session =>
+                    for {
+                      ours <- session.unique(
+                                sql"""SELECT count(*) FROM symbol
+                                       WHERE pkg_name LIKE 'maven/com.acme/%\_3' ESCAPE '\'"""
+                                  .query(int8)
+                              )
+                      provided <- session.execute(
+                                    sql"""SELECT DISTINCT p.name FROM package p
+                                            JOIN package_provided_by pp ON pp.package_id = p.id
+                                           ORDER BY p.name""".query(text)
+                                  )
+                    } yield (ours, provided)
+                  }
+      } yield {
+        val genA                                                                        = ("acme/service-a", "gen/OrdersApiGen.scala")
+        val genB                                                                        = ("acme/service-b", "gen/OrdersApiGen.scala")
+        val implA                                                                       = ("acme/service-a", "src/OrdersImpl.scala")
+        val implB                                                                       = ("acme/service-b", "src/OrdersImpl.scala")
+        def places(locations: List[horizon.mcp.tools.Location]): List[(String, String)] =
+          locations.map(l => (l.repository, l.path))
+        expect(jobs.forall(_.isReady), jobs.toString) and
+          // What the CLI says it made local: the service's own packages, not its dependencies'.
+          expect.same(
+            Vector(
+              "maven/com.acme/generated-models_3" -> "0.1.0",
+              "maven/com.acme/service-a_3"        -> "0.1.0"
+            ),
+            localA
+          ) and
+          expect.same(2, localB.size) and
+          expect.same(Vector.empty[(String, String)], localM) and
+          // Nothing of either service is stored under the coordinates its build stated, and
+          // the only package anyone provides is the one that is published.
+          expect.same((0L, List("maven/com.acme/orders")), stored) and
+          // One string, two symbols: each repository's own definition, with the schema
+          // version that repository generated from.
+          expect.same(List(genA), places(describedA.definition.toList)) and
+          expect.same(List(genA), places(describedA.definitions)) and
+          expect.same(List(shape("2.4.0")), describedA.supertypes.map(_.symbol)) and
+          expect.same(List(genB), places(describedB.definitions)) and
+          expect.same(List(shape("1.9.0")), describedB.supertypes.map(_.symbol)) and
+          // Its string alone does not say whose it is, and the templated name names nothing.
+          expect(
+            alone.left.exists {
+              case ToolInputError(message) => message.contains("pass in with it")
+              case _                       => false
+            },
+            alone.toString
+          ) and
+          expect(templated.isLeft, templated.toString) and
+          // The published shape is implemented in both services, at whichever version each
+          // pins, and every entry says whose it is.
+          expect.same(Set(genA, implA, genB, implB), places(ofShape.locations).toSet) and
+          expect.same(4, ofShape.locations.size) and
+          // A service's generated trait is implemented by that service's class alone.
+          expect.same(List(implA), places(ofGenA.locations)) and
+          expect.same((1, List(implA)), (usesA.totalCount, places(usesA.locations))) and
+          // A dependency's symbol kept its name, and still joins the two repositories.
+          expect.same(Set(implA, implB), places(ofFunctor.locations).toSet)
+      }
     }
   }
 

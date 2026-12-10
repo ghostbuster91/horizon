@@ -37,14 +37,17 @@ import horizon.scip.ScipSymbol
   *     without being interpreted.
   *   - The tracked files no index names, once, and which indexed files git does not track,
   *     asked of the whole checkout.
+  *   - With `allPackagesLocal`, every package the indexes define written as the sentinel
+  *     package ([[LocalPackages]], ADR 0053).
   *
   * What is kept of [[ScipTextFill]]'s promise: a document that needs neither a text, a new
   * path nor a merge is written back as the exact bytes it arrived as, and so is the first
   * index's metadata when its `project_root` already is the source root.
   *
   * **Memory.** With one index, the largest document, as in [[ScipIndexReader]]. With
-  * several, the indexes are read twice. The first pass keeps every document's path, to
-  * learn which ones more than one index names. The second holds each of those documents,
+  * several, or with `allPackagesLocal`, the indexes are read twice. The first pass keeps
+  * every document's path, to learn which ones more than one index names, and the
+  * packages the documents define. The second holds each of those documents,
   * as the bytes it arrived as, from the first index that names it until the last one has,
   * and writes every other document as it comes. Two builds of one library share most of
   * their sources, so that is most of the first index, held while the second is read.
@@ -53,8 +56,8 @@ object ScipIndexMerge {
 
   /** One of the indexes to merge.
     *
-    * `open` is used twice when there are several indexes, so it has to open the index
-    * anew each time. `place` says where the index is rooted, from its own metadata, and
+    * `open` is used twice when there are several indexes, or when their packages are made
+    * local, so it has to open the index anew each time. `place` says where the index is rooted, from its own metadata, and
     * may fail: an index that cannot be placed fails the merge.
     */
   final case class Input(
@@ -65,9 +68,14 @@ object ScipIndexMerge {
   )
 
   /** What a merge wrote: the fill's totals, and the tool of each index, in the order the
-    * indexes were given, each once.
+    * indexes were given, each once. `localPackages` is every package written as the
+    * sentinel, as `(name, version)`, sorted: empty unless the merge was asked to.
     */
-  final case class Result(summary: FillSummary, tools: Vector[ToolInfo])
+  final case class Result(
+      summary: FillSummary,
+      tools: Vector[ToolInfo],
+      localPackages: Vector[(String, String)] = Vector.empty
+  )
 
   /** Merges `indexes` into `out`.
     *
@@ -76,15 +84,27 @@ object ScipIndexMerge {
     * git does not track, with every path the merged index names from the source root; its
     * `read` is not used, each index having its own ([[IndexPlacement.texts]]).
     *
+    * `allPackagesLocal` says the repository publishes nothing (ADR 0053): every package a
+    * document of these indexes defines a symbol of is written as the sentinel package,
+    * wherever one of its symbols is named.
+    *
     * `out` is not closed; the caller owns it. It is flushed before returning.
     */
   def merge(
       indexes: NonEmptyList[Input],
       out: OutputStream,
       projectRoot: String,
-      checkout: SourceTexts[IO]
+      checkout: SourceTexts[IO],
+      allPackagesLocal: Boolean = false
   ): IO[Result] =
-    run(indexes, out, ScipIndexReader.MaxFrameBytes, Some(projectRoot), _ => checkout)
+    run(
+      indexes,
+      out,
+      ScipIndexReader.MaxFrameBytes,
+      Some(projectRoot),
+      _ => checkout,
+      allPackagesLocal
+    )
 
   /** `projectRoot` is `None` for [[ScipTextFill.fill]], which leaves the metadata as it
     * is; `checkout` is chosen from the placements, since there it is the one index's own
@@ -95,11 +115,14 @@ object ScipIndexMerge {
       out: OutputStream,
       maxFrameBytes: Int,
       projectRoot: Option[String],
-      checkout: NonEmptyList[IndexPlacement] => SourceTexts[IO]
+      checkout: NonEmptyList[IndexPlacement] => SourceTexts[IO],
+      allPackagesLocal: Boolean = false
   ): IO[Result] =
     for {
       sink <- IO.blocking(CodedOutputStream.newInstance(out))
-      scan <- if indexes.tail.isEmpty then IO.pure(Scan.none) else scanned(indexes, maxFrameBytes)
+      scan <-
+        if indexes.tail.isEmpty && !allPackagesLocal then IO.pure(Scan.none)
+        else scanned(indexes, maxFrameBytes, allPackagesLocal)
       pass  = Pass(sink, maxFrameBytes, projectRoot, scan, several = indexes.tail.nonEmpty)
       read <- indexes.zipWithIndex.foldLeftM(Copied.start) { case (state, (input, ordinal)) =>
                 named(input, pass.several)(copy(pass, input, ordinal, state))
@@ -117,7 +140,8 @@ object ScipIndexMerge {
       untracked <- texts.untracked(done.indexed)
     } yield Result(
       appended.copy(untracked = untracked.map(_.toVector.sorted)),
-      done.opened.map(_.tool).distinct
+      done.opened.map(_.tool).distinct,
+      scan.local.toVector.sorted
     )
 
   /** What both passes share. */
@@ -129,15 +153,26 @@ object ScipIndexMerge {
       several: Boolean
   )
 
-  /** What the first pass over several indexes learnt: where each is rooted, and for each
-    * path more than one document names, how many do. Empty for a single index, which is
-    * read once.
+  /** What the first pass learnt: where each index is rooted, for each path more than one
+    * document names, how many do, and the packages to write as the sentinel (ADR 0053).
+    * Empty for a single index whose packages stay as they are, which is read once.
     */
-  private final case class Scan(placements: Vector[IndexPlacement], shared: Map[String, Int])
+  private final case class Scan(
+      placements: Vector[IndexPlacement],
+      shared: Map[String, Int],
+      local: Set[(String, String)]
+  )
 
   private object Scan {
-    val none: Scan = Scan(Vector.empty, Map.empty)
+    val none: Scan = Scan(Vector.empty, Map.empty, Set.empty)
   }
+
+  /** What the first pass has read so far. */
+  private final case class Scanned(
+      placements: Vector[IndexPlacement],
+      counts: Map[String, Int],
+      defined: Set[(String, String)]
+  )
 
   /** An index whose metadata has been read. */
   private[index] final case class Opened(name: String, tool: ToolInfo, placement: IndexPlacement)
@@ -167,53 +202,81 @@ object ScipIndexMerge {
   private def rebased(prefix: String, path: String): String =
     if prefix.isEmpty then path else ScipDocument.normalizePath(s"$prefix/$path")
 
-  /** The first pass: every index's placement, and the paths named more than once. */
-  private def scanned(indexes: NonEmptyList[Input], maxFrameBytes: Int): IO[Scan] =
+  /** The first pass: every index's placement, the paths named more than once, and with
+    * `allPackagesLocal` the packages the documents define.
+    *
+    * A path one index names twice is one document only among several indexes, as it was
+    * before a single index was ever read twice.
+    */
+  private def scanned(
+      indexes: NonEmptyList[Input],
+      maxFrameBytes: Int,
+      allPackagesLocal: Boolean
+  ): IO[Scan] = {
+    val several = indexes.tail.nonEmpty
     indexes
-      .foldLeftM((Vector.empty[IndexPlacement], Map.empty[String, Int])) {
-        case ((placements, counts), input) =>
-          named(input, several = true)(scanOne(input, maxFrameBytes, counts)).map {
-            (placement, counted) => (placements :+ placement, counted)
-          }
+      .foldLeftM(Scanned(Vector.empty, Map.empty, Set.empty)) { (state, input) =>
+        named(input, several)(scanOne(input, maxFrameBytes, allPackagesLocal, state))
       }
-      .map((placements, counts) => Scan(placements, counts.filter(_._2 > 1)))
+      .map(read =>
+        Scan(
+          read.placements,
+          if several then read.counts.filter(_._2 > 1) else Map.empty,
+          read.defined
+        )
+      )
+  }
 
   private def scanOne(
       input: Input,
       maxFrameBytes: Int,
-      counts: Map[String, Int]
-  ): IO[(IndexPlacement, Map[String, Int])] =
+      allPackagesLocal: Boolean,
+      state: Scanned
+  ): IO[Scanned] =
     input.open.use { in =>
       decoder(in, maxFrameBytes).flatMap { source =>
         // Nothing is written in this pass: what `RawFrames` copies goes nowhere.
         val frames =
           RawFrames(source, CodedOutputStream.newInstance(OutputStream.nullOutputStream()))
 
-        def loop(
-            placement: Option[IndexPlacement],
-            counts: Map[String, Int]
-        ): IO[(IndexPlacement, Map[String, Int])] =
+        // A document is parsed whole only when its definitions are wanted.
+        def read(bytes: Array[Byte]): IO[(String, Set[(String, String)])] =
+          if allPackagesLocal then
+            parsed(bytes).map(document =>
+              (document.getRelativePath, LocalPackages.defined(document))
+            )
+          else pathOf(bytes).map(_ -> Set.empty)
+
+        def loop(placement: Option[IndexPlacement], state: Scanned): IO[Scanned] =
           frames.next.flatMap {
             case RawFrame.End =>
-              placement.fold(fail(ScipIndexError.EmptyIndex))(found => IO.pure((found, counts)))
+              placement.fold(fail(ScipIndexError.EmptyIndex))(found =>
+                IO.pure(state.copy(placements = state.placements :+ found))
+              )
             case RawFrame.Metadata(bytes) =>
               placement match {
                 case Some(_) => fail(ScipIndexError.MultipleMetadata)
                 case None    =>
-                  metadataOf(bytes).flatMap(input.place).flatMap(found => loop(Some(found), counts))
+                  metadataOf(bytes).flatMap(input.place).flatMap(found => loop(Some(found), state))
               }
             case RawFrame.Document(bytes) =>
               placement match {
                 case None        => fail(ScipIndexError.NotAnAggregatedIndex)
                 case Some(found) =>
-                  pathOf(bytes).flatMap { path =>
+                  read(bytes).flatMap { (path, defined) =>
                     val key = ScipDocument.normalizePath(rebased(found.prefix, path))
-                    loop(placement, counts.updatedWith(key)(seen => Some(seen.getOrElse(0) + 1)))
+                    loop(
+                      placement,
+                      state.copy(
+                        counts = state.counts.updatedWith(key)(seen => Some(seen.getOrElse(0) + 1)),
+                        defined = state.defined ++ defined
+                      )
+                    )
                   }
               }
           }
 
-        loop(None, counts)
+        loop(None, state)
       }
     }
 
@@ -223,7 +286,11 @@ object ScipIndexMerge {
   private def copy(pass: Pass, input: Input, ordinal: Int, state: Copied): IO[Copied] =
     input.open.use { in =>
       decoder(in, pass.maxFrameBytes).flatMap { source =>
-        val frames = RawFrames(source, pass.sink)
+        val frames = RawFrames(
+          source,
+          pass.sink,
+          Option.when(pass.scan.local.nonEmpty)(LocalPackages.external(pass.scan.local))
+        )
 
         def loop(opened: Option[Opened], state: Copied): IO[Copied] =
           frames.next.flatMap {
@@ -281,7 +348,15 @@ object ScipIndexMerge {
           if parts.size < expected then IO.pure(state.copy(held = state.held.updated(key, parts)))
           else writeMerged(pass, key, parts, state.copy(held = state.held - key))
         case None =>
-          withText(opened.placement.texts, path, target, document, Some(bytes)).flatMap { filled =>
+          // The bytes it arrived as are only the document while none of its symbols moved.
+          val local = LocalPackages.localized(document, pass.scan.local)
+          withText(
+            opened.placement.texts,
+            path,
+            target,
+            local.getOrElse(document),
+            Option.when(local.isEmpty)(bytes)
+          ).flatMap { filled =>
             write(pass.sink, Frames.DocumentsField, filled.bytes).as(
               state.wrote(filled.path, filled.outcome)
             )
@@ -305,7 +380,12 @@ object ScipIndexMerge {
                    opened   <- state.opened
                                .lift(part.index)
                                .liftTo[IO](IllegalStateException(s"no index ${part.index}"))
-                 } yield MergedDocument.Part(opened, document)
+                   // Before they are merged: two builds' symbols for one definition are
+                   // then one symbol, and written once.
+                 } yield MergedDocument.Part(
+                   opened,
+                   LocalPackages.localized(document, pass.scan.local).getOrElse(document)
+                 )
                }
       first  <- parts.headOption.liftTo[IO](IllegalStateException(s"nothing names $path"))
       merged <- IO.fromEither(MergedDocument.of(path, first, parts.drop(1)).leftMap(refused))
@@ -598,7 +678,7 @@ private object MergedDocument {
   /** What makes two occurrences the same one: range, symbol and roles. One whose range
     * does not decode is only ever the same as itself.
     */
-  private def identityOf(
+  def identityOf(
       occurrence: wire.Occurrence
   ): Either[wire.Occurrence, (ScipRange, String, Int)] =
     ScipWire.range(occurrence) match {
@@ -606,7 +686,7 @@ private object MergedDocument {
       case _                  => Left(occurrence)
     }
 
-  private def withRelationshipsOf(
+  def withRelationshipsOf(
       symbol: wire.SymbolInformation,
       other: wire.SymbolInformation
   ): wire.SymbolInformation = {
@@ -627,7 +707,7 @@ private object Locals {
 
   /** `-1` for a document that names none. */
   private def highest(document: wire.Document): Int =
-    symbolsOf(document).flatMap(idOf).maxOption.getOrElse(-1)
+    Renaming.symbolsOf(document).flatMap(idOf).maxOption.getOrElse(-1)
 
   private def idOf(symbol: String): Option[Int] =
     if !symbol.startsWith("local ") then None
@@ -637,52 +717,176 @@ private object Locals {
         case _                              => None
       }
 
-  private def symbolsOf(document: wire.Document): Iterator[String] =
+  private def shifted(document: wire.Document, by: Int): wire.Document =
+    Renaming.document(document, symbol => idOf(symbol).fold(symbol)(id => s"local ${id + by}"))
+}
+
+/** A document's symbols under other names, wherever it names one: an occurrence, a symbol's
+  * own entry, its enclosing symbol, a relationship, a signature's occurrences.
+  */
+private object Renaming {
+
+  def symbolsOf(document: wire.Document): Iterator[String] =
     document.getOccurrencesList.asScala.iterator.map(_.getSymbol) ++
-      document.getSymbolsList.asScala.iterator.flatMap { symbol =>
-        Iterator(symbol.getSymbol, symbol.getEnclosingSymbol) ++
-          symbol.getRelationshipsList.asScala.iterator.map(_.getSymbol) ++
-          symbol.getSignatureDocumentation.getOccurrencesList.asScala.iterator.map(_.getSymbol)
-      }
+      document.getSymbolsList.asScala.iterator.flatMap(symbolsOf)
 
-  private def shifted(document: wire.Document, by: Int): wire.Document = {
-    def renamed(symbol: String): String =
-      idOf(symbol).fold(symbol)(id => s"local ${id + by}")
+  def symbolsOf(symbol: wire.SymbolInformation): Iterator[String] =
+    Iterator(symbol.getSymbol, symbol.getEnclosingSymbol) ++
+      symbol.getRelationshipsList.asScala.iterator.map(_.getSymbol) ++
+      symbol.getSignatureDocumentation.getOccurrencesList.asScala.iterator.map(_.getSymbol)
 
-    def occurrence(o: wire.Occurrence): wire.Occurrence = {
-      val name = renamed(o.getSymbol)
-      if name == o.getSymbol then o else o.toBuilder.setSymbol(name).build
+  def occurrence(o: wire.Occurrence, renamed: String => String): wire.Occurrence = {
+    val name = renamed(o.getSymbol)
+    if name == o.getSymbol then o else o.toBuilder.setSymbol(name).build
+  }
+
+  private def relationship(r: wire.Relationship, renamed: String => String): wire.Relationship = {
+    val name = renamed(r.getSymbol)
+    if name == r.getSymbol then r else r.toBuilder.setSymbol(name).build
+  }
+
+  def information(s: wire.SymbolInformation, renamed: String => String): wire.SymbolInformation = {
+    val builder = s.toBuilder
+      .setSymbol(renamed(s.getSymbol))
+      .setEnclosingSymbol(renamed(s.getEnclosingSymbol))
+      .clearRelationships()
+      .addAllRelationships(s.getRelationshipsList.asScala.map(relationship(_, renamed)).asJava)
+    if !s.hasSignatureDocumentation then builder.build
+    else {
+      val signature = s.getSignatureDocumentation
+      builder
+        .setSignatureDocumentation(
+          signature.toBuilder
+            .clearOccurrences()
+            .addAllOccurrences(
+              signature.getOccurrencesList.asScala.map(occurrence(_, renamed)).asJava
+            )
+        )
+        .build
     }
+  }
 
-    def relationship(r: wire.Relationship): wire.Relationship = {
-      val name = renamed(r.getSymbol)
-      if name == r.getSymbol then r else r.toBuilder.setSymbol(name).build
-    }
-
-    def information(s: wire.SymbolInformation): wire.SymbolInformation = {
-      val builder = s.toBuilder
-        .setSymbol(renamed(s.getSymbol))
-        .setEnclosingSymbol(renamed(s.getEnclosingSymbol))
-        .clearRelationships()
-        .addAllRelationships(s.getRelationshipsList.asScala.map(relationship).asJava)
-      if !s.hasSignatureDocumentation then builder.build
-      else {
-        val signature = s.getSignatureDocumentation
-        builder
-          .setSignatureDocumentation(
-            signature.toBuilder
-              .clearOccurrences()
-              .addAllOccurrences(signature.getOccurrencesList.asScala.map(occurrence).asJava)
-          )
-          .build
-      }
-    }
-
+  def document(document: wire.Document, renamed: String => String): wire.Document =
     document.toBuilder
       .clearOccurrences()
-      .addAllOccurrences(document.getOccurrencesList.asScala.map(occurrence).asJava)
+      .addAllOccurrences(document.getOccurrencesList.asScala.map(occurrence(_, renamed)).asJava)
       .clearSymbols()
-      .addAllSymbols(document.getSymbolsList.asScala.map(information).asJava)
+      .addAllSymbols(document.getSymbolsList.asScala.map(information(_, renamed)).asJava)
       .build
+}
+
+/** The packages a repository that publishes nothing defines, written as the sentinel
+  * package (ADR 0053).
+  *
+  * A build can state coordinates for code it never publishes: sbt does for every project,
+  * and a module many repositories declare from one template then has the same coordinates
+  * in each, over different code. Its symbols are the same strings everywhere, so Horizon
+  * joins them. `horizon upload --all-packages-local` says the repository publishes
+  * nothing, and its symbols are then written as a repository's are that states no
+  * coordinates at all (notes §8): in the `. .` package, which is never joined across
+  * repositories (spec §2 step 2).
+  *
+  *   - **Which packages** is decided by the documents' definition occurrences alone, the
+  *     rule ingest reads a snapshot's provided packages by: a package, at a version, some
+  *     symbol of which a document defines. A `SymbolInformation` or an external symbol
+  *     never makes a package local, so a dependency's package stays what it is, and a
+  *     relationship to one of its symbols still joins across repositories.
+  *   - **Which symbols** is every symbol of those packages, wherever one is named,
+  *     `external_symbols` included: a symbol left under its old name would be another
+  *     symbol than its own definition.
+  *   - Two symbols that become one (two builds of a library defining one class in a shared
+  *     source) are written once: one occurrence for a range, symbol and roles, one entry
+  *     with the relationships of both.
+  */
+private object LocalPackages {
+
+  private val Sentinel: String = horizon.scip.PackageCoordinates.SentinelName
+
+  /** The packages `document` defines a symbol of, as `(name, version)`. Never the sentinel
+    * package, which is local already.
+    */
+  def defined(document: wire.Document): Set[(String, String)] =
+    document.getOccurrencesList.asScala.iterator
+      .filter(occurrence => (occurrence.getSymbolRoles & ScipOccurrence.DefinitionRole) != 0)
+      .map(_.getSymbol)
+      .distinct
+      .flatMap(global)
+      .map(symbol => (symbol.packageName, symbol.packageVersion))
+      .toSet
+
+  /** `document` with every symbol of the `local` packages in the sentinel package; `None`
+    * when it names none of them, and is to be written as it arrived.
+    */
+  def localized(document: wire.Document, local: Set[(String, String)]): Option[wire.Document] =
+    if local.isEmpty then None
+    else {
+      val names = moved(Renaming.symbolsOf(document), local)
+      Option.when(names.nonEmpty) {
+        val renamed = Renaming.document(document, symbol => names.getOrElse(symbol, symbol))
+        once(renamed, names.values.toSet)
+      }
+    }
+
+  /** One of `Index.external_symbols`, as bytes, the same way; the bytes it arrived as when
+    * it names no symbol of the `local` packages.
+    */
+  def external(local: Set[(String, String)])(bytes: Array[Byte]): Array[Byte] = {
+    val symbol = wire.SymbolInformation.parseFrom(bytes)
+    val names  = moved(Renaming.symbolsOf(symbol), local)
+    if names.isEmpty then bytes
+    else
+      distinctRelationships(
+        Renaming.information(symbol, name => names.getOrElse(name, name))
+      ).toByteArray
+  }
+
+  private def global(symbol: String): Option[ScipSymbol.Global] =
+    ScipSymbol.parse(symbol) match {
+      case Right(found: ScipSymbol.Global) if !found.isSentinelPackage => Some(found)
+      case _                                                           => None
+    }
+
+  /** Each of `symbols` that belongs to a `local` package, with its name in the sentinel. */
+  private def moved(symbols: Iterator[String], local: Set[(String, String)]): Map[String, String] =
+    symbols.distinct.flatMap { text =>
+      global(text)
+        .filter(symbol => local((symbol.packageName, symbol.packageVersion)))
+        .map(symbol => text -> symbol.under(Sentinel, Sentinel).text)
+    }.toMap
+
+  /** `document` with each of the `sentinel` symbols written once where two became one. */
+  private def once(document: wire.Document, sentinel: Set[String]): wire.Document = {
+    val (occurrences, _) = document.getOccurrencesList.asScala.foldLeft(
+      (Vector.empty[wire.Occurrence], Set.empty[Either[wire.Occurrence, (ScipRange, String, Int)]])
+    ) { case ((kept, seen), occurrence) =>
+      if !sentinel(occurrence.getSymbol) then (kept :+ occurrence, seen)
+      else {
+        val identity = MergedDocument.identityOf(occurrence)
+        if seen(identity) then (kept, seen) else (kept :+ occurrence, seen + identity)
+      }
+    }
+    val (symbols, _) = document.getSymbolsList.asScala.foldLeft(
+      (Vector.empty[wire.SymbolInformation], Map.empty[String, Int])
+    ) { case ((kept, at), symbol) =>
+      at.get(symbol.getSymbol).filter(_ => sentinel(symbol.getSymbol)) match {
+        case Some(index) =>
+          (kept.updated(index, MergedDocument.withRelationshipsOf(kept(index), symbol)), at)
+        case None =>
+          (kept :+ symbol, at.updatedWith(symbol.getSymbol)(_.orElse(Some(kept.size))))
+      }
+    }
+    document.toBuilder
+      .clearOccurrences()
+      .addAllOccurrences(occurrences.asJava)
+      .clearSymbols()
+      .addAllSymbols(symbols.map(distinctRelationships).asJava)
+      .build
+  }
+
+  private def distinctRelationships(symbol: wire.SymbolInformation): wire.SymbolInformation = {
+    val relationships = symbol.getRelationshipsList.asScala.toVector
+    val distinct      = relationships.distinct
+    if distinct.sizeIs == relationships.size then symbol
+    else symbol.toBuilder.clearRelationships().addAllRelationships(distinct.asJava).build
   }
 }

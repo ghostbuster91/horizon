@@ -81,7 +81,7 @@ object GraphQLClient {
               else if messages.contains("PersistedQueryNotFound") then
                 IO.raiseError(
                   HorizonApiError(
-                    s"${base.renderString} does not know the ${query.operationName} query: the server is older than this client and needs upgrading"
+                    s"${base.renderString} does not know the ${query.operationName} query as this horizon sends it: this horizon and the server are different versions, and the older of the two needs upgrading"
                   )
                 )
               else IO.raiseError(HorizonApiError(messages.mkString("; ")))

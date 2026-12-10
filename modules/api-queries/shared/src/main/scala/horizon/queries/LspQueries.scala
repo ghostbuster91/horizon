@@ -6,8 +6,9 @@ package horizon.queries
   * document against the schema, so a schema change that breaks one fails the build
   * rather than an installed editor.
   *
-  * Changing the text of a query changes its hash: editors built before the change stop
-  * matching it. Add a new query rather than editing one that has shipped.
+  * Changing the text of a query changes its hash: a `horizon` built before the change
+  * stops matching it, and is told to upgrade. That is accepted (ADR 0053): a query is
+  * edited in place when what it asks changes, and no copy of the old one is kept.
   */
 object LspQueries {
 

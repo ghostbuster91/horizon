@@ -15,7 +15,7 @@ object JsonSchemasSuite extends FunSuite {
     val props     = schema.properties.collect { case Document.DObject(fields) => fields }.get
     val limit     = props.get("limit")
     val symbolsAt = JsonSchemas.toolSchema(SymbolsAtInput.schema).toOption.get
-    expect.same(List("symbol", "at", "excludeRepository", "limit"), props.keys.toList) and
+    expect.same(List("symbol", "in", "at", "excludeRepository", "limit"), props.keys.toList) and
       expect.same(Some(Nil), schema.required) and
       expect.same(Some(List("repository", "path", "line")), symbolsAt.required) and
       expect.same(Some(Document.fromString("integer")), field(limit, "type")) and
