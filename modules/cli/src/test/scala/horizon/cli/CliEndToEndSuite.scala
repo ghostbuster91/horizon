@@ -5,7 +5,7 @@ import java.time.Instant
 import scala.concurrent.duration.*
 
 import cats.data.NonEmptyList
-import cats.effect.{IO, Resource}
+import cats.effect.{ExitCode, IO, Resource}
 import cats.syntax.all.*
 import fs2.Chunk
 import fs2.io.file.Files
@@ -376,8 +376,8 @@ object CliEndToEndSuite extends SimpleIOSuite {
   test(
     "repositories that state the same coordinates and upload with --all-packages-local are each their own"
   ) {
-    // ADR 0053, end to end: the CLI's merge over a real index file, the upload, the real
-    // worker, and the tools asking by hash through the api, as a signed-in human.
+    // ADR 0053, end to end: `horizon upload` itself over a real index file and targetroot,
+    // the real worker, and the tools asking by hash through the api, as a signed-in human.
     val harness =
       ApiHarness.create("cli_e2e_local_packages", ApiHarness.gheSaying(Visibility.Internal))
 
@@ -460,64 +460,91 @@ object CliEndToEndSuite extends SimpleIOSuite {
                               repositories.traverse_(admin.registerRepo("acme", _, "main")) *>
                                 admin.issueToken("ci", repositories.map(RepoSlug("acme", _)), None)
                             }
-        client   = localClient(mounted, harness.objects)
-        uploader = UploadClient.instance(client)
-        base     = Uri.unsafeFromString("https://horizon.local")
-        endpoint = UploadClient.graphqlEndpoint(base)
-        // What `horizon upload` does with its index before sending it.
+        client = localClient(mounted, harness.objects)
+        base   = Uri.unsafeFromString("https://horizon.local")
+        worker = IngestWorker.instance(resources.pool, harness.objects, "cli-local-packages")
+        // `horizon upload --wait`, the command itself, from a checkout holding the index
+        // and what the build left in its targetroot. The worker runs beside it, since the
+        // command returns once its job is ready.
         upload = (repo: String, commit: String, built: wire.Index, local: Boolean) =>
                    Files[IO].tempDirectory.use { root =>
-                     val file = root / "index.scip"
+                     val file                                                        = root / "index.scip"
+                     val targetroot                                                  = root / "target" / "scip-targetroot"
+                     def write(path: fs2.io.file.Path, bytes: Array[Byte]): IO[Unit] =
+                       fs2.Stream
+                         .chunk(Chunk.array(bytes))
+                         .through(Files[IO].writeAll(path))
+                         .compile
+                         .drain
+                     val options = UploadOptions(
+                       url = base,
+                       indexes = NonEmptyList.one(IndexArgument(file, None)),
+                       repo = RepoSlug("acme", repo),
+                       defaultBranch = "main",
+                       commit = Some(commit),
+                       ref = "refs/heads/main",
+                       kind = SnapshotKind.BranchHead,
+                       token = Some(uploadToken),
+                       gheToken = Some("ghp_ci"),
+                       oidcAudience = "horizon",
+                       waitForReady = true,
+                       pollInterval = 10.millis,
+                       waitTimeout = 10.seconds,
+                       sourceRoot = Some(root),
+                       fillText = true,
+                       allPackagesLocal = local
+                     )
                      for {
-                       _ <- fs2.Stream
-                              .chunk(Chunk.array(built.toByteArray))
-                              .through(Files[IO].writeAll(file))
-                              .compile
-                              .drain
-                       checkout <- CheckoutSources.instance(root, commit)
-                       sent     <- IndexFill
-                                 .merged(
-                                   NonEmptyList.one(IndexArgument(file, None)),
-                                   checkout.withoutText,
-                                   allPackagesLocal = local
-                                 )
-                                 .use { merged =>
-                                   uploader
-                                     .upload(
-                                       UploadRequest(
-                                         endpoint = endpoint,
-                                         bearerToken = uploadToken,
-                                         indexPath = merged.path,
-                                         org = "acme",
-                                         name = repo,
-                                         defaultBranch = "main",
-                                         commitSha = commit,
-                                         ref = "refs/heads/main",
-                                         kind = SnapshotKind.BranchHead,
-                                         tools = merged.tools.map(ToolInfo.apply),
-                                         gheToken = Some("ghp_ci")
-                                       )
-                                     )
-                                     .map(_ -> merged.localPackages)
-                                 }
-                     } yield sent
+                       _ <- write(file, built.toByteArray)
+                       _ <- Files[IO].createDirectories(targetroot)
+                       // One line of each file names the templated package, and one does not.
+                       _ <- write(
+                              targetroot / "app.aliases.txt",
+                              ("maven/com.acme/generated-models_3 maven/com.acme/generated-models_2.13\n" +
+                                "maven/com.acme/other_3 maven/com.acme/other_2.13\n").getBytes(
+                                "UTF-8"
+                              )
+                            )
+                       _ <- write(
+                              targetroot / "app.dependency-scopes.txt",
+                              ("com.acme\tgenerated-models_3\t0.1.0\tcompile\n" +
+                                "org.typelevel\tcats-core_3\t2.13.0\tcompile\n").getBytes("UTF-8")
+                            )
+                       exit <- (
+                                 Main.upload(options, client),
+                                 (IO.sleep(10.millis) *> worker.runOnce).iterateUntil(identity)
+                               ).parMapN((exit, _) => exit)
+                     } yield exit
                    }
-        (jobA, localA) <- upload("service-a", "a" * 40, service("service-a", "2.4.0"), true)
-        (jobB, localB) <- upload("service-b", "b" * 40, service("service-b", "1.9.0"), true)
-        (jobM, localM) <- upload("models", "e" * 40, models, false)
-        worker          = IngestWorker.instance(resources.pool, harness.objects, "cli-local-packages")
-        _              <- worker.runOnce.replicateA_(3)
-        jobs           <- List(jobA, jobB, jobM).traverse(job =>
-                  uploader.pollUntilDone(
-                    endpoint,
-                    uploadToken,
-                    job.id,
-                    10.millis,
-                    5.seconds,
-                    _ => IO.unit
-                  )
-                )
-        reader <- resources.pool
+        exitA <- upload("service-a", "a" * 40, service("service-a", "2.4.0"), true)
+        exitB <- upload("service-b", "b" * 40, service("service-b", "1.9.0"), true)
+        exitM <- upload("models", "e" * 40, models, false)
+        // What each upload stated beside its index, as its snapshot has it.
+        stated = (repo: String) =>
+                   resources.pool.use { session =>
+                     for {
+                       aliases <- session.execute(
+                                    sql"""SELECT a.name_a, a.name_b
+                                            FROM snapshot_package_alias a
+                                            JOIN snapshot s ON s.id = a.snapshot_id
+                                            JOIN repo r ON r.id = s.repo_id
+                                           WHERE r.ghe_name = $text
+                                           ORDER BY a.name_a""".query(text *: text)
+                                  )(repo)
+                       dependencies <- session.execute(
+                                         sql"""SELECT p.name
+                                                 FROM snapshot_dependency d
+                                                 JOIN package p ON p.id = d.package_id
+                                                 JOIN snapshot s ON s.id = d.snapshot_id
+                                                 JOIN repo r ON r.id = s.repo_id
+                                                WHERE r.ghe_name = $text
+                                                ORDER BY p.name""".query(text)
+                                       )(repo)
+                     } yield (aliases, dependencies)
+                   }
+        statedA <- stated("service-a")
+        statedM <- stated("models")
+        reader  <- resources.pool
                     .use { session =>
                       horizon.auth.AppUsers.sql(session).upsert(9L, "reader").flatMap { userId =>
                         horizon.auth.UserSessions
@@ -559,17 +586,28 @@ object CliEndToEndSuite extends SimpleIOSuite {
         val implB                                                                       = ("acme/service-b", "src/OrdersImpl.scala")
         def places(locations: List[horizon.mcp.tools.Location]): List[(String, String)] =
           locations.map(l => (l.repository, l.path))
-        expect(jobs.forall(_.isReady), jobs.toString) and
-          // What the CLI says it made local: the service's own packages, not its dependencies'.
+        // The command waited for each job, and each ended ready.
+        expect.same(List.fill(3)(ExitCode.Success), List(exitA, exitB, exitM)) and
+          // A package made local is no longer a package: the service's upload leaves it out
+          // of the aliases and the dependency list it states. The model's upload, without
+          // the flag, states both lines of each file.
           expect.same(
-            Vector(
-              "maven/com.acme/generated-models_3" -> "0.1.0",
-              "maven/com.acme/service-a_3"        -> "0.1.0"
+            (
+              List("maven/com.acme/other_2.13" -> "maven/com.acme/other_3"),
+              List("maven/org.typelevel/cats-core_3")
             ),
-            localA
+            statedA
           ) and
-          expect.same(2, localB.size) and
-          expect.same(Vector.empty[(String, String)], localM) and
+          expect.same(
+            (
+              List(
+                "maven/com.acme/generated-models_2.13" -> "maven/com.acme/generated-models_3",
+                "maven/com.acme/other_2.13"            -> "maven/com.acme/other_3"
+              ),
+              List("maven/com.acme/generated-models_3", "maven/org.typelevel/cats-core_3")
+            ),
+            statedM
+          ) and
           // Nothing of either service is stored under the coordinates its build stated, and
           // the only package anyone provides is the one that is published.
           expect.same((0L, List("maven/com.acme/orders")), stored) and

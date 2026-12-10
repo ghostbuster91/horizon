@@ -7,6 +7,7 @@ import com.monovore.decline.Opts
 import com.monovore.decline.effect.CommandIOApp
 import fs2.io.file.Path
 import org.http4s.Uri
+import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 
 import horizon.api.http.GraphQLRoutes
@@ -75,79 +76,90 @@ object Main
   private def runUpload(options: UploadOptions): IO[ExitCode] =
     // GitHub's endpoints (the Actions OIDC token service included) can answer with more
     // than Ember's default 4 KiB of headers.
-    EmberClientBuilder.default[IO].withMaxResponseHeaderSize(64 * 1024).build.use { httpClient =>
-      val uploader = UploadClient.instance(httpClient)
-      val endpoint = UploadClient.graphqlEndpoint(options.url)
-      for {
-        root      <- options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure)
-        commitSha <- CheckoutCommit.forUpload(options, root)
-        token     <- resolveUploadToken(
-                   options.token,
-                   options.url,
-                   options.oidcAudience,
-                   ActionsOidcClient.instance(httpClient)
-                 )
-        dependencies <- DependencyLists.read(options.dependencyPaths, root)
-        _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
-        aliasRoots   <- PackageAliasFiles.directories(options.dependencyPaths, root)
-        aliases      <- PackageAliasFiles.read(options.aliasPaths, aliasRoots)
-        _            <- PackageAliasFiles.describe(aliases).traverse_(Console[IO].errorln(_))
-        job          <- uploadable(options, root, commitSha).use { index =>
-                 uploader.upload(
-                   UploadRequest(
-                     endpoint = endpoint,
-                     bearerToken = token,
-                     indexPath = index.path,
-                     org = options.repo.org,
-                     name = options.repo.name,
-                     defaultBranch = options.defaultBranch,
-                     commitSha = commitSha,
-                     ref = options.ref,
-                     kind = options.kind,
-                     tools = index.tools.map(ToolInfo.apply),
-                     gheToken = options.gheToken,
-                     // Neither list names a package that was made local (ADR 0053): it is
-                     // no longer a package, so nothing depends on it and it has no alias.
-                     dependencies = dependencies.map(
-                       _.dependencies.filterNot(d => index.localPackages((d.name, d.version)))
-                     ),
-                     untrackedPaths = index.untrackedPaths,
-                     packageAliases = aliases.aliases.filterNot(alias =>
-                       index.localNames(alias.name) || index.localNames(alias.alias)
-                     )
+    EmberClientBuilder
+      .default[IO]
+      .withMaxResponseHeaderSize(64 * 1024)
+      .build
+      .use(upload(options, _))
+
+  /** `horizon upload`, over `httpClient`: everything the command does but build its client,
+    * so that a test runs the command itself against an api of its own. Every request it
+    * makes goes through that client: the Actions OIDC token service, GraphQL, and the
+    * presigned PUT.
+    */
+  private[cli] def upload(options: UploadOptions, httpClient: Client[IO]): IO[ExitCode] = {
+    val uploader = UploadClient.instance(httpClient)
+    val endpoint = UploadClient.graphqlEndpoint(options.url)
+    for {
+      root      <- options.sourceRoot.fold(CheckoutSources.defaultRoot)(IO.pure)
+      commitSha <- CheckoutCommit.forUpload(options, root)
+      token     <- resolveUploadToken(
+                 options.token,
+                 options.url,
+                 options.oidcAudience,
+                 ActionsOidcClient.instance(httpClient)
+               )
+      dependencies <- DependencyLists.read(options.dependencyPaths, root)
+      _            <- Console[IO].errorln(DependencyLists.describe(dependencies))
+      aliasRoots   <- PackageAliasFiles.directories(options.dependencyPaths, root)
+      aliases      <- PackageAliasFiles.read(options.aliasPaths, aliasRoots)
+      _            <- PackageAliasFiles.describe(aliases).traverse_(Console[IO].errorln(_))
+      job          <- uploadable(options, root, commitSha).use { index =>
+               uploader.upload(
+                 UploadRequest(
+                   endpoint = endpoint,
+                   bearerToken = token,
+                   indexPath = index.path,
+                   org = options.repo.org,
+                   name = options.repo.name,
+                   defaultBranch = options.defaultBranch,
+                   commitSha = commitSha,
+                   ref = options.ref,
+                   kind = options.kind,
+                   tools = index.tools.map(ToolInfo.apply),
+                   gheToken = options.gheToken,
+                   // Neither list names a package that was made local (ADR 0053): it is
+                   // no longer a package, so nothing depends on it and it has no alias.
+                   dependencies = dependencies.map(
+                     _.dependencies.filterNot(d => index.localPackages((d.name, d.version)))
+                   ),
+                   untrackedPaths = index.untrackedPaths,
+                   packageAliases = aliases.aliases.filterNot(alias =>
+                     index.localNames(alias.name) || index.localNames(alias.alias)
                    )
                  )
-               }
-        _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
-        exit <-
-          if !options.waitForReady then IO.pure(ExitCode.Success)
-          else
-            uploader
-              .pollUntilDone(
-                endpoint = endpoint,
-                bearerToken = token,
-                jobId = job.id,
-                interval = options.pollInterval,
-                timeout = options.waitTimeout,
-                onPoll = status =>
-                  Console[IO].println(
-                    s"job ${status.id}: status=${status.status} documents=${status.documentsIngested} attempts=${status.attempts}"
+               )
+             }
+      _    <- Console[IO].println(s"Enqueued ingest job ${job.id} (status: ${job.status})")
+      exit <-
+        if !options.waitForReady then IO.pure(ExitCode.Success)
+        else
+          uploader
+            .pollUntilDone(
+              endpoint = endpoint,
+              bearerToken = token,
+              jobId = job.id,
+              interval = options.pollInterval,
+              timeout = options.waitTimeout,
+              onPoll = status =>
+                Console[IO].println(
+                  s"job ${status.id}: status=${status.status} documents=${status.documentsIngested} attempts=${status.attempts}"
+                )
+            )
+            .flatMap { finalStatus =>
+              if finalStatus.isReady then
+                finalStatus.nothingIngested
+                  .traverse_(note => Console[IO].errorln(s"Ingest job ${finalStatus.id}: $note"))
+                  .as(ExitCode.Success)
+              else
+                Console[IO]
+                  .errorln(
+                    s"Ingest job ${finalStatus.id} failed: ${finalStatus.lastError.getOrElse("unknown error")}"
                   )
-              )
-              .flatMap { finalStatus =>
-                if finalStatus.isReady then
-                  finalStatus.nothingIngested
-                    .traverse_(note => Console[IO].errorln(s"Ingest job ${finalStatus.id}: $note"))
-                    .as(ExitCode.Success)
-                else
-                  Console[IO]
-                    .errorln(
-                      s"Ingest job ${finalStatus.id} failed: ${finalStatus.lastError.getOrElse("unknown error")}"
-                    )
-                    .as(ExitCode.Error)
-              }
-      } yield exit
-    }
+                  .as(ExitCode.Error)
+            }
+    } yield exit
+  }
 
   /** ADR 0030: whether the upload these options describe would find its snapshot already
     * there. Exit 0 if so, 1 if not; an error also exits 1, through `dispatch`, so a workflow
