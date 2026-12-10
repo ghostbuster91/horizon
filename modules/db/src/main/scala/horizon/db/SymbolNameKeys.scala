@@ -100,6 +100,10 @@ object SymbolNameKeys {
       * Plain joins and nothing else, so that a statement reading it for one key is planned
       * as that statement's own joins. A symbol's versions share a key and each pairs with
       * each of its twin's, so whoever reads it asks for distinct keys.
+      *
+      * That is not how it was planned: joined on the name, `package_alias` is read whole.
+      * `V25__aliases_by_name.sql` replaces this view with one that asks for the aliases by
+      * name, and this text stays as what V23 ran.
       */
     val twins: String =
       """CREATE VIEW symbol_twin AS

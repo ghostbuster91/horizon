@@ -277,6 +277,31 @@ is another axis of the same thing: one API, built another way.
   recursive statement: the first implementation computed the alias keys in Scala and
   walked a level at a time from the api, holding every key of the hierarchy in memory,
   which this replaced.
+- **A package's aliases are asked for by its name** (`V25__aliases_by_name.sql`). The
+  first views joined `package_alias` on the name. Postgres does not push a join clause
+  into a `UNION ALL` of joins, so each such join read every alias in force. The
+  implementations walk asks for every key it reaches, inside its recursive statement,
+  and with a registry's index in, `find_implementations` timed out. On a synthetic
+  registry (ten thousand pairs in force, as many copies) one symbol's names took half a
+  second, and a type with three thousand implementors did not answer in five minutes;
+  they now take two milliseconds and a tenth of a second. Three things changed, none
+  of them what a view contains:
+  - `symbol_twin` asks in a `LATERAL` subquery, where the name is a value the subquery
+    is planned with and reaches the indexes on the pairs' two names. `SymbolNames` asks
+    the same way, once for each package of the keys it was given rather than through
+    the view, which asks again for every symbol.
+  - Whether a pair or a copy is in force is checked for that row, from its names to
+    their packages to the snapshots that provide them. As joins the planner could start
+    from the snapshots, which it costs by the average one. An average snapshot provides
+    one package, and a registry's provides hundreds. `OFFSET 0` in those `EXISTS` is
+    what keeps them filters, and has to stay.
+  - The walk's page reads `target` once, from each target to the edges that point at
+    it. It used to go from the implementors back, joining `target` to itself by root,
+    which for one root is every implementor with every target.
+
+  Anything new that needs a package's aliases asks for them by name in a `LATERAL`
+  subquery, and for many symbols of few packages, once for each package. A test reads
+  the plan (`RetentionViewsSuite`), since no answer changes when this goes wrong.
 - **A stated copy is also a row of `snapshot_package_alias`**, whatever upload stated
   it, and a row of `package_copy` only from the default branch's upload or a release's.
 - **References count a document once.** A source two builds share is one document with a

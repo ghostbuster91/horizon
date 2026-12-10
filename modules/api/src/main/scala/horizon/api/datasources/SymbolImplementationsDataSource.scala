@@ -144,6 +144,13 @@ object SymbolImplementationsDataSource {
       * through an edge of its own that points at one of its root's targets, in a snapshot
       * the viewer can read and outside the excluded repository; a sentinel one also has to
       * be defined in that snapshot, which is then where it resolves.
+      *
+      * It reads the edges the way the walk's step does, from each target to what points
+      * at it, and those are exactly the implementors: the walk put a key at hop 0 for
+      * every such edge, under the same conditions. So `target` is read once here. Going
+      * from the implementors back to their targets joined `target` to itself by root, a
+      * join the planner has no numbers for (a recursive table has no statistics), and for
+      * one root that is every implementor with every target.
       */
     val implementors: skunk.Query[
       ((Arr[String], RepoAccess), RepoAccess, Long, ExcludedRepository, Int),
@@ -151,26 +158,19 @@ object SymbolImplementationsDataSource {
     ] =
       sql"""WITH RECURSIVE $walk,
             eligible AS (
-              SELECT DISTINCT ON (impl.root_key, from_sym.id)
-                     impl.root_key,
+              SELECT DISTINCT ON (t.root_key, from_sym.id)
+                     t.root_key,
                      from_sym.id AS impl_id,
                      CASE WHEN from_sym.is_sentinel_package THEN s.id ELSE NULL END AS impl_snapshot_id
-                FROM target impl
-                JOIN symbol from_sym ON from_sym.symbol_key = impl.key
-                JOIN symbol_relationship sr ON sr.from_symbol_id = from_sym.id AND (sr.flags & 2) <> 0
-                JOIN symbol to_sym ON to_sym.id = sr.to_symbol_id
+                FROM target t
+                JOIN symbol to_sym ON to_sym.symbol_key = t.key
+                JOIN symbol_relationship sr ON sr.to_symbol_id = to_sym.id AND (sr.flags & 2) <> 0
                 JOIN snapshot s ON s.id = sr.snapshot_id AND s.status = 'ready'
                 JOIN repo r ON r.id = s.repo_id AND ${RepoAccess.visible("r")}
-               WHERE impl.hop = 0
-                 AND impl.key <> impl.root_key
+                JOIN symbol from_sym ON from_sym.id = sr.from_symbol_id
+               WHERE from_sym.symbol_key <> t.root_key
                  AND from_sym.id > $int8
                  AND lower(r.ghe_org || '/' || r.ghe_name) IS DISTINCT FROM ${text.opt}
-                 AND EXISTS (
-                       SELECT 1
-                         FROM target t
-                        WHERE t.root_key = impl.root_key
-                          AND t.key = to_sym.symbol_key
-                     )
                  AND (
                    NOT from_sym.is_sentinel_package
                    OR EXISTS (
@@ -180,7 +180,7 @@ object SymbolImplementationsDataSource {
                         AND d.symbol_id = from_sym.id
                    )
                  )
-               ORDER BY impl.root_key,
+               ORDER BY t.root_key,
                         from_sym.id,
                         #${ResolvableSnapshots.read("s", "r")} DESC,
                         s.indexed_at DESC NULLS LAST,

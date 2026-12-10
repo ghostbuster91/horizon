@@ -27,8 +27,11 @@ import horizon.scip.{Digest128, RepoId, ScipSymbol, SymbolKeys}
   * access.
   *
   * A statement that follows names itself joins the view, as the implementations walk
-  * does; what is asked here is for the callers that take the keys and go on in Scala. Keys travel to the database as hex in a text array, since Skunk has no
-  * array of `bytea`.
+  * does; what is asked here is for the callers that take the keys and go on in Scala.
+  * Either way a package's aliases are asked for by its name (V25), never by joining
+  * `package_alias` on it: Postgres does not push a join clause into that view, and reads
+  * every alias in force instead. Keys travel to the database as hex in a text array,
+  * since Skunk has no array of `bytea`.
   */
 final class SymbolNames private (session: Session[IO]) {
 
@@ -145,12 +148,33 @@ private object SymbolNamesStatements {
 
   /** Each key with the key of the same symbol under a name aliased to its package, one
     * step. With the flag, only for a key some `ready` snapshot defines.
+    *
+    * `symbol_twin`'s rule, written out, because that view asks for a package's aliases
+    * once for every symbol it starts from, and the keys of a file or of a hierarchy are
+    * thousands of symbols of a handful of packages. Here the aliases are asked for once
+    * for each package (`names`), by name as the view asks (V25). `MATERIALIZED` is what
+    * keeps it once: inlined, the planner joins the packages back to the symbols first.
     */
   val twins: Query[(Arr[String], Boolean), (Digest128, Digest128)] =
-    sql"""SELECT DISTINCT t.key, t.twin_key
-            FROM ${SymbolNames.decoded} keys
-            JOIN symbol_twin t ON t.key = keys.key
-           WHERE NOT $bool OR ${SymbolNames.defined("t.key")}"""
+    sql"""WITH asked AS (
+            SELECT sym.symbol_key AS key, sym.name_key, sym.pkg_name
+              FROM ${SymbolNames.decoded} keys
+              JOIN symbol sym ON sym.symbol_key = keys.key
+             WHERE NOT sym.is_sentinel_package
+               AND (NOT $bool OR ${SymbolNames.defined("sym.symbol_key")})
+          ),
+          names AS MATERIALIZED (
+            SELECT pkg.pkg_name AS name, aliased.alias
+              FROM (SELECT DISTINCT pkg_name FROM asked) pkg
+             CROSS JOIN LATERAL (
+                   SELECT DISTINCT a.alias FROM package_alias a WHERE a.name = pkg.pkg_name
+                 ) aliased
+          )
+          SELECT DISTINCT asked.key, twin.symbol_key
+            FROM asked
+            JOIN names ON names.name = asked.pkg_name
+            JOIN symbol twin ON twin.name_key = asked.name_key AND twin.pkg_name = names.alias
+           WHERE NOT twin.is_sentinel_package"""
       .query(Codecs.digest128 *: Codecs.digest128)
 
   /** The copies in force for the listed packages: `(carrier, its version, carried, its

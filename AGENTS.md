@@ -216,7 +216,10 @@ scip  →  scipIndex  →  occurrenceBlob
   per query from the `symbol_twin` view (rows of one `name_key` whose packages
   `package_alias` pairs). A statement that follows names over and over joins that view
   itself, as the implementations walk does in its one recursive statement: never a loop
-  of statements from the api.
+  of statements from the api. A package's aliases are asked for by its name in a
+  `LATERAL` subquery (V25), for many symbols once for each package: joined on the name,
+  `package_alias` is read whole for every row, and the `OFFSET 0` in its checks is what
+  keeps their plans.
 - **`auth`** — spec §5: GHE OAuth + PKCE with AES-GCM-encrypted server-side sessions
   (`LoginFlow`, `UserSessions`), Actions OIDC JWT validation against a cached JWKS
   (`GheActionsOidc`, `JwksSource`), Argon2id-hashed scoped upload tokens for non-Actions

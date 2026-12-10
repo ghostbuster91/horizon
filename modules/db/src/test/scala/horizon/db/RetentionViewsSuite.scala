@@ -376,6 +376,28 @@ object RetentionViewsSuite extends SimpleIOSuite {
     }
   }
 
+  pureTest("a symbol's twins are found by its package's name, through the indexes") {
+    // V25. What the views contain is tested above; this is how they are read, which is
+    // what makes them usable: asked for one symbol's twins, Postgres has to take the
+    // package's name down to the index of each of the four places a pair is stored. When
+    // it cannot, it reads every alias in force for every symbol asked about, and the
+    // implementations walk, which asks for each key it reaches, does not come back.
+    //
+    // The plan is the only place that shows. An index condition on the name alone also
+    // says the pairs are found before the snapshots that hold them are looked at.
+    val database = TestPostgres.migrated("twins_by_name")
+    database.withConnection { connection =>
+      val plan = connection
+        .query("EXPLAIN SELECT twin_key FROM symbol_twin WHERE key = '\\x00'::bytea")(
+          _.getString(1)
+        )
+      def conditions(column: String): Int =
+        plan.count(_.trim == s"Index Cond: ($column = sym.pkg_name)")
+      // Twice each: `snapshot_package_alias` and `package_copy`.
+      expect.same(2, conditions("name_a")) and expect.same(2, conditions("name_b"))
+    }
+  }
+
   pureTest("a package some repository states a copy for is not on the onboarding queue") {
     // ADR 0051 decision 9: a bundle's code is the registry's, and is never indexed from
     // its jar. A package that only has an alias stays: indexing that build is how it gets
