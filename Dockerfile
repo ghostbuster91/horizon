@@ -38,7 +38,12 @@ WORKDIR /src
 # Dependencies first, in their own layer keyed on the build definition alone, so a source
 # change does not re-resolve the world. The cache mounts keep coursier's and sbt's caches
 # across builds without baking them into any layer.
-COPY build.sbt ./
+#
+# `.sbtopts` is sbt's heap (`-J-Xmx4G`), read by the launcher from the working directory.
+# Without it sbt runs on its default of 1 GB, which compiling `lsp`, `mcp` (a thousand
+# generated sources between them) and `ingest` at once fills: the build passed or died
+# with `OutOfMemoryError: Java heap space` by which modules happened to overlap.
+COPY build.sbt .sbtopts ./
 COPY project/build.properties project/plugins.sbt project/*.scala project/
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/root/.sbt \
